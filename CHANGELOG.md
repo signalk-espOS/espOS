@@ -15,6 +15,18 @@ pull request. The `[Unreleased]` block below was written by hand before the
 switch; its entries belong to the next feature release and are folded into
 that section when it is cut.
 
+## 0.34.0 (2026-11-28)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other
+* feat(sk): pause espos_sk during firmware updates by @marcelrv in https://github.com/signalk-espOS/espOS/pull/344
+* feat(sk): let periodic telemetry skip the offline buffer by @marcelrv in https://github.com/signalk-espOS/espOS/pull/347
+
+
+**Full Changelog**: https://github.com/signalk-espOS/espOS/compare/v0.33.0...v0.34.0
+
 ## 0.33.0 (2026-11-27)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
