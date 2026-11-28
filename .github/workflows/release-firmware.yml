@@ -143,6 +143,11 @@ jobs:
           name = os.environ["NAME"]
           if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name):
               fail(f"name '{name}': letters, digits, . _ - only")
+          # GitHub collapses consecutive periods in an asset's name, so the
+          # release would hold a different name than dist/: a re-run would not
+          # find the image it replaces, and the mirror would name another file.
+          if ".." in name:
+              fail(f"name '{name}': no consecutive periods")
           branch = os.environ["BRANCH"]
           if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}", branch) or ".." in branch:
               fail(f"mirror_branch '{branch}' is not a plain branch name")
@@ -401,7 +406,11 @@ jobs:
           # Recorded only once the copies are complete: the rollback acts on
           # this file, and until it exists no image has been replaced.
           mv "$RUNNER_TEMP/assets-before.partial" "$RUNNER_TEMP/assets-before"
+          # Each name is journaled before its upload starts, since a failed
+          # upload may already have deleted the original. The rollback restores
+          # only these and leaves images this run never reached alone.
           for f in dist/*.bin; do
+            basename "$f" >> "$RUNNER_TEMP/assets-attempted"
             gh release upload "$TAGS" --repo "$REPO" --clobber "$f"
           done
 
@@ -410,10 +419,11 @@ jobs:
       # release would hold part of a set. The mirror's undo is leased against
       # this run's own commit, so a later publish is never discarded. Images
       # the release did not have before this run are removed; images it did
-      # have are attached again from the copies saved before replacing them,
-      # so the release matches the mirror's restored set. A saved image is
-      # re-attached whether or not this run got to replace it: the copy is the
-      # original, so attaching it again changes nothing.
+      # have and this run tried to replace are attached again from the copies
+      # saved before, so the release matches the mirror's restored set. Images
+      # the run never reached are left as they are: re-attaching one is a
+      # --clobber too, and if uploads keep failing it would lose an original
+      # that was never at risk.
       - name: roll back if anything after the mirror failed
         if: failure() || cancelled()
         env:
@@ -430,7 +440,9 @@ jobs:
             name=$(basename "$f")
             if grep -qxF -- "$name" "$RUNNER_TEMP/assets-before"; then
               original="$RUNNER_TEMP/assets-saved/$name"
-              if [ ! -f "$original" ]; then
+              if ! grep -qxF -- "$name" "$RUNNER_TEMP/assets-attempted" 2>/dev/null; then
+                : # never replaced: the original is still attached
+              elif [ ! -f "$original" ]; then
                 echo "::warning::no saved copy of $name; check it on $TAGS" \
                      "or re-run this release"
               elif gh release upload "$TAGS" --repo "$REPO" --clobber "$original"; then
