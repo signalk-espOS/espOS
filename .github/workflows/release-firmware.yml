@@ -381,9 +381,12 @@ jobs:
           set -euo pipefail
           # What the release held before this run. A re-run replaces those
           # images, and a failed re-run must not delete a set an earlier run
-          # attached completely.
-          gh release view "$TAGS" --repo "$REPO" --json assets --jq '.assets[].name' \
-            > "$RUNNER_TEMP/assets-before.partial"
+          # attached completely. Each asset's id is kept with its name: an
+          # upload that failed before deleting anything leaves the original
+          # with the same id, and the rollback must not touch it.
+          gh release view "$TAGS" --repo "$REPO" --json assets \
+            --jq '.assets[] | "\(.id)\t\(.name)"' > "$RUNNER_TEMP/assets-before-ids"
+          cut -f2- "$RUNNER_TEMP/assets-before-ids" > "$RUNNER_TEMP/assets-before.partial"
           # --clobber deletes an image before uploading its replacement, so a
           # re-run that fails at the third image would leave the first two
           # rebuilt, the third gone and the rest old, while the rollback puts
@@ -407,8 +410,8 @@ jobs:
           # this file, and until it exists no image has been replaced.
           mv "$RUNNER_TEMP/assets-before.partial" "$RUNNER_TEMP/assets-before"
           # Each name is journaled before its upload starts, since a failed
-          # upload may already have deleted the original. The rollback restores
-          # only these and leaves images this run never reached alone.
+          # upload may already have deleted the original. The rollback looks
+          # only at these and leaves images this run never reached alone.
           for f in dist/*.bin; do
             basename "$f" >> "$RUNNER_TEMP/assets-attempted"
             gh release upload "$TAGS" --repo "$REPO" --clobber "$f"
@@ -418,12 +421,12 @@ jobs:
       # the branch would advertise images for a release that has none, or the
       # release would hold part of a set. The mirror's undo is leased against
       # this run's own commit, so a later publish is never discarded. Images
-      # the release did not have before this run are removed; images it did
-      # have and this run tried to replace are attached again from the copies
-      # saved before, so the release matches the mirror's restored set. Images
-      # the run never reached are left as they are: re-attaching one is a
-      # --clobber too, and if uploads keep failing it would lose an original
-      # that was never at risk.
+      # the release did not have before this run are removed. An image it did
+      # have is attached again from the copy saved before only when this run
+      # tried to replace it and it is now missing or has another id, so the
+      # release matches the mirror's restored set. Images still attached as
+      # they were are left alone: re-attaching one is a --clobber too, and if
+      # uploads keep failing it would lose an original that was never at risk.
       - name: roll back if anything after the mirror failed
         if: failure() || cancelled()
         env:
@@ -435,12 +438,17 @@ jobs:
               --branch "$BRANCH"
           fi
           [ -f "$RUNNER_TEMP/assets-before" ] || exit 0
-          now=$(gh release view "$TAGS" --repo "$REPO" --json assets --jq '.assets[].name')
+          now_ids=$(gh release view "$TAGS" --repo "$REPO" --json assets \
+            --jq '.assets[] | "\(.id)\t\(.name)"')
+          now=$(cut -f2- <<< "$now_ids")
+          id_of() { awk -F '\t' -v n="$1" '$2 == n { print $1; exit }'; }
           for f in dist/*.bin; do
             name=$(basename "$f")
             if grep -qxF -- "$name" "$RUNNER_TEMP/assets-before"; then
               original="$RUNNER_TEMP/assets-saved/$name"
-              if ! grep -qxF -- "$name" "$RUNNER_TEMP/assets-attempted" 2>/dev/null; then
+              before_id=$(id_of "$name" < "$RUNNER_TEMP/assets-before-ids")
+              if ! grep -qxF -- "$name" "$RUNNER_TEMP/assets-attempted" 2>/dev/null ||
+                 [ "$(id_of "$name" <<< "$now_ids")" = "$before_id" ]; then
                 : # never replaced: the original is still attached
               elif [ ! -f "$original" ]; then
                 echo "::warning::no saved copy of $name; check it on $TAGS" \
