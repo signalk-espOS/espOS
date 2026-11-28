@@ -378,7 +378,29 @@ jobs:
           # images, and a failed re-run must not delete a set an earlier run
           # attached completely.
           gh release view "$TAGS" --repo "$REPO" --json assets --jq '.assets[].name' \
-            > "$RUNNER_TEMP/assets-before"
+            > "$RUNNER_TEMP/assets-before.partial"
+          # --clobber deletes an image before uploading its replacement, so a
+          # re-run that fails at the third image would leave the first two
+          # rebuilt, the third gone and the rest old, while the rollback puts
+          # the mirror back to the old set. Keep a copy of every image this run
+          # replaces, so the rollback can attach the originals again.
+          saved="$RUNNER_TEMP/assets-saved"
+          mkdir -p "$saved"
+          patterns=()
+          for f in dist/*.bin; do
+            name=$(basename "$f")
+            if grep -qxF -- "$name" "$RUNNER_TEMP/assets-before.partial"; then
+              patterns+=(--pattern "$name")
+            fi
+          done
+          # Without a pattern gh would download every asset; with none to
+          # replace there is nothing to keep.
+          if [ "${#patterns[@]}" -gt 0 ]; then
+            gh release download "$TAGS" --repo "$REPO" --dir "$saved" "${patterns[@]}"
+          fi
+          # Recorded only once the copies are complete: the rollback acts on
+          # this file, and until it exists no image has been replaced.
+          mv "$RUNNER_TEMP/assets-before.partial" "$RUNNER_TEMP/assets-before"
           for f in dist/*.bin; do
             gh release upload "$TAGS" --repo "$REPO" --clobber "$f"
           done
@@ -386,8 +408,12 @@ jobs:
       # Any failure or cancellation after the mirror pushed or the attach began:
       # the branch would advertise images for a release that has none, or the
       # release would hold part of a set. The mirror's undo is leased against
-      # this run's own commit, so a later publish is never discarded; only
-      # images the release did not have before this run are removed.
+      # this run's own commit, so a later publish is never discarded. Images
+      # the release did not have before this run are removed; images it did
+      # have are attached again from the copies saved before replacing them,
+      # so the release matches the mirror's restored set. A saved image is
+      # re-attached whether or not this run got to replace it: the copy is the
+      # original, so attaching it again changes nothing.
       - name: roll back if anything after the mirror failed
         if: failure() || cancelled()
         env:
@@ -402,7 +428,19 @@ jobs:
           now=$(gh release view "$TAGS" --repo "$REPO" --json assets --jq '.assets[].name')
           for f in dist/*.bin; do
             name=$(basename "$f")
-            grep -qxF -- "$name" "$RUNNER_TEMP/assets-before" && continue
+            if grep -qxF -- "$name" "$RUNNER_TEMP/assets-before"; then
+              original="$RUNNER_TEMP/assets-saved/$name"
+              if [ ! -f "$original" ]; then
+                echo "::warning::no saved copy of $name; check it on $TAGS" \
+                     "or re-run this release"
+              elif gh release upload "$TAGS" --repo "$REPO" --clobber "$original"; then
+                echo "restored $name as it was before this failed run"
+              else
+                echo "::warning::could not restore $name on $TAGS; it may be" \
+                     "missing or from this run -- re-run this release"
+              fi
+              continue
+            fi
             grep -qxF -- "$name" <<< "$now" || continue
             if gh release delete-asset "$TAGS" "$name" --repo "$REPO" --yes; then
               echo "removed $name, attached by this failed run"
