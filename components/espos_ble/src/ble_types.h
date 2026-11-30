@@ -101,6 +101,11 @@ esp_err_t espos_ble_gap_reclaim(void);
 uint32_t espos_ble_scan_hits(void);
 /* Controller address as "AA:BB:...", or "" if unavailable. */
 const char *espos_ble_mac(void);
+/* The address type the scan last saw addr advertise with (HCI values: 0
+ * public, 1 random, 2 and 3 resolved private), or 0 when it has not seen it
+ * as anything but public. A GATT connect needs it: the same six bytes with
+ * another type are another device. */
+uint8_t espos_ble_peer_addr_type(const uint8_t addr[6]);
 
 /* GATT client. conn_id identifies the connection; -1 on failure. */
 int espos_ble_gatt_connect(const char *mac, const char *service_uuid);

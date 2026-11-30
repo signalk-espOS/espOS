@@ -108,6 +108,27 @@ static esp_ble_scan_params_t s_scan_params;
  * into its ring before the callback returns, so one buffer is enough. */
 static espos_ble_adv_t s_adv;
 
+/* The address type of each non-public advertiser, for the GATT connect
+ * (ble_proto.h). Written on the BT stack task, read on the task that opens a
+ * session; a spinlock, held only for the table walk. */
+static espos_ble_addr_types_t s_addr_types;
+static portMUX_TYPE s_addr_types_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static void note_addr_type(const uint8_t *bda, uint8_t type)
+{
+    portENTER_CRITICAL(&s_addr_types_mux);
+    espos_ble_addr_types_note(&s_addr_types, bda, type);
+    portEXIT_CRITICAL(&s_addr_types_mux);
+}
+
+uint8_t espos_ble_peer_addr_type(const uint8_t addr[6])
+{
+    portENTER_CRITICAL(&s_addr_types_mux);
+    uint8_t type = espos_ble_addr_types_get(&s_addr_types, addr);
+    portEXIT_CRITICAL(&s_addr_types_mux);
+    return type;
+}
+
 static void emit_adv(const uint8_t *bda, int8_t rssi, const uint8_t *data, uint16_t len)
 {
     if (!s_cb.on_advertisement) return;
@@ -150,6 +171,7 @@ static void on_ext_report(const esp_ble_gap_ext_adv_report_t *r)
     /* One hit per advertisement the radio finished receiving, forwarded or
      * not, so scan_hits keeps meaning what the radio saw. */
     if (r->data_status != ESP_BLE_GAP_EXT_ADV_DATA_INCOMPLETE) s_scan_hits++;
+    note_addr_type(r->addr, (uint8_t)r->addr_type);
     const uint8_t *data;
     uint16_t len;
     uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
@@ -336,6 +358,7 @@ static void gap_cb(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *param)
     case ESP_GAP_BLE_SCAN_RESULT_EVT: {
         if (param->scan_rst.search_evt != ESP_GAP_SEARCH_INQ_RES_EVT) break;
         s_scan_hits++;
+        note_addr_type(param->scan_rst.bda, (uint8_t)param->scan_rst.ble_addr_type);
         /* Legacy reports carry the scan response behind the advertisement in
          * one buffer. Sum in a wider type: each part is at most 31. */
         uint16_t total = (uint16_t)param->scan_rst.adv_data_len +

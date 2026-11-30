@@ -104,6 +104,34 @@ bool espos_ble_reasm_feed(espos_ble_reasm_t *r, uint32_t now_ms, const uint8_t a
 /* Forget pending chains without counting them (the scan stopped). */
 void espos_ble_reasm_reset(espos_ble_reasm_t *r);
 
+/* Address types seen in scan reports.
+ *
+ * A GATT connect has to name the peer's address type. The controller treats a
+ * random static address and a public one with the same six bytes as two
+ * devices, and Bluedroid hands the type it is given to the LE Create
+ * Connection unchanged. The scan reports carry the type; this table keeps it
+ * for the addresses that are not public. An address it does not hold is
+ * public, so public advertisers never take a slot and cannot push a
+ * random-address sensor out; when the table is full, the address seen least
+ * recently goes. Not thread-safe: the caller locks. */
+#define ESPOS_BLE_ADDR_TYPE_PUBLIC 0 /* HCI address types; 1 is random */
+#define ESPOS_BLE_ADDR_TYPES_MAX   32
+
+typedef struct {
+    struct {
+        uint8_t addr[6];
+        uint8_t type; /* never ESPOS_BLE_ADDR_TYPE_PUBLIC */
+        bool used;
+        uint32_t seen; /* `tick` when last noted */
+    } slot[ESPOS_BLE_ADDR_TYPES_MAX];
+    uint32_t tick;
+} espos_ble_addr_types_t;
+
+/* Record the type one report carried for addr. A public type forgets addr. */
+void espos_ble_addr_types_note(espos_ble_addr_types_t *t, const uint8_t addr[6], uint8_t type);
+/* The type last noted for addr, or ESPOS_BLE_ADDR_TYPE_PUBLIC. */
+uint8_t espos_ble_addr_types_get(const espos_ble_addr_types_t *t, const uint8_t addr[6]);
+
 /* Ring buffer of pending advertisements.
  *
  * Fixed capacity with drop-oldest: a server that is slow, unreachable or

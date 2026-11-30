@@ -418,3 +418,47 @@ void espos_ble_reasm_reset(espos_ble_reasm_t *r)
     }
     r->restart = false;
 }
+
+void espos_ble_addr_types_note(espos_ble_addr_types_t *t, const uint8_t addr[6], uint8_t type)
+{
+    t->tick++;
+    int found = -1;
+    for (int i = 0; i < ESPOS_BLE_ADDR_TYPES_MAX; i++) {
+        if (t->slot[i].used && memcmp(t->slot[i].addr, addr, 6) == 0) {
+            found = i;
+            break;
+        }
+    }
+    if (type == ESPOS_BLE_ADDR_TYPE_PUBLIC) {
+        if (found >= 0) t->slot[found].used = false;
+        return;
+    }
+    if (found < 0) {
+        /* A free slot, else the one seen least recently. The age is an
+         * unsigned difference, so it stays right when tick wraps. */
+        uint32_t oldest = 0;
+        for (int i = 0; i < ESPOS_BLE_ADDR_TYPES_MAX; i++) {
+            if (!t->slot[i].used) {
+                found = i;
+                break;
+            }
+            uint32_t age = t->tick - t->slot[i].seen;
+            if (found < 0 || age > oldest) {
+                found = i;
+                oldest = age;
+            }
+        }
+        memcpy(t->slot[found].addr, addr, 6);
+        t->slot[found].used = true;
+    }
+    t->slot[found].type = type;
+    t->slot[found].seen = t->tick;
+}
+
+uint8_t espos_ble_addr_types_get(const espos_ble_addr_types_t *t, const uint8_t addr[6])
+{
+    for (int i = 0; i < ESPOS_BLE_ADDR_TYPES_MAX; i++) {
+        if (t->slot[i].used && memcmp(t->slot[i].addr, addr, 6) == 0) return t->slot[i].type;
+    }
+    return ESPOS_BLE_ADDR_TYPE_PUBLIC;
+}

@@ -184,12 +184,21 @@ int espos_ble_gatt_connect(const char *mac, const char *service_uuid)
     }
     s->in_use = true;
 
+    /* The type the peripheral advertised with: Bluedroid passes it to the
+     * controller as given, and a random-address peripheral does not answer a
+     * connect for the public address with the same bytes. An address the
+     * scan has not seen stays public. */
+    esp_ble_addr_type_t addr_type = (esp_ble_addr_type_t)espos_ble_peer_addr_type(s->bda);
+    if (addr_type != BLE_ADDR_TYPE_PUBLIC) {
+        ESP_LOGI(TAG, "connecting %s (address type %d)", mac, (int)addr_type);
+    }
+
     /* Bluedroid builds one of the two: the 4.2 call under BLE 4.2, the
      * extended create-connection under BLE 5.0. */
 #if defined(CONFIG_BT_BLE_50_FEATURES_SUPPORTED)
-    esp_err_t err = esp_ble_gattc_aux_open(s_gattc_if, s->bda, BLE_ADDR_TYPE_PUBLIC, true);
+    esp_err_t err = esp_ble_gattc_aux_open(s_gattc_if, s->bda, addr_type, true);
 #else
-    esp_err_t err = esp_ble_gattc_open(s_gattc_if, s->bda, BLE_ADDR_TYPE_PUBLIC, true);
+    esp_err_t err = esp_ble_gattc_open(s_gattc_if, s->bda, addr_type, true);
 #endif
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "gattc_open(%s): %s", mac, esp_err_to_name(err));
