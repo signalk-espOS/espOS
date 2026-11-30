@@ -97,7 +97,7 @@
       "max": 3,
       "title": "Max GATT connections",
       "restart_required": true,
-      "description": "Concurrent GATT connections advertised to the server. The Bluedroid GATT client supports at most 3."
+      "description": "Concurrent GATT connections advertised to the server. At most 3, espOS's default build limit."
     }
   ]
 }

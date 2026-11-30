@@ -976,8 +976,11 @@ what a device *is* remains a server-side concern.
 * `post_fail` counts POSTs the server refused or that never completed; a 401
   or 403 is reported to `espos_sk`, which owns the token, rather than
   triggering a second access request from here.
-* `gatt_max` is the concurrent-session ceiling (3, Bluedroid's own limit) and
-  is what the gateway advertises to the server in its `hello`.
+* `gatt_max` is the concurrent-session ceiling: the `ble.max_gatt_sess`
+  setting (default 3), capped at start-up by the firmware's
+  `CONFIG_ESPOS_BLE_GATTC_MAX_CONN` (see
+  [BLE configuration](ble.md#configuration)). It is the value the gateway
+  advertises to the server in its `hello`.
 * `gatt_pending` counts GATT frames waiting for the control WebSocket,
   including one being sent, and `gatt_dropped` the running total lost before
   it took them: the oldest shed from a full queue, frames for the previous

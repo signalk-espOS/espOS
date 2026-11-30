@@ -131,7 +131,19 @@ save. Note NVS caps key names at 15 characters, which is why they read
 | `status_int_ms` | 30000 | status frame cadence on the control WS |
 | `max_pend_ads` | 500 | ring buffer depth; oldest dropped when full |
 | `control_ws` | `true` | off = advertisements only, which is all beacons need |
-| `max_gatt_sess` | 3 | Bluedroid's own ceiling |
+| `max_gatt_sess` | 3 | concurrent GATT sessions; at most `CONFIG_ESPOS_BLE_GATTC_MAX_CONN`, see below |
+
+Three sessions is espOS's default, not a limit of the Bluetooth stack.
+`CONFIG_ESPOS_BLE_GATTC_MAX_CONN` (default 3, range 1–7) sizes the session
+table, and `max_gatt_sess` is clamped to it when the gateway starts. The
+setting's maximum in `config/ble.json` is 3 as well, so a firmware built for
+more raises both. Each link also has to fit what the stack is built for:
+
+- Bluedroid: `CONFIG_BT_ACL_CONNECTIONS`, default 4.
+- The controller: on the ESP32, `CONFIG_BTDM_CTRL_BLE_MAX_CONN` (default 3,
+  1 KB of static DRAM per link); on the ESP32-P4, the C6 co-processor's.
+
+The real ceiling is the smallest of the three.
 
 ## Targets
 
