@@ -46,9 +46,14 @@ change.
 
 ## The two sdkconfig fragments are the point
 
-`sdkconfig.defaults` carries two decisions that cost bring-up time to find:
+`sdkconfig.defaults` carries three decisions that cost bring-up time to find:
 
 **Bluedroid, not NimBLE**, because the GATT client is Bluedroid-based.
+
+**A GATT client only.** `espos_ble` registers no GATT server and never
+pairs, so the GATT server and SMP, which IDF builds by default, are left
+out: 125 KB less flash and 4 KB more static DRAM on an ESP32. Adding
+`espos_prov`'s BLE provisioning means turning both back on.
 
 **BLE 5.0 where the radio has it.** IDF picks 4.2 on the classic ESP32 and
 5.0 elsewhere, and `espos_ble` scans with BLE 5 extended scanning on a 5.0

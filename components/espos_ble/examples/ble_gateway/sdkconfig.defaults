@@ -27,6 +27,15 @@ CONFIG_BT_ENABLED=y
 CONFIG_BT_BLUEDROID_ENABLED=y
 CONFIG_BT_GATTC_ENABLE=y
 
+# A GATT client that never pairs: espos_ble registers no GATT server,
+# answers no security request and reads and writes with
+# ESP_GATT_AUTH_REQ_NONE. IDF builds the server and SMP by default; without
+# them this example is 125 KB smaller on an ESP32 and has 4 KB more static
+# DRAM free. espos_prov's BLE provisioning needs both back: protocomm
+# serves a GATT server and sets SMP parameters.
+CONFIG_BT_GATTS_ENABLE=n
+CONFIG_BT_BLE_SMP_ENABLE=n
+
 # BLE 5.0 where the radio has it. IDF picks BLE 4.2 on the classic ESP32,
 # which has no 5.0, and 5.0 everywhere else; espos_ble then scans with
 # extended scanning, which also hears devices that advertise only with

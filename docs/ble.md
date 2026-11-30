@@ -137,6 +137,15 @@ save. Note NVS caps key names at 15 characters, which is why they read
 
 One backend covers both cases; only the controller bring-up differs.
 
+**Bluedroid as a GATT client only.** `espos_ble` registers no GATT server,
+answers no security request and reads and writes with
+`ESP_GATT_AUTH_REQ_NONE`, so a peripheral that insists on pairing cannot be
+used. The gateway example builds Bluedroid without the GATT server and SMP
+(`CONFIG_BT_GATTS_ENABLE=n`, `CONFIG_BT_BLE_SMP_ENABLE=n`); on an ESP32 that
+saves 125 KB of flash and 4 KB of static DRAM. A firmware that also
+runs `espos_prov`'s BLE provisioning needs both: protocomm serves a GATT
+server and sets SMP parameters.
+
 **Native Bluedroid** (ESP32, C3, S3, C6): the chip's own radio.
 
 **BLE 5 extended scanning where the build has BLE 5.0.** Bluedroid builds
