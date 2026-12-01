@@ -103,9 +103,11 @@ set(_espos_sk_http 2)
 if(DEFINED CONFIG_ESPOS_SK_HTTP_MAX_CONCURRENT)
     set(_espos_sk_http ${CONFIG_ESPOS_SK_HTTP_MAX_CONCURRENT})
 endif()
+set(_espos_sk_http_why "CONFIG_ESPOS_SK_HTTP_MAX_CONCURRENT=${_espos_sk_http}")
 if(CONFIG_ESPOS_SK_HTTP_URGENT_SLOT)
     # The reserved slot for urgent requests is one connection more.
     math(EXPR _espos_sk_http "${_espos_sk_http} + 1")
+    string(APPEND _espos_sk_http_why " + 1 for CONFIG_ESPOS_SK_HTTP_URGENT_SLOT")
 endif()
 set(_espos_extra_sockets 0)
 set(_espos_extra_tcp 0)
@@ -130,7 +132,7 @@ math(EXPR _espos_min_sockets "11 + ${_espos_sse_clients} + ${_espos_sk_http} + $
 math(EXPR _espos_min_tcp "7 + ${_espos_sse_clients} + ${_espos_sk_http} + ${_espos_extra_tcp}")
 if(DEFINED CONFIG_LWIP_MAX_SOCKETS AND CONFIG_LWIP_MAX_SOCKETS LESS ${_espos_min_sockets})
     _espos_lint_report(
-        "CONFIG_LWIP_MAX_SOCKETS=${CONFIG_LWIP_MAX_SOCKETS}: espos_httpd may hold ${_espos_httpd_clients} clients (4 + CONFIG_ESPOS_HTTPD_SSE_MAX_CLIENTS) and 3 sockets of its own, the setup portal's DNS responder holds 1${_espos_extra_why}, and the delta stream, espOS's HTTP calls to the server (up to CONFIG_ESPOS_SK_HTTP_MAX_CONCURRENT=${_espos_sk_http}), the BLE gateway's control socket and an OTA download share the same table: ${_espos_min_sockets} in all. Below that a browser with the web UI open can take the sockets the device's own calls need: \"Failed to create socket\" in the log, and accept() failing with ENFILE."
+        "CONFIG_LWIP_MAX_SOCKETS=${CONFIG_LWIP_MAX_SOCKETS}: espos_httpd may hold ${_espos_httpd_clients} clients (4 + CONFIG_ESPOS_HTTPD_SSE_MAX_CLIENTS) and 3 sockets of its own, the setup portal's DNS responder holds 1${_espos_extra_why}, and the delta stream, espOS's HTTP calls to the server (up to ${_espos_sk_http}: ${_espos_sk_http_why}), the BLE gateway's control socket and an OTA download share the same table: ${_espos_min_sockets} in all. Below that a browser with the web UI open can take the sockets the device's own calls need: \"Failed to create socket\" in the log, and accept() failing with ENFILE."
         "CONFIG_LWIP_MAX_SOCKETS=${_espos_min_sockets}")
 endif()
 if(DEFINED CONFIG_LWIP_MAX_ACTIVE_TCP AND CONFIG_LWIP_MAX_ACTIVE_TCP LESS ${_espos_min_tcp})
@@ -437,6 +439,7 @@ unset(_espos_need)
 unset(_espos_stack)
 unset(_espos_sse_clients)
 unset(_espos_sk_http)
+unset(_espos_sk_http_why)
 unset(_espos_httpd_clients)
 unset(_espos_extra_sockets)
 unset(_espos_extra_tcp)

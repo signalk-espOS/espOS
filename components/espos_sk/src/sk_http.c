@@ -30,6 +30,7 @@
 #include "sdkconfig.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "cJSON.h"
 #include "esp_http_client.h"
 #include "esp_tls_errors.h" /* ESP_ERR_ESP_TLS_CANNOT_CREATE_SOCKET */
@@ -146,14 +147,26 @@ static SemaphoreHandle_t take_slot(const espos_sk_http_req_t *rq, SemaphoreHandl
 {
 #if CONFIG_ESPOS_SK_HTTP_URGENT_SLOT
     if (rq->urgent) {
-        if (xSemaphoreTake(shared, 0) == pdTRUE) {
-            return shared;
-        }
+        /* Whichever frees first: waiting on the reserved slot alone would
+         * leave an urgent request behind another urgent one while a shared
+         * slot sits free. */
         SemaphoreHandle_t mine = lazy_sem(&s_urgent_slot, 1);
-        if (mine && xSemaphoreTake(mine, pdMS_TO_TICKS(rq->timeout_ms)) == pdTRUE) {
-            return mine;
+        const TickType_t start = xTaskGetTickCount();
+        const TickType_t limit = pdMS_TO_TICKS(rq->timeout_ms);
+        const TickType_t step = pdMS_TO_TICKS(10) ? pdMS_TO_TICKS(10) : 1;
+        for (;;) {
+            if (xSemaphoreTake(shared, 0) == pdTRUE) {
+                return shared;
+            }
+            if (mine && xSemaphoreTake(mine, 0) == pdTRUE) {
+                return mine;
+            }
+            const TickType_t spent = xTaskGetTickCount() - start;
+            if (spent >= limit) {
+                return NULL;
+            }
+            vTaskDelay(limit - spent < step ? limit - spent : step);
         }
-        return NULL;
     }
 #endif
     return xSemaphoreTake(shared, pdMS_TO_TICKS(rq->timeout_ms)) == pdTRUE ? shared : NULL;
@@ -247,8 +260,14 @@ esp_err_t espos_sk_http_perform(const espos_sk_http_req_t *rq, espos_sk_http_res
             r->err = ESP_ERR_NOT_FINISHED;
             return r->err;
         }
+        int in_flight = CONFIG_ESPOS_SK_HTTP_MAX_CONCURRENT;
+#if CONFIG_ESPOS_SK_HTTP_URGENT_SLOT
+        if (rq->urgent) {
+            in_flight += 1; /* the reserved slot was busy too */
+        }
+#endif
         ESP_LOGW(TAG, "%s %s: %d requests already in flight, none finished within %u ms", method_name(rq->method), url,
-                 CONFIG_ESPOS_SK_HTTP_MAX_CONCURRENT, (unsigned)rq->timeout_ms);
+                 in_flight, (unsigned)rq->timeout_ms);
         set_local(r, "request slots busy");
         r->err = ESP_ERR_TIMEOUT;
         return r->err;
@@ -280,7 +299,15 @@ esp_err_t espos_sk_http_perform(const espos_sk_http_req_t *rq, espos_sk_http_res
      * Held across perform() because that is where the handshake happens; the
      * body read after it is short and this is not a hot path. */
     if (rq->srv->tls) {
-        esp_err_t hs = espos_sk_tls_handshake_begin(CONFIG_ESPOS_SK_TLS_HANDSHAKE_TIMEOUT_MS);
+        uint32_t hs_wait = CONFIG_ESPOS_SK_TLS_HANDSHAKE_TIMEOUT_MS;
+#if CONFIG_ESPOS_SK_HTTP_URGENT_SLOT
+        /* An urgent caller's own deadline is the useful one: it would rather
+         * fail and retry than act late. */
+        if (rq->urgent && rq->timeout_ms < hs_wait) {
+            hs_wait = rq->timeout_ms;
+        }
+#endif
+        esp_err_t hs = espos_sk_tls_handshake_begin(hs_wait);
         if (hs != ESP_OK) {
             xSemaphoreGive(sem);
             free(b.buf);

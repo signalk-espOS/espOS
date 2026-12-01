@@ -229,7 +229,8 @@ Three places answer most questions before you get here:
     browser holds a few connections to the web UI, and the device's own calls
     to the server fail until the browser lets go. espOS needs 11 +
     `CONFIG_ESPOS_HTTPD_SSE_MAX_CLIENTS` +
-    `CONFIG_ESPOS_SK_HTTP_MAX_CONCURRENT`, which is 16 at the defaults. The
+    `CONFIG_ESPOS_SK_HTTP_MAX_CONCURRENT` (plus 1 with
+    `CONFIG_ESPOS_SK_HTTP_URGENT_SLOT`), which is 16 at the defaults. The
     optional servers come on top: 3 for the voice satellite and 1 +
     `CONFIG_ESPOS_N2K_CANDUMP_MAX_CLIENTS` (4) for the candump server, so 23
     with both. lwIP also caps TCP connections on their own
