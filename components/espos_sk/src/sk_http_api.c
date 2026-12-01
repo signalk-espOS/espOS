@@ -64,6 +64,8 @@ static esp_err_t request(espos_sk_http_method_t method, const char *path, const 
         .timeout_ms = opts.timeout_ms ? opts.timeout_ms : DEFAULT_TIMEOUT_MS,
         .max_body = opts.max_body ? opts.max_body : DEFAULT_MAX_BODY,
         .urgent = opts.urgent,
+        .still_wanted = opts.still_wanted,
+        .still_wanted_arg = opts.still_wanted_arg,
     };
     esp_err_t err = espos_sk_http_perform(&rq, r);
     bool sent_token = token && token[0];

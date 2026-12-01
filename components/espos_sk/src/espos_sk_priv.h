@@ -129,6 +129,10 @@ typedef struct {
     /* espos_sk_http_opts_t.urgent: the reserved slot when the shared ones
      * are busy (CONFIG_ESPOS_SK_HTTP_URGENT_SLOT). */
     bool urgent;
+    /* espos_sk_http_opts_t.still_wanted: asked with every slot held, just
+     * before the request is sent; false returns ESP_ERR_NOT_FINISHED. */
+    bool (*still_wanted)(void *arg);
+    void *still_wanted_arg;
 } espos_sk_http_req_t;
 
 /* What the client's legs return for a request held by a firmware update

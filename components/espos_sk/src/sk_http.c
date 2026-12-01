@@ -254,6 +254,20 @@ esp_err_t espos_sk_http_perform(const espos_sk_http_req_t *rq, espos_sk_http_res
         r->err = ESP_ERR_NOT_FINISHED;
         return r->err;
     }
+    /* Last moment the caller can take it back: the slot waits above can
+     * outlast what made the request worth sending. */
+    if (rq->still_wanted && !rq->still_wanted(rq->still_wanted_arg)) {
+#if CONFIG_ESPOS_SK_TLS
+        if (rq->srv->tls) {
+            espos_sk_tls_handshake_end();
+        }
+#endif
+        xSemaphoreGive(sem);
+        free(b.buf);
+        ESP_LOGI(TAG, "%s %s: withdrawn by the caller", method_name(rq->method), url);
+        r->err = ESP_ERR_NOT_FINISHED;
+        return r->err;
+    }
     SemaphoreHandle_t shared = slots();
     if (!shared) {
         r->err = ESP_ERR_NO_MEM;

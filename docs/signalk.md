@@ -604,6 +604,11 @@ espos_sk_ws_url("/signalk/v1/stream", url, sizeof(url)); /* ws(s)://… */
   `no_auth` leaves out the token, `no_report_unauthorized` keeps a 401 away
   from the token machine, and `accept` replaces the header (`""` for none).
   `urgent` lets a request skip the queue for a connection slot (see below).
+  `still_wanted`, with `still_wanted_arg`, is asked once the request holds
+  its slots, just before it is sent; false withdraws it unsent and the call
+  returns `ESP_ERR_NOT_FINISHED`. A command that a later one makes stale
+  while it waits for a slot (a course change after an autopilot's Standby)
+  checks that here, where a check before the call would come too early.
 * **Slots.** At most `CONFIG_ESPOS_SK_HTTP_MAX_CONCURRENT` requests (2) are
   in flight, one more with the urgent slot below; a caller over that waits
   up to its timeout for one to finish.

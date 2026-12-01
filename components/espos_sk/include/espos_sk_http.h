@@ -94,6 +94,14 @@ typedef struct {
      * shared ones are busy, so it does not wait behind other callers (an
      * autopilot's Standby). Without it, an ordinary request. */
     bool urgent;
+    /* Asked once the request holds its connection slot (and the TLS slot
+     * over https), just before it goes on the wire: false withdraws it
+     * unsent, and the call returns ESP_ERR_NOT_FINISHED. For a command that
+     * a later one can overtake while it waits for a slot, such as a course
+     * change that an autopilot's Standby makes stale. Runs on the calling
+     * task; NULL = always send. */
+    bool (*still_wanted)(void *arg);
+    void *still_wanted_arg;
 } espos_sk_http_opts_t;
 
 /**
@@ -102,7 +110,8 @@ typedef struct {
  *
  * Returns ESP_OK whenever a reply arrived -- check r->status, a 404 or 500 is
  * a successful call. Otherwise ESP_ERR_INVALID_STATE (no server),
- * ESP_ERR_TIMEOUT (no slot within timeout_ms), ESP_ERR_NO_MEM, or the
+ * ESP_ERR_TIMEOUT (no slot within timeout_ms), ESP_ERR_NO_MEM,
+ * ESP_ERR_NOT_FINISHED (still_wanted withdrew it, nothing sent), or the
  * transport error esp_http_client reported (unreachable, TLS refused, timed
  * out on the wire). Always espos_sk_http_resp_free(r) afterwards.
  */
