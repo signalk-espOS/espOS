@@ -333,11 +333,14 @@ window of the boot before it, so a device that ran for a day and then panicked
 starts again at 1. The window is `CONFIG_ESPOS_HEALTH_SETTLE_S` (default
 120 s), or the policy's restart window (tick × (strikes + 1)) when that is
 longer, so a condition that restarts the device on every boot still adds up.
-It runs from the first `espos_health_crash_streak()` call of the boot,
-which `espos_init()` makes within moments of boot, before any
-other task can hold it; a firmware that brings espOS up later moves the
-window by the same delay. The arming call waits for the lock rather than
-timing out, so a boot through `espos_init()` always arms. A power-on, a
+It runs from the first call of the boot to `espos_health_crash_streak()` or
+`espos_health_policy_start()`, which `espos_init()` makes within moments of
+boot, before any other task can hold the health lock; a firmware that brings
+espOS up later moves the window by the same delay. The arming call keeps
+retrying the lock rather than giving up, so a boot through `espos_init()`
+always arms. A one-shot timer closes the window; should it fail to start,
+the watchdog tick closes it once it is due, or the next
+`espos_health_crash_streak()` call when the watchdog is off. A power-on, a
 user's reboot or an update ends the streak, and the value is 0 on any boot
 that isn't the result of a crash.
 

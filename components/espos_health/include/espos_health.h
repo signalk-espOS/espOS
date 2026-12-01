@@ -223,7 +223,8 @@ bool espos_health_test_expire(void);
  * which a fatal ALARM is held and, at CONFIG_ESPOS_HEALTH_POLICY_STRIKES of
  * them, writes the reset record and restarts. Idempotent. espos_start() calls
  * this when espos_start_opts_t.health_watchdog is set (the default); call it
- * yourself only when bringing espOS up by hand.
+ * yourself only when bringing espOS up by hand. Like
+ * espos_health_crash_streak(), it arms crash-streak counting if nothing has.
  *
  * Runs on the esp_timer task: ticks are short, and the sinks a report reaches
  * from it are held to the same rule as everywhere else (do not block).
@@ -296,12 +297,12 @@ bool espos_health_last_reset(espos_health_reset_record_t *out);
  * taking the device down: read this before loading it, and at a threshold of
  * its own choosing start without it. The value is fixed for the whole boot.
  *
- * Counting is armed by the first call of a boot; espos_init() makes that call
- * right after the config is up, before any application hook runs, so a
- * firmware that brings espOS up by hand should call this early too. A crash
- * before the first call is not counted. The arming call waits for the health
- * lock rather than giving up, so it always arms. Thread-safe, and never
- * blocks once armed. GET /api/v1/system/info shows the value as `crash_streak`.
+ * Counting is armed by the first call of a boot, of this or of
+ * espos_health_policy_start(); espos_init() makes that call right after the
+ * config is up, before any application hook runs, so a firmware that brings
+ * espOS up by hand should call one of them early too. A crash before it is
+ * not counted. The arming call keeps retrying the health lock rather than
+ * giving up, so it always arms. Thread-safe, and never blocks once armed. GET /api/v1/system/info shows the value as `crash_streak`.
  */
 uint32_t espos_health_crash_streak(void);
 

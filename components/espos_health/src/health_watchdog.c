@@ -35,6 +35,7 @@ static struct {
     bool streak_checked;
     bool streak_ready; /* streak is final for this boot; read without the lock */
     uint32_t streak;
+    uint32_t settle_due_s; /* uptime to settle at when the timer failed; 0 = none */
 } s;
 
 static void __attribute__((constructor)) watchdog_init(void)
@@ -190,9 +191,20 @@ static void check_streak(void)
     }
     esp_err_t err = espos_health_port_after(settle_s(), streak_settled, NULL);
     if (err != ESP_OK) {
-        /* Without the timer every later crash would count as one at start. */
-        ESP_LOGW(TAG, "crash streak timer: %s; streak stays at this boot's value", esp_err_to_name(err));
-        espos_health_policy_streak_settled(espos_health_port_streak_record());
+        /* The window still has to close, or a crash days later would extend
+         * this streak: the policy tick and the getter settle it when due. */
+        ESP_LOGE(TAG, "crash streak timer: %s; settling from the watchdog tick", esp_err_to_name(err));
+        __atomic_store_n(&s.settle_due_s, espos_health_port_uptime_s() + settle_s(), __ATOMIC_RELEASE);
+    }
+}
+
+/* No lock. The fallback for a failed settle timer. */
+static void settle_if_due(void)
+{
+    const uint32_t due = __atomic_load_n(&s.settle_due_s, __ATOMIC_ACQUIRE);
+    if (due && espos_health_port_uptime_s() >= due) {
+        __atomic_store_n(&s.settle_due_s, 0u, __ATOMIC_RELEASE);
+        streak_settled(NULL);
     }
 }
 
@@ -210,6 +222,7 @@ static void tick(void *arg)
      * espos_health.c's real table -- calling it from there would reach past the
      * port a host test has substituted. */
     espos_health_test_expire();
+    settle_if_due();
     if (!lock()) return;
     uint32_t strikes = espos_health_policy_tick(&s.policy);
     if (strikes && !s.policy.restarting) {
@@ -304,15 +317,27 @@ uint32_t espos_health_crash_streak(void)
 {
     /* Fixed for the boot once worked out (espos_init() does that first), so a
      * busy lock cannot turn a crash loop into a 0. */
-    if (__atomic_load_n(&s.streak_ready, __ATOMIC_ACQUIRE)) return s.streak;
-    /* Waits for the lock instead of timing out: a boot left unarmed keeps the
-     * last boot's record settling, and a crash a day later would extend it.
-     * Only this first call waits, and espos_init() makes it before any other
-     * task can hold the lock for long. */
-    if (!s.lock || xSemaphoreTakeRecursive(s.lock, portMAX_DELAY) != pdTRUE) return 0;
-    take_record();
-    check_streak();
-    uint32_t v = s.streak;
-    unlock();
-    return v;
+    /* Keeps trying instead of giving up: a boot left unarmed keeps the last
+     * boot's record settling, and a crash a day later would extend it. Only
+     * the first call waits, and espos_init() makes it before any other task
+     * can hold the lock for long; a caller that loses the race returns as soon
+     * as the winner has armed. */
+    while (!__atomic_load_n(&s.streak_ready, __ATOMIC_ACQUIRE)) {
+        if (!s.lock) {
+            /* No lock was ever created: arm anyway, since nothing else in this
+             * file can run without it either. */
+            ESP_LOGE(TAG, "no health lock; arming the crash streak without it");
+            take_record();
+            check_streak();
+            break;
+        }
+        if (lock()) {
+            take_record();
+            check_streak();
+            unlock();
+            break;
+        }
+    }
+    settle_if_due();
+    return s.streak;
 }
