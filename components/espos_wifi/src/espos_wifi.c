@@ -230,6 +230,9 @@ esp_err_t espos_wifi_portal_qr(char *out, size_t out_len)
     }
     char ssid[33], psk[65];
     espos_wifi_portal_credentials(ssid, psk);
+    if (!ssid[0]) {
+        return ESP_ERR_INVALID_STATE; /* the names are loaded late in start, or a start failed before */
+    }
     return espos_wifi_qr_payload(ssid, psk, out, out_len);
 }
 
