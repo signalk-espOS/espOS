@@ -82,11 +82,13 @@ esp_err_t espos_wifi_portal_auto(void);
 /**
  * The text of a QR code that a phone camera offers to join: WIFI:T:WPA;S:..;
  * P:..;; for a network with a password, WIFI:T:nopass;S:..;; for an open one
- * (`psk` NULL or empty). Characters the format reserves are escaped. Turning
+ * (`psk` NULL or empty). Characters the format reserves are escaped, and an
+ * SSID made only of hex digits is quoted so it is not read as bytes. Turning
  * the text into modules is the display's business; LVGL's lv_qrcode does it.
  *
  * ESP_ERR_INVALID_ARG for an empty or over-long SSID, or a password the radio
- * would refuse (under 8 or over 64 characters); ESP_ERR_INVALID_SIZE when
+ * would refuse (under 8 or over 64 characters, or 64 that are not all hex
+ * digits, which is the raw key); ESP_ERR_INVALID_SIZE when
  * `out_len` is too small (ESPOS_WIFI_QR_MAX always fits), with `out` empty.
  */
 esp_err_t espos_wifi_qr_payload(const char *ssid, const char *psk, char *out, size_t out_len);

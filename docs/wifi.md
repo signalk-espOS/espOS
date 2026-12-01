@@ -203,8 +203,10 @@ if (espos_wifi_portal_qr(qr, sizeof(qr)) == ESP_OK) {
 
 The text is the `WIFI:T:WPA;S:<name>;P:<password>;;` form both phone
 platforms read (`T:nopass` and no password for an open setup network), with
-`\ ; , : "` escaped. `espos_wifi_qr_payload()` builds the same text for any
-name and password. Drawing the code is the display's business; espOS has no
+`\ ; , : "` escaped. A name made only of hex digits goes in quotes, because
+the format would otherwise read it as the SSID's bytes. `espos_wifi_qr_payload()`
+builds the same text for any name and password the radio accepts: 8 to 63
+characters, or 64 hex digits for a raw key. Drawing the code is the display's business; espOS has no
 display of its own. The code carries the password, so a firmware should show
 it only while the setup network is up, where someone at the device is meant
 to have it.

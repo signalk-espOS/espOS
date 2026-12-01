@@ -39,10 +39,24 @@ TEST_CASE("the largest network and password fit ESPOS_WIFI_QR_MAX", "[qr]")
     char ssid[33], psk[65], out[ESPOS_WIFI_QR_MAX];
     memset(ssid, ';', 32);
     ssid[32] = '\0';
-    memset(psk, '"', 64);
+    memset(psk, '"', 63);
+    psk[63] = '\0';
+    TEST_ASSERT_EQUAL(ESP_OK, espos_wifi_qr_payload(ssid, psk, out, sizeof(out)));
+    TEST_ASSERT_EQUAL(13 + 64 + 3 + 126 + 2, strlen(out));
+    memset(psk, 'f', 64);
     psk[64] = '\0';
     TEST_ASSERT_EQUAL(ESP_OK, espos_wifi_qr_payload(ssid, psk, out, sizeof(out)));
-    TEST_ASSERT_EQUAL(13 + 64 + 3 + 128 + 2, strlen(out));
+    TEST_ASSERT_EQUAL(13 + 64 + 3 + 64 + 2, strlen(out));
+}
+
+TEST_CASE("a name of hex digits is quoted, not read as bytes", "[qr]")
+{
+    char out[ESPOS_WIFI_QR_MAX];
+    TEST_ASSERT_EQUAL(ESP_OK, espos_wifi_qr_payload("4142", "secret12", out, sizeof(out)));
+    static const char want[] = "WIFI:T:WPA;S:\"4142\";P:secret12;;";
+    TEST_ASSERT_EQUAL_STRING(want, out);
+    TEST_ASSERT_EQUAL(ESP_OK, espos_wifi_qr_payload("Boat-4142", NULL, out, sizeof(out)));
+    TEST_ASSERT_EQUAL_STRING("WIFI:T:nopass;S:Boat-4142;;", out);
 }
 
 TEST_CASE("a buffer too small leaves it empty", "[qr]")
@@ -60,4 +74,8 @@ TEST_CASE("what the radio would refuse is refused", "[qr]")
     TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG,
                       espos_wifi_qr_payload("123456789012345678901234567890123", NULL, out, sizeof(out)));
     TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, espos_wifi_qr_payload("Boat", "short", out, sizeof(out)));
+    char psk[65];
+    memset(psk, 'x', 64);
+    psk[64] = '\0';
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, espos_wifi_qr_payload("Boat", psk, out, sizeof(out)));
 }
