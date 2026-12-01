@@ -282,8 +282,12 @@ bool espos_health_last_reset(espos_health_reset_record_t *out);
 /**
  * How many times in a row this device has crashed, counting only crashes that
  * came while it was still starting: every crash but the first had to come
- * within CONFIG_ESPOS_HEALTH_SETTLE_S of the boot before it. A crash is a
- * panic, a hardware or task watchdog, or the policy's own restart; a power-on,
+ * within the settle window of the boot before it. The window is
+ * CONFIG_ESPOS_HEALTH_SETTLE_S, or the policy's restart window
+ * (TICK_S x (STRIKES + 1)) when that is longer, and it runs from the call that
+ * arms counting (see below), so a late espos_init() extends it. A crash is a
+ * panic, a CPU lockup, a hardware or task watchdog, or the policy's own
+ * restart; a power-on,
  * a user's reboot or an OTA restart ends the streak. 0 on a boot that is not
  * the result of a crash.
  *

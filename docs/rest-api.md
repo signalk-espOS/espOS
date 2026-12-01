@@ -196,7 +196,7 @@ already advertise.
   "chip": "esp32c6", "chip_revision": 1, "cores": 1,
   "uptime_s": 42, "free_heap": 210000, "min_free_heap": 190000,
   "free_internal": 148000, "min_internal_free": 121000,
-  "reset_reason": "software", "crash_streak": 0, "config_storage_reset": false,
+  "reset_reason": "software", "crash_streak": 1, "config_storage_reset": false,
   "schema_etag": "6acfba355e183b19", "ui_storage": true, "ui": "embedded",
   "hardware": {
     "mac": "60:55:f9:00:1a:2b", "cpu_mhz": 160, "flash_bytes": 4194304,

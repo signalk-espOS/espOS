@@ -190,7 +190,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(hd.get("Content-Type"), "application/json")
         for k in ("app", "version", "idf_version", "chip", "uptime_s", "free_heap", "min_free_heap",
                   "free_internal", "min_internal_free", "reset_reason",
-                  "config_storage_reset", "schema_etag"):
+                  "crash_streak", "config_storage_reset", "schema_etag"):
             self.assertIn(k, js, k)
         # The whole "hardware" object is absent on the host while the
         # co-processor hook has nothing to report: nothing else in it is
@@ -221,6 +221,9 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(js["app"], "espos_httpd_test")
         self.assertIsInstance(js["uptime_s"], int)
         self.assertFalse(js["config_storage_reset"])
+        # The harness boots clean every run, so there is no crash to count.
+        self.assertIsInstance(js["crash_streak"], int)
+        self.assertEqual(js["crash_streak"], 0)
         # "time" is always present, whether or not the firmware has espos_time.
         # This harness does not link it, so it exercises the weak default: the
         # honest "this device has not been told the time" a client must handle.

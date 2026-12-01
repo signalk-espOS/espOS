@@ -327,10 +327,15 @@ change it. The task watchdog and an OTA rollback don't help there, because
 the image is fine and the thing that crashes is data.
 
 `espos_health_crash_streak()` says how many boots in a row have ended that
-way. A crash is a panic, a hardware or task watchdog, or the policy's own
-restart. Every crash but the first has to come within
-`CONFIG_ESPOS_HEALTH_SETTLE_S` (default 120 s) of the boot before it, so a
-device that ran for a day and then panicked starts again at 1. A power-on, a
+way. A crash is a panic, a CPU lockup, a hardware or task watchdog, or the
+policy's own restart. Every crash but the first has to come within the settle
+window of the boot before it, so a device that ran for a day and then panicked
+starts again at 1. The window is `CONFIG_ESPOS_HEALTH_SETTLE_S` (default
+120 s), or the policy's restart window (tick × (strikes + 1)) when that is
+longer, so a condition that restarts the device on every boot still adds up.
+It runs from the first `espos_health_crash_streak()` call, which
+`espos_init()` makes within moments of boot; a firmware that brings espOS up
+later moves the window by the same delay. A power-on, a
 user's reboot or an update ends the streak, and the value is 0 on any boot
 that isn't the result of a crash.
 
