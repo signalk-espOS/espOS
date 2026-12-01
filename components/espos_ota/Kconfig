@@ -27,12 +27,15 @@ menu "espOS OTA"
         default 60
         range 10 3600
         help
-            A freshly installed image confirms itself once WiFi is connected.
-            A device with no station configured (portal only) never gets
-            there, so it is confirmed after this much uptime instead -- long
-            enough that an image which crashes at boot has already been
-            rolled back by the bootloader. Must be below ota.confirm_tmo_s,
-            or the rollback timeout wins first.
+            A freshly installed image confirms itself once the network is up.
+            A device whose WiFi has no network configured, or has its station
+            switched off, may never get there (portal only), so it is
+            confirmed after this much uptime instead -- long enough that an
+            image which crashes at boot has already been rolled back by the
+            bootloader. A firmware built without WiFi (CONFIG_ESPOS_WIFI=n)
+            gets no grace: it is confirmed by the network or rolled back
+            after ota.confirm_tmo_s. Must be below ota.confirm_tmo_s, or the
+            rollback timeout wins first.
 
     config ESPOS_OTA_STACK_SIZE
         int "OTA task stack size (bytes)"

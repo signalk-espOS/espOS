@@ -30,10 +30,18 @@ if the new one doesn't come up properly.
    restarts into the new slot.
 4. **Keep it or go back.** The new image starts as `pending_verify`
    (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`). It marks itself good as soon
-   as the network is up, on WiFi or Ethernet. A firmware with WiFi that has
-   no network configured, or WiFi turned off, marks itself good after 60 s
-   instead (`CONFIG_ESPOS_OTA_NO_STA_GRACE_S`, which must stay below
-   `ota.confirm_tmo_s`).
+   as the network is up, on WiFi or Ethernet.
+   * **WiFi without a network:** when WiFi has no network configured, or
+     its station is switched off (`wifi.sta_enabled = false`), the image
+     marks itself good after 60 s instead
+     (`CONFIG_ESPOS_OTA_NO_STA_GRACE_S`, which must stay below
+     `ota.confirm_tmo_s`). Such a device may never get a network, and its
+     setup network ([the portal](wifi.md#portal-softap-provisioning)) still
+     can take the next update.
+   * **No WiFi in the firmware:** a firmware built with
+     `CONFIG_ESPOS_WIFI=n`, such as an Ethernet-only device, has no setup
+     network to fall back on and gets no grace. It keeps the image only once
+     the network is up.
    * If it crashes before that, the bootloader starts the old slot at the
      next reset.
    * If it runs but can't reach the network within `ota.confirm_tmo_s`
