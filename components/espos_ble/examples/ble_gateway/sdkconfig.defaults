@@ -31,8 +31,8 @@ CONFIG_BT_GATTC_ENABLE=y
 # answers no security request and reads and writes with
 # ESP_GATT_AUTH_REQ_NONE. IDF builds the server and SMP by default; without
 # them this example is 125 KB smaller on an ESP32 and has 4 KB more static
-# DRAM free. espos_prov's BLE provisioning needs both back: protocomm
-# serves a GATT server and sets SMP parameters.
+# DRAM free. espos_prov's BLE provisioning would need both, but it cannot
+# share a firmware with espos_ble anyway (docs/provisioning.md).
 CONFIG_BT_GATTS_ENABLE=n
 CONFIG_BT_BLE_SMP_ENABLE=n
 

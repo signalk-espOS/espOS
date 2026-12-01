@@ -142,9 +142,10 @@ answers no security request and reads and writes with
 `ESP_GATT_AUTH_REQ_NONE`, so a peripheral that insists on pairing cannot be
 used. The gateway example builds Bluedroid without the GATT server and SMP
 (`CONFIG_BT_GATTS_ENABLE=n`, `CONFIG_BT_BLE_SMP_ENABLE=n`); on an ESP32 that
-saves 125 KB of flash and 4 KB of static DRAM. A firmware that also
-runs `espos_prov`'s BLE provisioning needs both: protocomm serves a GATT
-server and sets SMP parameters.
+saves 125 KB of flash and 4 KB of static DRAM. `espos_prov`'s BLE
+provisioning would need both (protocomm serves a GATT server and sets SMP
+parameters), but it cannot share a firmware with `espos_ble` in any case: see
+[provisioning](provisioning.md#it-cannot-share-a-firmware-with-espos_ble).
 
 **Native Bluedroid** (ESP32, C3, S3, C6): the chip's own radio.
 
