@@ -611,9 +611,11 @@ espos_sk_ws_url("/signalk/v1/stream", url, sizeof(url)); /* ws(s)://… */
   Standby, sets `urgent`, and the application turns on
   `CONFIG_ESPOS_SK_HTTP_URGENT_SLOT`: one slot more, which only an urgent
   request takes and only when the others are busy. It costs one socket
-  (the `CONFIG_LWIP_MAX_SOCKETS` floor rises by one). The TLS handshake is
-  still one at a time for the whole device, so over https an urgent request
-  can wait for another's handshake, though never past its own timeout.
+  (the `CONFIG_LWIP_MAX_SOCKETS` floor rises by one). Over https the
+  device-wide TLS slot is still shared, and a request holds it from the
+  handshake until its reply is read and the connection closed, so an urgent
+  request can wait for another https request to finish, though never past
+  its own timeout.
 * **The body limit.** The body is collected as it arrives and stops at
   `max_body`. Past that, `truncated` is set and the rest is read and thrown
   away. Never parse a truncated body; treat it as "the reply was too big"

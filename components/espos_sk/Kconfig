@@ -187,8 +187,9 @@ menu "espOS SignalK"
             behind tile or value fetches, such as an autopilot's Standby.
             One urgent request at a time. It costs one socket more (the
             CONFIG_LWIP_MAX_SOCKETS floor rises by one) and, over TLS, its
-            ~20 KB while in use. The TLS handshake slot is still shared; an
-            urgent request waits for it no longer than its own timeout.
+            ~20 KB while in use. The TLS slot, held for the whole of an https
+            request, is still shared; an urgent request waits for it no
+            longer than its own timeout.
 
     config ESPOS_SK_MAX_META
         int "Metadata declarations"
