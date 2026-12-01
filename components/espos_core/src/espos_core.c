@@ -231,6 +231,10 @@ esp_err_t espos_init(void)
         espos_event_subscribe(ESPOS_EVENT_NETWORK_DOWN, on_network, NULL) != ESP_OK) {
         ESP_LOGW(TAG, "netDown health condition unavailable (event subscribe failed)");
     }
+    /* First thing after the config, watchdog or not: a boot that never armed
+     * the streak would leave the last boot's record settling, and a crash a
+     * day later would extend it. */
+    (void)espos_health_crash_streak();
 #if CONFIG_ESPOS_CORE_HEALTH_WATCHDOG
     if (s.health_watchdog) {
         /* Not a STAGE: a device that boots without its watchdog beats one that

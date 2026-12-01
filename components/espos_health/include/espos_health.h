@@ -292,10 +292,11 @@ bool espos_health_last_reset(espos_health_reset_record_t *out);
  * taking the device down: read this before loading it, and at a threshold of
  * its own choosing start without it. The value is fixed for the whole boot.
  *
- * Counting is armed by the first call of a boot or by
- * espos_health_policy_start(), whichever comes first (espos_start() does the
- * latter before any application hook runs). A crash before either is not
- * counted. GET /api/v1/system/info shows the value as `crash_streak`.
+ * Counting is armed by the first call of a boot; espos_init() makes that call
+ * right after the config is up, before any application hook runs, so a
+ * firmware that brings espOS up by hand should call this early too. A crash
+ * before the first call is not counted. Thread-safe, and never blocks once
+ * armed. GET /api/v1/system/info shows the value as `crash_streak`.
  */
 uint32_t espos_health_crash_streak(void);
 

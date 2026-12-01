@@ -36,7 +36,9 @@ menu "espOS health"
             many seconds. Long enough to cover joining WiFi and the first
             minute of SignalK data, which is when something loaded at start
             -- a stored layout, say -- meets its first real values. A crash
-            later than this starts a new streak instead.
+            later than this starts a new streak instead. Never shorter than
+            the policy's own restart (tick x (strikes + 1)), so a condition
+            that restarts the device every boot still adds up.
 
     menu "Watchdog policy"
 

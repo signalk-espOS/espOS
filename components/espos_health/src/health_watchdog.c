@@ -33,6 +33,7 @@ static struct {
     espos_health_reset_record_t record;
     bool twdt_warned;
     bool streak_checked;
+    bool streak_ready; /* streak is final for this boot; read without the lock */
     uint32_t streak;
 } s;
 
@@ -155,12 +156,21 @@ static void take_record(void)
     }
 }
 
+/* No lock: one word of this boot's record, and a timeout here would leave the
+ * boot settling for good, so a crash days later would extend an old streak. */
 static void streak_settled(void *arg)
 {
     (void)arg;
-    if (!lock()) return;
     espos_health_policy_streak_settled(espos_health_port_streak_record());
-    unlock();
+}
+
+/* The policy's own restart has to fall inside the window, or a condition that
+ * restarts every boot would never add to the streak. */
+static uint32_t settle_s(void)
+{
+    const uint32_t restart_s =
+        (uint32_t)CONFIG_ESPOS_HEALTH_POLICY_TICK_S * ((uint32_t)CONFIG_ESPOS_HEALTH_POLICY_STRIKES + 1u);
+    return CONFIG_ESPOS_HEALTH_SETTLE_S > restart_s ? CONFIG_ESPOS_HEALTH_SETTLE_S : restart_s;
 }
 
 /* Lock held. Once per boot, after take_record(): the policy's own restart is a
@@ -171,11 +181,14 @@ static void check_streak(void)
     s.streak_checked = true;
     const bool crashed = espos_health_port_reset_was_crash() || s.have_record;
     s.streak = espos_health_policy_streak(espos_health_port_streak_record(), crashed);
-    if (s.streak) {
-        ESP_LOGW(TAG, "crash streak %u: the last %u boot(s) ended in a crash while starting", (unsigned)s.streak,
+    __atomic_store_n(&s.streak_ready, true, __ATOMIC_RELEASE);
+    if (s.streak > 1) {
+        ESP_LOGW(TAG, "crash streak %u: %u crashes in a row, the later ones while starting", (unsigned)s.streak,
                  (unsigned)s.streak);
+    } else if (s.streak) {
+        ESP_LOGW(TAG, "crash streak 1: the last boot ended in a crash");
     }
-    esp_err_t err = espos_health_port_after(CONFIG_ESPOS_HEALTH_SETTLE_S, streak_settled, NULL);
+    esp_err_t err = espos_health_port_after(settle_s(), streak_settled, NULL);
     if (err != ESP_OK) {
         /* Without the timer every later crash would count as one at start. */
         ESP_LOGW(TAG, "crash streak timer: %s; streak stays at this boot's value", esp_err_to_name(err));
@@ -289,6 +302,9 @@ bool espos_health_last_reset(espos_health_reset_record_t *out)
 
 uint32_t espos_health_crash_streak(void)
 {
+    /* Fixed for the boot once worked out (espos_init() does that first), so a
+     * busy lock cannot turn a crash loop into a 0. */
+    if (__atomic_load_n(&s.streak_ready, __ATOMIC_ACQUIRE)) return s.streak;
     if (!lock()) return 0;
     take_record();
     check_streak();

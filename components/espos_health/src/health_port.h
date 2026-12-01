@@ -34,5 +34,5 @@ void *espos_health_port_self(void);
 espos_health_streak_record_t *espos_health_port_streak_record(void);
 /** Was this boot caused by a panic or a hardware/task watchdog? */
 bool espos_health_port_reset_was_crash(void);
-/** Call cb once, from a timer task, after `delay_s`. */
+/** Call cb once, from a timer task, after `delay_s`. Once per boot. */
 esp_err_t espos_health_port_after(uint32_t delay_s, void (*cb)(void *arg), void *arg);
