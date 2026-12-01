@@ -186,6 +186,29 @@ lease line got associated but no address; look into that. With both lines
 the network is fine and the problem is higher up. Most often the setup page
 never opened, which on a board with a display can simply be a blank screen.
 
+### A QR code for the setup network
+
+A board with a display can spare the user the typing:
+`espos_wifi_portal_qr()` gives the text of a QR code that a phone camera
+offers to join, made from the setup network's name and `portal_psk` as they
+are configured now. The phone joins, its sign-in page opens the setup page as
+described above, and nobody has read a name off a label.
+
+```c
+char qr[ESPOS_WIFI_QR_MAX];
+if (espos_wifi_portal_qr(qr, sizeof(qr)) == ESP_OK) {
+    lv_qrcode_update(code, qr, strlen(qr));   /* or any QR encoder */
+}
+```
+
+The text is the `WIFI:T:WPA;S:<name>;P:<password>;;` form both phone
+platforms read (`T:nopass` and no password for an open setup network), with
+`\ ; , : "` escaped. `espos_wifi_qr_payload()` builds the same text for any
+name and password. Drawing the code is the display's business; espOS has no
+display of its own. The code carries the password, so a firmware should show
+it only while the setup network is up, where someone at the device is meant
+to have it.
+
 ## Setting WiFi without the portal
 
 Settings live in plain NVS, so you can flash them as a factory image. Put

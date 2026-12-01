@@ -223,6 +223,16 @@ void espos_wifi_portal_credentials(char ssid[33], char psk[65])
     unlock();
 }
 
+esp_err_t espos_wifi_portal_qr(char *out, size_t out_len)
+{
+    if (!s.lock) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    char ssid[33], psk[65];
+    espos_wifi_portal_credentials(ssid, psk);
+    return espos_wifi_qr_payload(ssid, psk, out, out_len);
+}
+
 /* --------------------------------------------------------- SM plumbing */
 
 static char *status_json_locked(void);

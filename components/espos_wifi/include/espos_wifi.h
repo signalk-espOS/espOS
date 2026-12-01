@@ -75,6 +75,34 @@ esp_err_t espos_wifi_portal_open(bool up);
 /** Give the decision back to the policy. */
 esp_err_t espos_wifi_portal_auto(void);
 
+/* Room for any espos_wifi_qr_payload(): 32 SSID and 64 password characters,
+ * each possibly escaped, plus the frame. */
+#define ESPOS_WIFI_QR_MAX 224
+
+/**
+ * The text of a QR code that a phone camera offers to join: WIFI:T:WPA;S:..;
+ * P:..;; for a network with a password, WIFI:T:nopass;S:..;; for an open one
+ * (`psk` NULL or empty). Characters the format reserves are escaped. Turning
+ * the text into modules is the display's business; LVGL's lv_qrcode does it.
+ *
+ * ESP_ERR_INVALID_ARG for an empty or over-long SSID, or a password the radio
+ * would refuse (under 8 or over 64 characters); ESP_ERR_INVALID_SIZE when
+ * `out_len` is too small (ESPOS_WIFI_QR_MAX always fits), with `out` empty.
+ */
+esp_err_t espos_wifi_qr_payload(const char *ssid, const char *psk, char *out, size_t out_len);
+
+/**
+ * espos_wifi_qr_payload() for the setup network as it is configured now
+ * (`wifi.portal_ssid`, `wifi.portal_psk`), whether or not it is up: a display
+ * can show the code beside "join this to set the device up", and a phone that
+ * scans it joins without anyone typing the name or the password. Once joined,
+ * the phone's sign-in page opens the setup page by itself (docs/wifi.md).
+ *
+ * The code carries the password, so show it only where someone at the device
+ * is meant to have it. ESP_ERR_INVALID_STATE before espos_wifi_start().
+ */
+esp_err_t espos_wifi_portal_qr(char *out, size_t out_len);
+
 /** Snapshot of the WiFi-specific status (thread-safe copy): state machine,
  * link, portal, counters. rssi is the value captured at association and
  * refreshed by espos_wifi_refresh_rssi(). For "is the network up" use
