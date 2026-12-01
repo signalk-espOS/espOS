@@ -15,6 +15,28 @@ pull request. The `[Unreleased]` block below was written by hand before the
 switch; its entries belong to the next feature release and are folded into
 that section when it is cut.
 
+## 0.35.0 (2026-12-01)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Added
+* feat(wifi): add qr code text for the setup network by @dirkwa in https://github.com/signalk-espOS/espOS/pull/360
+* feat(health): count crashes in a row while starting by @dirkwa in https://github.com/signalk-espOS/espOS/pull/359
+* feat(eth): add a GPIO that powers the PHY or its oscillator by @dirkwa in https://github.com/signalk-espOS/espOS/pull/364
+* feat(sk): reserve an urgent SignalK HTTP slot by @dirkwa in https://github.com/signalk-espOS/espOS/pull/361
+* feat(sk): let a caller withdraw a request unsent by @dirkwa in https://github.com/signalk-espOS/espOS/pull/368
+### Fixed
+* fix(ble): connect to a peripheral with the address type it advertised by @dirkwa in https://github.com/signalk-espOS/espOS/pull/358
+### Changed
+* perf(ble): build the gateway example without the GATT server and SMP by @dirkwa in https://github.com/signalk-espOS/espOS/pull/357
+### Other
+* fix(release): restore replaced images when a re-run fails by @marcelrv in https://github.com/signalk-espOS/espOS/pull/350
+* feat(ui): show the espOS mark as the favicon by @marcelrv in https://github.com/signalk-espOS/espOS/pull/366
+
+
+**Full Changelog**: https://github.com/signalk-espOS/espOS/compare/v0.34.0...v0.35.0
+
 ## 0.34.0 (2026-11-28)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
