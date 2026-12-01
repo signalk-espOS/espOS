@@ -323,6 +323,15 @@ esp_err_t espos_sk_http_perform(const espos_sk_http_req_t *rq, espos_sk_http_res
         }
 #endif
         esp_err_t hs = expired ? ESP_ERR_TIMEOUT : espos_sk_tls_handshake_begin(hs_wait);
+#if CONFIG_ESPOS_SK_HTTP_URGENT_SLOT
+        /* The wait is relative to the call, so a task preempted before it
+         * can still be granted the slot past the deadline. */
+        if (hs == ESP_OK && rq->urgent &&
+            (uint32_t)(xTaskGetTickCount() - slot_start) * portTICK_PERIOD_MS >= rq->timeout_ms) {
+            espos_sk_tls_handshake_end();
+            hs = ESP_ERR_TIMEOUT;
+        }
+#endif
         if (hs != ESP_OK) {
             xSemaphoreGive(sem);
             free(b.buf);
