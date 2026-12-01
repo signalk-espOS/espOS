@@ -366,8 +366,9 @@ the wall-clock time (`at`, ISO 8601 UTC; `null` when the clock was never set).
 whole boot and is gone after the next reset, whatever its cause.
 
 `crash_streak` counts the boots in a row that ended in a crash (a panic, a
-watchdog or the health watchdog's restart) while still starting; `0` when
-this boot is not the result of one. See [health.md](health.md#the-crash-streak).
+CPU lockup, a watchdog or the health watchdog's restart); `0` when this boot
+is not the result of one. The first crash counts whenever it comes, and each
+further one only within the settle window of the boot before it. See [health.md](health.md#the-crash-streak).
 
 ### `GET /system/coprocessor/update`, `POST /system/coprocessor/update` · protected
 

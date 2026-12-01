@@ -222,7 +222,8 @@ class ApiTests(unittest.TestCase):
         self.assertIsInstance(js["uptime_s"], int)
         self.assertFalse(js["config_storage_reset"])
         # The harness boots clean every run, so there is no crash to count.
-        self.assertIsInstance(js["crash_streak"], int)
+        # Exactly int: a JSON false parses to a bool, which is also an int.
+        self.assertIs(type(js["crash_streak"]), int)
         self.assertEqual(js["crash_streak"], 0)
         # "time" is always present, whether or not the firmware has espos_time.
         # This harness does not link it, so it exercises the weak default: the
