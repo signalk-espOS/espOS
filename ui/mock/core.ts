@@ -598,7 +598,7 @@ export function createMock(opts: MockOptions): Mock {
         // IS guaranteed (a region's minimum cannot exceed its current free size),
         // so free_internal stays above min_internal_free here.
         free_internal: 181000 + Math.round(Math.random() * 2000), min_internal_free: 176000,
-        reset_reason: readOnly ? "power_on" : "software", config_storage_reset: false, schema_etag: etag, ui_storage: true, ui: "embedded",
+        reset_reason: readOnly ? "power_on" : "software", crash_streak: 0, config_storage_reset: false, schema_etag: etag, ui_storage: true, ui: "embedded",
         // A board that declared itself, so the Board row is exercised; the
         // development C6 has no PSRAM, which is the "no PSRAM" branch rather
         // than a missing one. Both are states a happy-path mock would never show.
