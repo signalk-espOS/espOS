@@ -154,14 +154,19 @@ static SemaphoreHandle_t take_slot(const espos_sk_http_req_t *rq, SemaphoreHandl
         const TickType_t start = xTaskGetTickCount();
         const TickType_t limit = pdMS_TO_TICKS(rq->timeout_ms);
         const TickType_t step = pdMS_TO_TICKS(10) ? pdMS_TO_TICKS(10) : 1;
-        for (;;) {
+        for (bool first = true;; first = false) {
+            const TickType_t spent = xTaskGetTickCount() - start;
+            /* A slot freed at or after the deadline is not taken: the
+             * caller has already given up on acting. */
+            if (!first && spent >= limit) {
+                return NULL;
+            }
             if (xSemaphoreTake(shared, 0) == pdTRUE) {
                 return shared;
             }
             if (mine && xSemaphoreTake(mine, 0) == pdTRUE) {
                 return mine;
             }
-            const TickType_t spent = xTaskGetTickCount() - start;
             if (spent >= limit) {
                 return NULL;
             }
@@ -303,19 +308,21 @@ esp_err_t espos_sk_http_perform(const espos_sk_http_req_t *rq, espos_sk_http_res
      * body read after it is short and this is not a hot path. */
     if (rq->srv->tls) {
         uint32_t hs_wait = CONFIG_ESPOS_SK_TLS_HANDSHAKE_TIMEOUT_MS;
+        bool expired = false;
 #if CONFIG_ESPOS_SK_HTTP_URGENT_SLOT
         /* An urgent caller's own deadline is the useful one: it would rather
          * fail and retry than act late. The slot wait already spent part of
          * it, so slot and TLS waits together stay within timeout_ms. */
         if (rq->urgent) {
             const uint32_t spent = (uint32_t)(xTaskGetTickCount() - slot_start) * portTICK_PERIOD_MS;
-            const uint32_t left = spent < rq->timeout_ms ? rq->timeout_ms - spent : 1;
-            if (left < hs_wait) {
-                hs_wait = left;
+            if (spent >= rq->timeout_ms) {
+                expired = true;
+            } else if (rq->timeout_ms - spent < hs_wait) {
+                hs_wait = rq->timeout_ms - spent;
             }
         }
 #endif
-        esp_err_t hs = espos_sk_tls_handshake_begin(hs_wait);
+        esp_err_t hs = expired ? ESP_ERR_TIMEOUT : espos_sk_tls_handshake_begin(hs_wait);
         if (hs != ESP_OK) {
             xSemaphoreGive(sem);
             free(b.buf);
