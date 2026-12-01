@@ -7,10 +7,16 @@ the cable.
 
 Built for the **Waveshare ESP32-P4-WIFI6-POE-ETH**, where one PoE cable is
 both power and network, and where IDF's ESP32-P4 EMAC defaults already are
-the board's wiring (MDC 31, MDIO 52, RMII clock in on GPIO 50). The two things
-that vary per board — the PHY's MDIO address and its reset GPIO — are Kconfig,
-defaulting to this board's `1` and `51`. Details: [docs/net.md](../../../../docs/net.md),
-"Wired Ethernet".
+the board's wiring (MDC 31, MDIO 52, RMII clock in on GPIO 50). The things
+that vary per board — the PHY's MDIO address, its reset GPIO and, on some
+boards, a GPIO that powers it — are Kconfig, defaulting to this board's `1`,
+`51` and none. Details: [docs/net.md](../../../../docs/net.md), "Wired Ethernet".
+
+On an **ESP32** the example builds for the **Aptinex IsolPoE ESP32 ProDev
+Kit**: `sdkconfig.defaults.esp32` sets its LAN8720's address `1` and its power
+GPIO `17`, which switches on the PHY's oscillator. Its PoE supply is isolated,
+so the warning below does not apply to it either: it ran with USB and PoE
+connected at the same time.
 
 On an **ESP32-S3** the example builds for the **Waveshare
 ESP32-S3-ETH-8DI-8RO-C** instead. The S3 has no EMAC, so
@@ -53,5 +59,5 @@ its own supply or USB-C) and a DHCP server there:
 
 If `/api/v1/net/status` never answers, the device has no address. The two
 likely causes fail the same quiet way: wiring that does not match the settings
-(a PHY address or reset GPIO, or the W5500's SPI pins; the start log names
-them), or no DHCP server on that network.
+(a PHY address, reset or power GPIO, or the W5500's SPI pins; the start log
+names them), or no DHCP server on that network.

@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 Dirk Wahrheit
+# SPDX-License-Identifier: Apache-2.0
+#
+# On the ESP32 the example is set up for the Aptinex IsolPoE ESP32 ProDev Kit:
+# a LAN8720 at MDIO address 1 on IDF's ESP32 EMAC pins (MDC 23, MDIO 18, RMII
+# clock in on GPIO 0). The PHY's reset has no GPIO of its own; GPIO 17
+# enables the 50 MHz oscillator and releases the reset together.
+CONFIG_ESPOS_ETH_PHY_ADDR=1
+CONFIG_ESPOS_ETH_PHY_RST_GPIO=-1
+CONFIG_ESPOS_ETH_PHY_POWER_GPIO=17

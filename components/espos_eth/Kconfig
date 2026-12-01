@@ -55,6 +55,21 @@ menu "espOS Ethernet"
             fail loudly: the PHY simply never answers, which looks the same as
             no cable.
 
+    config ESPOS_ETH_PHY_POWER_GPIO
+        int "PHY power GPIO (-1 for none)"
+        depends on ESPOS_ETH_CONTROLLER_EMAC
+        default -1
+        range -1 63
+        help
+            A GPIO that powers the PHY or enables its 50 MHz oscillator. It is
+            driven high before the EMAC starts and stays high. Classic ESP32
+            boards often have one: their oscillator feeds the RMII clock into
+            GPIO 0, a strapping pin, so the board keeps it off while the chip
+            boots. GPIO 17 on the Aptinex IsolPoE ESP32 ProDev Kit, where it
+            also releases the LAN8720's reset. -1 for a board that needs none,
+            such as the Waveshare ESP32-P4-WIFI6-POE-ETH. A board that needs
+            one and does not get it fails like a wrong reset GPIO.
+
     if ESPOS_ETH_CONTROLLER_W5500
         # The defaults are the Waveshare ESP32-S3-ETH-8DI-8RO-C, the one
         # W5500 board in the registry. Any other board sets its own.

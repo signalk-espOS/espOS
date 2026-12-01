@@ -36,10 +36,12 @@
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "espos_net.h"
+#include "driver/gpio.h"
 #if CONFIG_ESPOS_ETH_CONTROLLER_EMAC
 #include "esp_eth_mac_esp.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #else
-#include "driver/gpio.h"
 #include "driver/spi_master.h"
 #include "esp_eth_mac_w5500.h"
 #include "esp_eth_phy_w5500.h"
@@ -175,16 +177,53 @@ static void uninstall_partial(void)
 #if CONFIG_ESPOS_ETH_CONTROLLER_EMAC
 
 /* The usual cause of a failed install on real hardware: the PHY did not
- * answer on MDIO -- wrong address, wrong reset GPIO, or no PHY on this board.
- * The error code alone says none of that, so the log names the settings. */
-#define WIRING_FMT  "PHY address %d, reset GPIO %d"
-#define WIRING_ARGS CONFIG_ESPOS_ETH_PHY_ADDR, CONFIG_ESPOS_ETH_PHY_RST_GPIO
+ * answer on MDIO -- wrong address, wrong reset GPIO, a power GPIO the board
+ * needs and did not get, or no PHY on this board. The error code alone says
+ * none of that, so the log names the settings. */
+#define WIRING_FMT  "PHY address %d, reset GPIO %d, power GPIO %d"
+#define WIRING_ARGS CONFIG_ESPOS_ETH_PHY_ADDR, CONFIG_ESPOS_ETH_PHY_RST_GPIO, CONFIG_ESPOS_ETH_PHY_POWER_GPIO
+
+#if CONFIG_ESPOS_ETH_PHY_POWER_GPIO >= 0
+/* Time for the oscillator to start and the PHY to leave reset once the pin is
+ * high: what the Aptinex IsolPoE ran its 15 h soak with. It is paid once, when
+ * the driver is installed, and only by a board that sets the pin. */
+#define POWER_SETTLE_MS 50
+
+/* Before the EMAC is created: its reset in esp_eth_driver_install() waits for
+ * the RMII clock this pin may be what enables. Never driven low again -- the
+ * driver is kept for the life of the process, and the clock with it. */
+static esp_err_t power_up(void)
+{
+    const gpio_config_t io = {
+        .pin_bit_mask = 1ULL << CONFIG_ESPOS_ETH_PHY_POWER_GPIO,
+        .mode = GPIO_MODE_OUTPUT,
+    };
+    esp_err_t err = gpio_config(&io);
+    if (err == ESP_OK) {
+        err = gpio_set_level(CONFIG_ESPOS_ETH_PHY_POWER_GPIO, 1);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "power GPIO %d: %s", CONFIG_ESPOS_ETH_PHY_POWER_GPIO, esp_err_to_name(err));
+        return err;
+    }
+    vTaskDelay(pdMS_TO_TICKS(POWER_SETTLE_MS));
+    return ESP_OK;
+}
+#endif
 
 static esp_err_t new_driver(void)
 {
+#if CONFIG_ESPOS_ETH_PHY_POWER_GPIO >= 0
+    esp_err_t err = power_up();
+    if (err != ESP_OK) {
+        return err;
+    }
+#endif
     /* The chip's EMAC defaults are the board wiring on the ESP32-P4 (the
-     * Waveshare PoE board: MDC 31, MDIO 52, RMII clock in on GPIO 50). What
-     * varies per board is the PHY's address and reset line. */
+     * Waveshare PoE board: MDC 31, MDIO 52, RMII clock in on GPIO 50) and the
+     * usual LAN8720 wiring on the ESP32 (MDC 23, MDIO 18, clock in on GPIO 0).
+     * What varies per board is the PHY's address, its reset line and, on
+     * some boards, the pin that powers it. */
     eth_mac_config_t mac_cfg = ETH_MAC_DEFAULT_CONFIG();
     eth_esp32_emac_config_t emac_cfg = ETH_ESP32_EMAC_DEFAULT_CONFIG();
     eth_phy_config_t phy_cfg = ETH_PHY_DEFAULT_CONFIG();

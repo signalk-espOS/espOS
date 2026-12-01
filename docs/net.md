@@ -175,13 +175,36 @@ does not get it.
 
 There is little to configure. The EMAC's pins are IDF's
 `ETH_ESP32_EMAC_DEFAULT_CONFIG`, which on the ESP32-P4 is exactly the Waveshare
-ESP32-P4-WIFI6-POE-ETH wiring (MDC 31, MDIO 52, RMII clock in on GPIO 50). What
-varies per board is under menu "espOS Ethernet":
+ESP32-P4-WIFI6-POE-ETH wiring (MDC 31, MDIO 52, RMII clock in on GPIO 50), and
+on the ESP32 the usual LAN8720 wiring (MDC 23, MDIO 18, RMII clock in on
+GPIO 0). What varies per board is under menu "espOS Ethernet":
 
 | Kconfig | ESP32-P4 default | |
 |---|---|---|
 | `CONFIG_ESPOS_ETH_PHY_ADDR` | `1` | the PHY's MDIO address; `-1` scans |
 | `CONFIG_ESPOS_ETH_PHY_RST_GPIO` | `51` | the PHY's active-low reset; `-1` for none |
+| `CONFIG_ESPOS_ETH_PHY_POWER_GPIO` | `-1` | a GPIO that powers the PHY or its oscillator; `-1` for none |
+
+**The power GPIO** is for boards that keep the PHY or its 50 MHz oscillator
+off until the firmware switches it on. That is common on the ESP32: the
+oscillator feeds the RMII clock into GPIO 0, a strapping pin, so a running
+clock there could change how the chip boots. espos_eth drives the pin high
+before it creates the EMAC, waits 50 ms for the clock, and leaves it high for
+as long as the driver exists. It is board wiring, not a switch: the
+`GpioOutput` an app wires to a relay ([sensors.md](sensors.md)) is a different
+thing, and this pin going low would stop the cable.
+
+The Aptinex IsolPoE ESP32 ProDev Kit, a LAN8720 at address 1 whose GPIO 17
+enables the oscillator and releases the PHY's reset together, runs on PoE
+with:
+
+```
+CONFIG_ESPOS_ETH_PHY_ADDR=1
+CONFIG_ESPOS_ETH_PHY_RST_GPIO=-1
+CONFIG_ESPOS_ETH_PHY_POWER_GPIO=17
+```
+
+The `ethernet` example uses these settings when it is built for the ESP32.
 
 The PHY is driven by IDF's generic IEEE 802.3 driver. IDF 6 moved the named
 PHY drivers (IP101, LAN87xx, ...) to the component registry; the generic one
@@ -219,8 +242,8 @@ install, and the log line names the host, the pins and the clock it tried.
 not answer is logged and the device carries on, rather than turning
 `ESP_ERROR_CHECK(espos_start())` into a reboot loop on a device that could
 have come up on WiFi. An unplugged cable is not an error at all. A wrong PHY
-address or reset GPIO fails the same quiet way, which is why the install error
-names the settings it used.
+address, reset GPIO or power GPIO fails the same quiet way, which is why the
+install error names the settings it used.
 
 mDNS follows the cable without help: the netif is IDF's default Ethernet netif
 (`ETH_DEF`), which the responder picks up when `CONFIG_MDNS_PREDEF_NETIF_ETH`
