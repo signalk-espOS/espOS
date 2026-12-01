@@ -117,8 +117,12 @@ const char *espos_board(void);
  * A binding generated from the headers records the value it was built
  * against and compares it with espos_abi_version() at run time.
  */
-#define ESPOS_ABI_VERSION 11
+#define ESPOS_ABI_VERSION 12
 /* History, so that a binding pinned to an older value can tell what moved:
+ *   12 espos_sk_http_opts_t gained urgent (espOS #361) and still_wanted +
+ *      still_wanted_arg (all appended, sizeof), so that an autopilot's
+ *      Standby skips the slot queue and a command it made stale is
+ *      withdrawn unsent -- espOS #368.
  *   11 espos_sk_delta_stats_t and espos_sk_ws_status_t gained live_dropped
  *      (appended, sizeof), for values published with ESPOS_SK_PUB_LIVE that
  *      the stream was not up to send -- espOS #341.

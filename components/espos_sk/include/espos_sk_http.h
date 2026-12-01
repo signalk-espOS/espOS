@@ -99,7 +99,9 @@ typedef struct {
      * unsent, and the call returns ESP_ERR_NOT_FINISHED. For a command that
      * a later one can overtake while it waits for a slot, such as a course
      * change that an autopilot's Standby makes stale. Runs on the calling
-     * task; NULL = always send. */
+     * task while that request holds its slots, so it returns at once: no
+     * HTTP request of its own and no wait on work that needs a slot.
+     * NULL = always send. */
     bool (*still_wanted)(void *arg);
     void *still_wanted_arg;
 } espos_sk_http_opts_t;
