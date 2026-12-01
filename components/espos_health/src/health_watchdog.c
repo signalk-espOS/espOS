@@ -32,6 +32,8 @@ static struct {
     bool have_record;
     espos_health_reset_record_t record;
     bool twdt_warned;
+    bool streak_checked;
+    uint32_t streak;
 } s;
 
 static void __attribute__((constructor)) watchdog_init(void)
@@ -153,6 +155,34 @@ static void take_record(void)
     }
 }
 
+static void streak_settled(void *arg)
+{
+    (void)arg;
+    if (!lock()) return;
+    espos_health_policy_streak_settled(espos_health_port_streak_record());
+    unlock();
+}
+
+/* Lock held. Once per boot, after take_record(): the policy's own restart is a
+ * software reset, and only its record tells it from a user's reboot. */
+static void check_streak(void)
+{
+    if (s.streak_checked) return;
+    s.streak_checked = true;
+    const bool crashed = espos_health_port_reset_was_crash() || s.have_record;
+    s.streak = espos_health_policy_streak(espos_health_port_streak_record(), crashed);
+    if (s.streak) {
+        ESP_LOGW(TAG, "crash streak %u: the last %u boot(s) ended in a crash while starting", (unsigned)s.streak,
+                 (unsigned)s.streak);
+    }
+    esp_err_t err = espos_health_port_after(CONFIG_ESPOS_HEALTH_SETTLE_S, streak_settled, NULL);
+    if (err != ESP_OK) {
+        /* Without the timer every later crash would count as one at start. */
+        ESP_LOGW(TAG, "crash streak timer: %s; streak stays at this boot's value", esp_err_to_name(err));
+        espos_health_policy_streak_settled(espos_health_port_streak_record());
+    }
+}
+
 /* ------------------------------------------------------------------ tick */
 
 static void tick(void *arg)
@@ -182,6 +212,7 @@ esp_err_t espos_health_policy_start(void)
     esp_err_t err = ESP_OK;
     if (!s.started) {
         take_record();
+        check_streak();
         ensure_policy();
         err = espos_health_port_tick_start((uint32_t)CONFIG_ESPOS_HEALTH_POLICY_TICK_S * 1000u, tick, NULL);
         if (err == ESP_OK) {
@@ -252,4 +283,16 @@ bool espos_health_last_reset(espos_health_reset_record_t *out)
     }
     unlock();
     return have;
+}
+
+/* ------------------------------------------------------------ crash streak */
+
+uint32_t espos_health_crash_streak(void)
+{
+    if (!lock()) return 0;
+    take_record();
+    check_streak();
+    uint32_t v = s.streak;
+    unlock();
+    return v;
 }

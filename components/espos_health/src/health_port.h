@@ -30,3 +30,9 @@ esp_err_t espos_health_port_twdt_delete(void);
 void espos_health_port_twdt_reset(void);
 /** Identity of the calling task, as the policy registry keys on it. */
 void *espos_health_port_self(void);
+/** Memory that survives a restart but not a power-on, for the crash streak. */
+espos_health_streak_record_t *espos_health_port_streak_record(void);
+/** Was this boot caused by a panic or a hardware/task watchdog? */
+bool espos_health_port_reset_was_crash(void);
+/** Call cb once, from a timer task, after `delay_s`. */
+esp_err_t espos_health_port_after(uint32_t delay_s, void (*cb)(void *arg), void *arg);

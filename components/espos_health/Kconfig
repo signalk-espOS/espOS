@@ -26,6 +26,18 @@ menu "espOS health"
             takes one when SignalK notifications are enabled; an application
             wanting a status LED or a line on a display takes another.
 
+    config ESPOS_HEALTH_SETTLE_S
+        int "Crash streak: seconds until a boot counts as started"
+        default 120
+        range 10 3600
+        help
+            espos_health_crash_streak() counts crashes in a row, and a crash
+            adds to the streak only if the boot before it crashed within this
+            many seconds. Long enough to cover joining WiFi and the first
+            minute of SignalK data, which is when something loaded at start
+            -- a stored layout, say -- meets its first real values. A crash
+            later than this starts a new streak instead.
+
     menu "Watchdog policy"
 
         config ESPOS_HEALTH_POLICY_TICK_S

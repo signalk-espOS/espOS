@@ -299,3 +299,25 @@ void espos_health_policy_kick(espos_health_policy_t *p, void *task)
         w->last_kick_ms = p->port->now_ms(p->ctx);
     }
 }
+
+uint32_t espos_health_policy_streak(espos_health_streak_record_t *rec, bool crashed)
+{
+    uint32_t streak = 0;
+    if (crashed) {
+        /* The first crash after a clean start is a streak of one whether or not
+         * a record survived: a panic in the boot after a power-on is still one. */
+        streak = 1;
+        if (rec->magic == ESPOS_HEALTH_STREAK_MAGIC && rec->settling) {
+            streak = rec->streak >= ESPOS_HEALTH_STREAK_CAP ? ESPOS_HEALTH_STREAK_CAP : rec->streak + 1;
+        }
+    }
+    rec->magic = ESPOS_HEALTH_STREAK_MAGIC;
+    rec->streak = streak;
+    rec->settling = 1;
+    return streak;
+}
+
+void espos_health_policy_streak_settled(espos_health_streak_record_t *rec)
+{
+    rec->settling = 0;
+}

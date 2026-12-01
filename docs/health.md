@@ -319,6 +319,33 @@ reason is `software`. `last_reset` is `null` after any other kind of reset:
 power-on, a crash (the core dump tells that story), an update, or
 `POST /system/reboot`.
 
+### The crash streak
+
+Some crashes come back on every boot: something the firmware loads at start,
+such as a stored display layout, takes the device down before anyone can
+change it. The task watchdog and an OTA rollback don't help there, because
+the image is fine and the thing that crashes is data.
+
+`espos_health_crash_streak()` says how many boots in a row have ended that
+way. A crash is a panic, a hardware or task watchdog, or the policy's own
+restart. Every crash but the first has to come within
+`CONFIG_ESPOS_HEALTH_SETTLE_S` (default 120 s) of the boot before it, so a
+device that ran for a day and then panicked starts again at 1. A power-on, a
+user's reboot or an update ends the streak, and the value is 0 on any boot
+that isn't the result of a crash.
+
+```c
+if (espos_health_crash_streak() >= 3) {
+    /* start without the stored layout and keep it aside */
+}
+```
+
+espOS doesn't decide what to drop. Only the application knows what it loaded
+that could be at fault, so the threshold and the remedy are its own. The count
+lives in the same RTC memory as the reset record, so a power cut clears it,
+which is the right answer: pulling the power is not a crash.
+`GET /api/v1/system/info` shows it as `crash_streak`.
+
 ### Turning it off
 
 Set `espos_start_opts_t.health_watchdog = false`, or

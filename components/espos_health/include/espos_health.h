@@ -277,6 +277,28 @@ typedef struct {
  */
 bool espos_health_last_reset(espos_health_reset_record_t *out);
 
+/* ------------------------------------------------------------ crash streak */
+
+/**
+ * How many times in a row this device has crashed, counting only crashes that
+ * came while it was still starting: every crash but the first had to come
+ * within CONFIG_ESPOS_HEALTH_SETTLE_S of the boot before it. A crash is a
+ * panic, a hardware or task watchdog, or the policy's own restart; a power-on,
+ * a user's reboot or an OTA restart ends the streak. 0 on a boot that is not
+ * the result of a crash.
+ *
+ * For an application that loads something it can set aside -- a stored
+ * layout, a script, a flow -- and wants to stop loading it when it keeps
+ * taking the device down: read this before loading it, and at a threshold of
+ * its own choosing start without it. The value is fixed for the whole boot.
+ *
+ * Counting is armed by the first call of a boot or by
+ * espos_health_policy_start(), whichever comes first (espos_start() does the
+ * latter before any application hook runs). A crash before either is not
+ * counted. GET /api/v1/system/info shows the value as `crash_streak`.
+ */
+uint32_t espos_health_crash_streak(void);
+
 #ifdef __cplusplus
 }
 #endif

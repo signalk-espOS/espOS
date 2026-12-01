@@ -791,3 +791,71 @@ TEST_CASE("every built-in condition fits the table and reports", "[health_policy
     size_t n = espos_health_snapshot(out, 8);
     TEST_ASSERT_EQUAL(5, n);
 }
+
+/* ------------------------------------------------------------ crash streak */
+
+/* One boot: what the record says on the way in, whether this boot is a crash,
+ * and whether it then ran long enough to settle before the next reset. */
+static uint32_t boot(espos_health_streak_record_t *rec, bool crashed, bool settles)
+{
+    uint32_t n = espos_health_policy_streak(rec, crashed);
+    if (settles) espos_health_policy_streak_settled(rec);
+    return n;
+}
+
+TEST_CASE("a power-on record of garbage starts at zero", "[health_policy][streak]")
+{
+    espos_health_streak_record_t rec;
+    memset(&rec, 0xa5, sizeof(rec));
+    TEST_ASSERT_EQUAL_UINT32(0, espos_health_policy_streak(&rec, false));
+    TEST_ASSERT_EQUAL_HEX32(ESPOS_HEALTH_STREAK_MAGIC, rec.magic);
+    TEST_ASSERT_NOT_EQUAL(0, rec.settling);
+}
+
+TEST_CASE("crashes while starting add up", "[health_policy][streak]")
+{
+    espos_health_streak_record_t rec = { 0 };
+    TEST_ASSERT_EQUAL_UINT32(0, boot(&rec, false, false)); /* power-on, crashes at start */
+    TEST_ASSERT_EQUAL_UINT32(1, boot(&rec, true, false));
+    TEST_ASSERT_EQUAL_UINT32(2, boot(&rec, true, false));
+    TEST_ASSERT_EQUAL_UINT32(3, boot(&rec, true, true)); /* this one runs */
+    TEST_ASSERT_EQUAL_UINT32(0, boot(&rec, false, true)); /* user reboot */
+}
+
+TEST_CASE("a crash after the device settled starts a new streak", "[health_policy][streak]")
+{
+    espos_health_streak_record_t rec = { 0 };
+    boot(&rec, false, false);
+    TEST_ASSERT_EQUAL_UINT32(1, boot(&rec, true, false));
+    TEST_ASSERT_EQUAL_UINT32(2, boot(&rec, true, true)); /* settled, then crashed a day later */
+    TEST_ASSERT_EQUAL_UINT32(1, boot(&rec, true, false));
+}
+
+TEST_CASE("a crash with no surviving record still counts once", "[health_policy][streak]")
+{
+    espos_health_streak_record_t rec;
+    memset(&rec, 0, sizeof(rec));
+    TEST_ASSERT_EQUAL_UINT32(1, espos_health_policy_streak(&rec, true));
+}
+
+TEST_CASE("anything but a crash ends the streak", "[health_policy][streak]")
+{
+    espos_health_streak_record_t rec = { 0 };
+    boot(&rec, true, false);
+    boot(&rec, true, false);
+    TEST_ASSERT_EQUAL_UINT32(0, boot(&rec, false, false)); /* OTA restart while starting */
+    TEST_ASSERT_EQUAL_UINT32(1, boot(&rec, true, false));
+}
+
+TEST_CASE("the streak saturates", "[health_policy][streak]")
+{
+    espos_health_streak_record_t rec = {
+        .magic = ESPOS_HEALTH_STREAK_MAGIC, .streak = ESPOS_HEALTH_STREAK_CAP, .settling = 1
+    };
+    TEST_ASSERT_EQUAL_UINT32(ESPOS_HEALTH_STREAK_CAP, espos_health_policy_streak(&rec, true));
+}
+
+TEST_CASE("the host has no crash streak", "[health][streak]")
+{
+    TEST_ASSERT_EQUAL_UINT32(0, espos_health_crash_streak());
+}

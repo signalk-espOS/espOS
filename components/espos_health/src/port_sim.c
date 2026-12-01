@@ -69,6 +69,27 @@ bool espos_health_port_record_take(espos_health_reset_record_t *out)
     return false;
 }
 
+/* A process lives for one boot, so nothing carries over and nothing crashed. */
+static espos_health_streak_record_t s_streak;
+
+espos_health_streak_record_t *espos_health_port_streak_record(void)
+{
+    return &s_streak;
+}
+
+bool espos_health_port_reset_was_crash(void)
+{
+    return false;
+}
+
+esp_err_t espos_health_port_after(uint32_t delay_s, void (*cb)(void *arg), void *arg)
+{
+    (void)delay_s;
+    (void)cb;
+    (void)arg;
+    return ESP_OK;
+}
+
 esp_err_t espos_health_port_tick_start(uint32_t period_ms, void (*cb)(void *arg), void *arg)
 {
     (void)period_ms;

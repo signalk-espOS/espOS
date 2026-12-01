@@ -416,6 +416,7 @@ static esp_err_t info_get(httpd_req_t *req)
     cJSON_AddNumberToObject(j, "min_internal_free",
                             heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     cJSON_AddStringToObject(j, "reset_reason", reset_reason_str(esp_reset_reason()));
+    cJSON_AddNumberToObject(j, "crash_streak", espos_health_crash_streak());
     cJSON_AddBoolToObject(j, "config_storage_reset", espos_config_storage_was_reset());
     /* The merged tag, not the compiled one: a node that registers its settings
      * at run time changes the schema, and a client comparing this against the

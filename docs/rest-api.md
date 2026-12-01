@@ -196,7 +196,7 @@ already advertise.
   "chip": "esp32c6", "chip_revision": 1, "cores": 1,
   "uptime_s": 42, "free_heap": 210000, "min_free_heap": 190000,
   "free_internal": 148000, "min_internal_free": 121000,
-  "reset_reason": "software", "config_storage_reset": false,
+  "reset_reason": "software", "crash_streak": 0, "config_storage_reset": false,
   "schema_etag": "6acfba355e183b19", "ui_storage": true, "ui": "embedded",
   "hardware": {
     "mac": "60:55:f9:00:1a:2b", "cpu_mhz": 160, "flash_bytes": 4194304,
@@ -364,6 +364,10 @@ the wall-clock time (`at`, ISO 8601 UTC; `null` when the clock was never set).
 `null` when the last reset was not the watchdog's — power-on, a panic (see
 `/system/coredump`), an OTA reboot, `POST /system/reboot`. It stays for the
 whole boot and is gone after the next reset, whatever its cause.
+
+`crash_streak` counts the boots in a row that ended in a crash (a panic, a
+watchdog or the health watchdog's restart) while still starting; `0` when
+this boot is not the result of one. See [health.md](health.md#the-crash-streak).
 
 ### `GET /system/coprocessor/update`, `POST /system/coprocessor/update` · protected
 

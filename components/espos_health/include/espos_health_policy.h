@@ -138,6 +138,36 @@ espos_health_state_t espos_health_policy_trough(const espos_health_policy_cfg_t 
 espos_health_state_t espos_health_policy_memory(const espos_health_policy_cfg_t *cfg, const espos_health_heap_t *heap,
                                                 char *message, size_t message_size, uint32_t *flags);
 
+/* ------------------------------------------------------------ crash streak */
+
+/* What one boot leaves for the next in memory that survives a restart but not a
+ * power-on, so the next boot can tell "crashed again while starting" from
+ * everything else. Written by espos_health_policy_streak(). */
+typedef struct {
+    uint32_t magic;    /* ESPOS_HEALTH_STREAK_MAGIC when the rest is meaningful */
+    uint32_t streak;   /* crashes in a row, up to and including the boot that wrote it */
+    uint32_t settling; /* nonzero until that boot had run long enough to count as started */
+} espos_health_streak_record_t;
+
+#define ESPOS_HEALTH_STREAK_MAGIC 0x73747263u
+#define ESPOS_HEALTH_STREAK_CAP   255u
+
+/**
+ * This boot's crash streak, from the record the previous boot left and whether
+ * this boot is the result of a crash (a panic, a watchdog, or the policy's own
+ * restart). A crash counts only when the previous boot was still settling: a
+ * device that ran fine for a day and then panicked starts a new streak at 1
+ * rather than adding to an old one. Anything other than a crash -- power-on,
+ * a user's reboot, an OTA restart -- ends the streak. A record without the
+ * magic (power-on garbage) counts as a boot that was never armed. Rewrites
+ * `rec` for this boot, settling, and returns the streak. Saturates at
+ * ESPOS_HEALTH_STREAK_CAP.
+ */
+uint32_t espos_health_policy_streak(espos_health_streak_record_t *rec, bool crashed);
+
+/** This boot has run long enough: a crash from now on starts a new streak. */
+void espos_health_policy_streak_settled(espos_health_streak_record_t *rec);
+
 #ifdef __cplusplus
 }
 #endif
