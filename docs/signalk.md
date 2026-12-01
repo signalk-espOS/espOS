@@ -603,6 +603,16 @@ espos_sk_ws_url("/signalk/v1/stream", url, sizeof(url)); /* ws(s)://… */
   401 and 403 reported to the token machine, and `Accept: application/json`.
   `no_auth` leaves out the token, `no_report_unauthorized` keeps a 401 away
   from the token machine, and `accept` replaces the header (`""` for none).
+  `urgent` lets a request skip the queue for a connection slot (see below).
+* **Slots.** At most `CONFIG_ESPOS_SK_HTTP_MAX_CONCURRENT` requests (2) are
+  in flight; a caller over that waits up to its timeout for one to finish.
+  A command that must not wait behind fetches, such as an autopilot's
+  Standby, sets `urgent`, and the application turns on
+  `CONFIG_ESPOS_SK_HTTP_URGENT_SLOT`: one slot more, which only an urgent
+  request takes and only when the others are busy. It costs one socket
+  (the `CONFIG_LWIP_MAX_SOCKETS` floor rises by one). The TLS handshake is
+  still one at a time for the whole device, so over https an urgent request
+  can wait for another's handshake.
 * **The body limit.** The body is collected as it arrives and stops at
   `max_body`. Past that, `truncated` is set and the rest is read and thrown
   away. Never parse a truncated body; treat it as "the reply was too big"

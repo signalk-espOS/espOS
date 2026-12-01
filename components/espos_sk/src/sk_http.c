@@ -112,23 +112,51 @@ static esp_err_t on_event(esp_http_client_event_t *evt)
  * application task calls in; two first callers race, so the loser of the
  * exchange deletes its copy and uses the winner's. */
 static _Atomic(SemaphoreHandle_t) s_slots;
+#if CONFIG_ESPOS_SK_HTTP_URGENT_SLOT
+/* One more slot that only an urgent request takes, and only when the shared
+ * ones are busy: an autopilot's Standby must not wait behind tile fetches. */
+static _Atomic(SemaphoreHandle_t) s_urgent_slot;
+#endif
 
-static SemaphoreHandle_t slots(void)
+static SemaphoreHandle_t lazy_sem(_Atomic(SemaphoreHandle_t) *slot, UBaseType_t count)
 {
-    SemaphoreHandle_t sem = atomic_load(&s_slots);
+    SemaphoreHandle_t sem = atomic_load(slot);
     if (sem) {
         return sem;
     }
-    SemaphoreHandle_t fresh = xSemaphoreCreateCounting(CONFIG_ESPOS_SK_HTTP_MAX_CONCURRENT, CONFIG_ESPOS_SK_HTTP_MAX_CONCURRENT);
+    SemaphoreHandle_t fresh = xSemaphoreCreateCounting(count, count);
     if (!fresh) {
         return NULL;
     }
     SemaphoreHandle_t expected = NULL;
-    if (atomic_compare_exchange_strong(&s_slots, &expected, fresh)) {
+    if (atomic_compare_exchange_strong(slot, &expected, fresh)) {
         return fresh;
     }
     vSemaphoreDelete(fresh);
     return expected;
+}
+
+static SemaphoreHandle_t slots(void)
+{
+    return lazy_sem(&s_slots, CONFIG_ESPOS_SK_HTTP_MAX_CONCURRENT);
+}
+
+/* The slot this request holds, NULL when none freed up within timeout_ms. */
+static SemaphoreHandle_t take_slot(const espos_sk_http_req_t *rq, SemaphoreHandle_t shared)
+{
+#if CONFIG_ESPOS_SK_HTTP_URGENT_SLOT
+    if (rq->urgent) {
+        if (xSemaphoreTake(shared, 0) == pdTRUE) {
+            return shared;
+        }
+        SemaphoreHandle_t mine = lazy_sem(&s_urgent_slot, 1);
+        if (mine && xSemaphoreTake(mine, pdMS_TO_TICKS(rq->timeout_ms)) == pdTRUE) {
+            return mine;
+        }
+        return NULL;
+    }
+#endif
+    return xSemaphoreTake(shared, pdMS_TO_TICKS(rq->timeout_ms)) == pdTRUE ? shared : NULL;
 }
 
 static const char *method_name(espos_sk_http_method_t m)
@@ -208,12 +236,13 @@ esp_err_t espos_sk_http_perform(const espos_sk_http_req_t *rq, espos_sk_http_res
         r->err = ESP_ERR_NOT_FINISHED;
         return r->err;
     }
-    SemaphoreHandle_t sem = slots();
-    if (!sem) {
+    SemaphoreHandle_t shared = slots();
+    if (!shared) {
         r->err = ESP_ERR_NO_MEM;
         return r->err;
     }
-    if (xSemaphoreTake(sem, pdMS_TO_TICKS(rq->timeout_ms)) != pdTRUE) {
+    SemaphoreHandle_t sem = take_slot(rq, shared);
+    if (!sem) {
         if (holdable && espos_sk_update_running()) {
             r->err = ESP_ERR_NOT_FINISHED;
             return r->err;

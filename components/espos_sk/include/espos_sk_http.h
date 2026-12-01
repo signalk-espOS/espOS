@@ -37,7 +37,8 @@
  *   - ESP_ERR_INVALID_STATE when no server is selected;
  *   - requests in flight are bounded by Kconfig ESPOS_SK_HTTP_MAX_CONCURRENT
  *     (default 2): each costs a socket and, over TLS, ~20 KB of RAM. A caller
- *     over the limit waits up to its own timeout_ms for a slot.
+ *     over the limit waits up to its own timeout_ms for a slot; an `urgent`
+ *     one takes the slot Kconfig ESPOS_SK_HTTP_URGENT_SLOT reserves.
  *
  * Threading: BLOCKING, for up to timeout_ms waiting for a slot plus
  * timeout_ms on the wire, on the caller's task, with ~2 KiB of its stack.
@@ -89,6 +90,10 @@ typedef struct {
     bool no_auth;                 /* omit the Authorization header even when a token exists */
     bool no_report_unauthorized;  /* a 401/403 does not touch the token machine (only /signalk/ paths report) */
     const char *accept;           /* NULL = "application/json"; "" = no Accept header */
+    /* With CONFIG_ESPOS_SK_HTTP_URGENT_SLOT: takes the reserved slot when the
+     * shared ones are busy, so it does not wait behind other callers (an
+     * autopilot's Standby). Without it, an ordinary request. */
+    bool urgent;
 } espos_sk_http_opts_t;
 
 /**

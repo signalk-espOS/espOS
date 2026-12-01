@@ -176,6 +176,18 @@ menu "espOS SignalK"
             must be at least 11 + this value +
             CONFIG_ESPOS_HTTPD_SSE_MAX_CLIENTS.
 
+    config ESPOS_SK_HTTP_URGENT_SLOT
+        bool "Keep one HTTP slot for urgent requests"
+        default n
+        help
+            One request slot beyond CONFIG_ESPOS_SK_HTTP_MAX_CONCURRENT that
+            only a request with espos_sk_http_opts_t.urgent takes, and only
+            when the shared slots are busy: a command that must not wait
+            behind tile or value fetches, such as an autopilot's Standby.
+            One urgent request at a time. It costs one socket more (the
+            CONFIG_LWIP_MAX_SOCKETS floor rises by one) and, over TLS, its
+            ~20 KB while in use. The TLS handshake slot is still shared.
+
     config ESPOS_SK_MAX_META
         int "Metadata declarations"
         default 32
