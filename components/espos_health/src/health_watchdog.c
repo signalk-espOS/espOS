@@ -305,7 +305,11 @@ uint32_t espos_health_crash_streak(void)
     /* Fixed for the boot once worked out (espos_init() does that first), so a
      * busy lock cannot turn a crash loop into a 0. */
     if (__atomic_load_n(&s.streak_ready, __ATOMIC_ACQUIRE)) return s.streak;
-    if (!lock()) return 0;
+    /* Waits for the lock instead of timing out: a boot left unarmed keeps the
+     * last boot's record settling, and a crash a day later would extend it.
+     * Only this first call waits, and espos_init() makes it before any other
+     * task can hold the lock for long. */
+    if (!s.lock || xSemaphoreTakeRecursive(s.lock, portMAX_DELAY) != pdTRUE) return 0;
     take_record();
     check_streak();
     uint32_t v = s.streak;
