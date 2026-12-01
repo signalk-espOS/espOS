@@ -300,8 +300,9 @@ bool espos_health_last_reset(espos_health_reset_record_t *out);
  * Counting is armed by the first call of a boot, of this or of
  * espos_health_policy_start(); espos_init() makes that call right after the
  * config is up, before any application hook runs, so a firmware that brings
- * espOS up by hand should call one of them early too. A crash before it is
- * not counted. The arming call keeps retrying the health lock rather than
+ * espOS up by hand should call one of them early too. A crash before it
+ * counts on the next boot that arms; a boot loop that crashes before it every
+ * time never arms, and the value never grows. The arming call keeps retrying the health lock rather than
  * giving up, so it always arms. Thread-safe, and never blocks once armed. GET /api/v1/system/info shows the value as `crash_streak`.
  */
 uint32_t espos_health_crash_streak(void);

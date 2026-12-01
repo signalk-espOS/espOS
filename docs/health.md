@@ -337,8 +337,9 @@ It runs from the first call of the boot to `espos_health_crash_streak()` or
 `espos_health_policy_start()`, which `espos_init()` makes within moments of
 boot, before any other task can hold the health lock; a firmware that brings
 espOS up later moves the window by the same delay. A crash before that call,
-in `espos_log_init()` or `espos_config_init()`, is not counted, so the streak
-cannot help a device that crashes there. The arming call keeps
+in `espos_log_init()` or `espos_config_init()`, still counts on the next boot
+that arms, but a device that crashes there on every boot never arms at all,
+so the streak cannot help it. The arming call keeps
 retrying the lock rather than giving up, so a boot through `espos_init()`
 always arms. A one-shot timer closes the window; should it fail to start,
 the watchdog tick closes it once it is due, or the next
