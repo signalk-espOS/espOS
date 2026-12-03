@@ -32,8 +32,11 @@ export function LogsPage() {
   // A reload asked for while a read runs or the page is paused waits here,
   // so it is neither lost nor turned into a plain read.
   const resetDue = useRef(false);
+  // Catch-up reads chain themselves; leaving the page ends the chain.
+  const mounted = useRef(true);
 
   async function fetchMore(force = false) {
+    if (!mounted.current) return;
     if (force) resetDue.current = true;
     if (busy.current) { again.current = true; return; }
     busy.current = true;
@@ -72,7 +75,7 @@ export function LogsPage() {
   // fetchMore reads only refs and state setters, so the closure from any
   // render is as good as the latest one.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { void fetchMore(true); }, []);
+  useEffect(() => { void fetchMore(true); return () => { mounted.current = false; }; }, []);
   // A lower sequence than the page holds is either an event that was
   // overtaken by the last read or a restarted device; the read tells which.
   // eslint-disable-next-line react-hooks/exhaustive-deps
