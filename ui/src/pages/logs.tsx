@@ -3,7 +3,7 @@
 // Live log: the ring is fetched by sequence number; the `logs` SSE event
 // says when there is more, so the page never polls.
 import { useEffect, useRef, useState } from "preact/hooks";
-import { get, put, useStore, logsSeqStore, errText, fmtBytes, type LogsDoc } from "../api";
+import { get, put, useStore, logsSeqStore, linkStore, errText, fmtBytes, type LogsDoc } from "../api";
 import { Msg } from "../app";
 
 const LEVELS = ["none", "error", "warn", "info", "debug", "verbose"];
@@ -18,22 +18,59 @@ export function LogsPage() {
   const [msg, setMsg] = useState("");
   const [lvl, setLvl] = useState({ tag: "*", level: "info" });
   const seq = useStore(logsSeqStore);
+  const link = useStore(linkStore);
   const pre = useRef<HTMLPreElement>(null);
   const nextRef = useRef(0);
+  // One read at a time: two reads from the same `after` would append the
+  // same lines twice, and the second would measure its gap against the
+  // first one's `next`.
+  const busy = useRef(false);
+  const again = useRef(false);
+  const pausedRef = useRef(false);
+  pausedRef.current = paused;
+  const lost = useRef(false);
 
   async function fetchMore(reset = false) {
+    if (busy.current) { again.current = true; return; }
+    busy.current = true;
     try {
-      const d = await get<LogsDoc>(`/logs?after=${reset ? 0 : nextRef.current - 1}&limit=1000`);
+      const want = reset ? 0 : nextRef.current;
+      const d = await get<LogsDoc>(`/logs?after=${want - 1}&limit=1000`);
+      if (!reset && d.next < want) {
+        // The ring counts from 0 again (the device restarted): what the
+        // page holds belongs to the previous run.
+        busy.current = false;
+        await fetchMore(true);
+        return;
+      }
       setStats({ first: d.first, dropped: d.dropped, size: d.size, used: d.used });
+      const missed = d.gap && !reset ? d.from - want : 0;
+      const gapLine = missed > 0 ? [`-- ${missed} line(s) missed (ring overwritten) --`] : [];
       if (reset) setLines(d.lines);
-      else if (d.lines.length) setLines((l) => [...l, ...d.lines].slice(-3000));
-      if (d.gap && !reset) setLines((l) => [...l, `-- ${d.from - nextRef.current} line(s) missed (ring overwritten) --`]);
-      nextRef.current = d.next;
-      setNext(d.next);
+      else if (gapLine.length || d.lines.length) setLines((l) => [...l, ...gapLine, ...d.lines].slice(-3000));
+      // `next` is taken before the lines are streamed, and lines logged
+      // meanwhile come along too; count from what arrived so they are not
+      // asked for twice.
+      const n = d.lines.length ? d.from + d.lines.length : d.next;
+      nextRef.current = n;
+      setNext(n);
     } catch (e) { setMsg(errText(e)); }
+    busy.current = false;
+    if (again.current) { again.current = false; if (!pausedRef.current) void fetchMore(); }
   }
+  // fetchMore reads only refs and state setters, so the closure from any
+  // render is as good as the latest one.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { void fetchMore(true); }, []);
-  useEffect(() => { if (!paused && seq !== undefined && seq > nextRef.current) void fetchMore(); }, [seq, paused]);
+  // A lower sequence than the page holds is either an event that was
+  // overtaken by the last read or a restarted device; the read tells which.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { if (!paused && seq !== undefined && seq !== nextRef.current) void fetchMore(); }, [seq, paused]);
+  // The event stream drops while the device restarts, and a new run can
+  // have logged more lines than the page held, so a reconnect reloads the
+  // ring rather than trusting the sequence numbers.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { if (link === "lost") lost.current = true; else if (link === "open" && lost.current) { lost.current = false; void fetchMore(true); } }, [link]);
   useEffect(() => { if (follow && pre.current) pre.current.scrollTop = pre.current.scrollHeight; }, [lines, follow]);
 
   const shown = filter ? lines.filter((l) => l.toLowerCase().includes(filter.toLowerCase())) : lines;

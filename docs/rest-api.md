@@ -493,6 +493,16 @@ has to fit in RAM twice.
 `400 validation` otherwise. Runtime only (`esp_log_level_set`), not
 persisted.
 
+espos_httpd starts ESP-IDF's `httpd_uri` and `httpd_txrx` tags at `error`.
+At `warn` they log routine browsing: every UI file and SPA route reaches the
+server as a 404 before espOS serves it, the UI's optional-page probes answer
+404 by design, and a browser that drops a keep-alive or event stream shows as
+`error in recv : 104`. That also hides transport warnings such as a send
+timeout on an event stream; set either tag back to `warn` to see them. A tag
+the app set to another level before espos_httpd started keeps it, and setting
+`*` resets both like every other tag. A request with the wrong method is still
+logged, by `espos_httpd` at `warn`.
+
 ## Static UI — M5 — public
 
 Everything that is not `/api/…` is the web UI (the gzipped Vite bundle, see

@@ -110,6 +110,13 @@ static esp_err_t json_err_handler(httpd_req_t *req, httpd_err_code_t err)
     if (err == HTTPD_404_NOT_FOUND && req->method == HTTP_GET && strncmp(req->uri, "/api/", 5) != 0) {
         return espos_httpd_static_serve(req);
     }
+    if (err == HTTPD_404_NOT_FOUND) {
+        ESP_LOGD(TAG, "no route for %s", req->uri);
+    } else if (err == HTTPD_405_METHOD_NOT_ALLOWED) {
+        /* httpd_uri's own warning is silenced at start; a wrong method is a
+         * client bug worth seeing. */
+        ESP_LOGW(TAG, "method %d not allowed for %s", req->method, req->uri);
+    }
     const char *status, *code, *msg;
     switch (err) {
     case HTTPD_404_NOT_FOUND:
@@ -204,6 +211,20 @@ esp_err_t espos_httpd_start(void)
         return lerr;
     }
 #endif
+    /* esp_http_server warns about routine browsing: every UI file and SPA
+     * route arrives here as a 404 before json_err_handler serves it, the UI's
+     * optional-page probes are 404s by design, and a browser dropping a
+     * keep-alive or event stream is an ECONNRESET. At warning level that
+     * pushes the real warnings out of the log ring. Errors still show, and
+     * PUT /api/v1/logs/level with the tag brings the rest back. A level the
+     * app set before is left alone. */
+    static const char *const QUIET[] = { "httpd_uri", "httpd_txrx" };
+    for (size_t i = 0; i < sizeof(QUIET) / sizeof(QUIET[0]); i++) {
+        if (esp_log_level_get(QUIET[i]) == esp_log_get_default_level()) {
+            esp_log_level_set(QUIET[i], ESP_LOG_ERROR);
+        }
+    }
+
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.server_port = (uint16_t)port;
     cfg.ctrl_port = 32768 + (uint16_t)(port & 0x0FFF); /* keep distinct per instance */
