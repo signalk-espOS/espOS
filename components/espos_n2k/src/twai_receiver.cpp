@@ -62,6 +62,12 @@ void TwaiReceiver::set_on_frame(FrameFn fn) {
 }
 
 void TwaiReceiver::start() {
+  detail::TwaiNode* node = detail::TwaiNode::for_bus(config_.bus);
+  if (!node) {
+    ESP_LOGE(kTag, "bus %u does not exist — this chip has %u",
+             (unsigned)config_.bus, (unsigned)kMaxBuses);
+    return;
+  }
   if (running_.exchange(true)) return;
 
   detail::TwaiNodeConfig cfg;
@@ -72,11 +78,18 @@ void TwaiReceiver::start() {
 
   // The node logs why on every failure path (unset pins, no free controller);
   // repeating it here would only say it twice.
-  if (detail::TwaiNode::instance().acquire(cfg) != ESP_OK) {
+  if (node->acquire(cfg) != ESP_OK) {
     running_.store(false);
     return;
   }
-  detail::TwaiNode::instance().set_sink(&TwaiReceiver::sink, this);
+  // One receiver per bus: the node has one sink, and a second receiver would
+  // take the first one's frames without either of them knowing.
+  if (!node->claim_sink(&TwaiReceiver::sink, this)) {
+    ESP_LOGE(kTag, "bus %u already has a receiver — add a listener to it",
+             (unsigned)config_.bus);
+    node->release();
+    running_.store(false);
+  }
 }
 
 void TwaiReceiver::stop() {
@@ -84,32 +97,39 @@ void TwaiReceiver::stop() {
   // Unhook first: releasing may keep the bus up for a transmitter that is
   // still running, and a frame arriving after this object is gone would call
   // into a destroyed std::function.
-  detail::TwaiNode::instance().set_sink(nullptr, nullptr);
-  detail::TwaiNode::instance().release();
+  detail::TwaiNode* node = detail::TwaiNode::for_bus(config_.bus);
+  node->drop_sink(this);
+  node->release();
 }
 
 bool TwaiReceiver::bus_running() const {
-  return detail::TwaiNode::instance().running();
+  const detail::TwaiNode* node = detail::TwaiNode::for_bus(config_.bus);
+  return node ? node->running() : false;
 }
 
 uint32_t TwaiReceiver::frames_received() const {
-  return detail::TwaiNode::instance().frames_received();
+  const detail::TwaiNode* node = detail::TwaiNode::for_bus(config_.bus);
+  return node ? node->frames_received() : 0;
 }
 
 uint32_t TwaiReceiver::frames_dropped() const {
-  return detail::TwaiNode::instance().frames_dropped();
+  const detail::TwaiNode* node = detail::TwaiNode::for_bus(config_.bus);
+  return node ? node->frames_dropped() : 0;
 }
 
 uint32_t TwaiReceiver::error_count() const {
-  return detail::TwaiNode::instance().error_count();
+  const detail::TwaiNode* node = detail::TwaiNode::for_bus(config_.bus);
+  return node ? node->error_count() : 0;
 }
 
 uint32_t TwaiReceiver::last_error_flags() const {
-  return detail::TwaiNode::instance().last_error_flags();
+  const detail::TwaiNode* node = detail::TwaiNode::for_bus(config_.bus);
+  return node ? node->last_error_flags() : 0;
 }
 
 uint32_t TwaiReceiver::bus_off_count() const {
-  return detail::TwaiNode::instance().bus_off_count();
+  const detail::TwaiNode* node = detail::TwaiNode::for_bus(config_.bus);
+  return node ? node->bus_off_count() : 0;
 }
 
 /// Runs on the node's task, one frame at a time — the same contract the

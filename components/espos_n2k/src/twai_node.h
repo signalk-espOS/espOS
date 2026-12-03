@@ -45,7 +45,10 @@ class TwaiNode {
  public:
   using FrameSink = void (*)(void* ctx, const CanMessage& msg);
 
-  static TwaiNode& instance();
+  /// The node for one of the chip's buses, or nullptr when `bus` is not one
+  /// (kMaxBuses or more). Each bus is its own node, task, queue and counters;
+  /// receivers and transmitters with the same `bus` share one.
+  static TwaiNode* for_bus(uint8_t bus);
 
   /// Start (or join) the bus. The first caller's config wins; a later caller
   /// with a different one gets a warning, not a silently reconfigured bus.
@@ -55,8 +58,11 @@ class TwaiNode {
 
   bool running() const { return refs_.load() > 0; }
 
-  /// Frames are delivered on the node's own task, never from the ISR.
-  void set_sink(FrameSink sink, void* ctx);
+  /// Frames are delivered on the node's own task, never from the ISR. The
+  /// node has one sink: false when another one already holds it.
+  bool claim_sink(FrameSink sink, void* ctx);
+  /// Unhook the sink if `ctx` is the one that holds it.
+  void drop_sink(void* ctx);
 
   /// Copy `frame` into a slot of our own and hand it to the driver.
   ///
@@ -83,6 +89,10 @@ class TwaiNode {
 
  private:
   TwaiNode() = default;
+
+  /// Its index, for the log lines and the task name: with two buses up, "bus
+  /// off" has to say which.
+  uint8_t bus_ = 0;
 
   /// A frame handed to the driver, and the payload it points at.
   ///

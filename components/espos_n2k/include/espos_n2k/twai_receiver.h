@@ -11,11 +11,17 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "sdkconfig.h"
+#include "soc/soc_caps.h"
 
 #include <functional>
 #include "espos_n2k/can_frame.h"
 
 namespace espos_n2k {
+
+/// CAN buses this chip can run at once, one per TWAI controller: 2 on the C5
+/// and C6, 3 on the P4, 1 on the classic ESP32, the S3 and the C3.
+inline constexpr uint8_t kMaxBuses =
+    static_cast<uint8_t>(SOC_TWAI_CONTROLLER_NUM);
 
 struct TwaiReceiverConfig {
   /// No default: which pins carry CAN is a property of the board, and a
@@ -25,8 +31,15 @@ struct TwaiReceiverConfig {
   /// whatever pin the number happens to mean here.
   gpio_num_t tx_pin = GPIO_NUM_NC;
   gpio_num_t rx_pin = GPIO_NUM_NC;
-  uint32_t bitrate = 250000;  // NMEA 2000 standard
+  /// 250 kbit/s is NMEA 2000 and classic J1939; J1939-14 engine buses run
+  /// at 500 kbit/s. Each bus has its own.
+  uint32_t bitrate = 250000;
   size_t rx_queue_depth = CONFIG_ESPOS_N2K_RX_QUEUE_DEPTH;
+  /// Which of the chip's CAN buses, 0 to kMaxBuses - 1. A bridge between two
+  /// segments, or an NMEA 2000 bus beside an engine's J1939 bus, is two
+  /// receivers with different buses and pins. The driver picks a free
+  /// controller for each, so the number names the bus, not a controller.
+  uint8_t bus = 0;
 };
 
 /// Reads CAN frames from the TWAI peripheral and emits them as CanMessage
@@ -102,6 +115,8 @@ class TwaiReceiver {
   /// bus problem.
   uint32_t frames_received() const;
   uint32_t frames_dropped() const;
+
+  uint8_t bus() const { return config_.bus; }
 
   /// Bus errors seen by the controller, and the flags of the most recent
   /// one (arb_lost, bit_err, form_err, stuff_err, ack_err -- IDF's

@@ -53,6 +53,40 @@ after, without taking frames from the others. There are
 N2K is 250 kbit/s; the transceiver (SN65HVD230 or similar) is the
 board's business, not this component's.
 
+## Several buses
+
+A chip runs as many CAN buses as it has TWAI controllers, `espos_n2k::kMaxBuses`:
+two on the C5 and C6, three on the P4, one on the ESP32, S3, S2, C3 and H2.
+Each bus is a receiver and a transmitter with the same `bus` number, its own
+pins and its own bitrate, so an NMEA 2000 backbone and an engine's J1939 bus
+(250 kbit/s, or 500 kbit/s for J1939-14) can run side by side, or two NMEA
+2000 segments can be bridged:
+
+```cpp
+static espos_n2k::TwaiReceiver rx_a({
+    .tx_pin = GPIO_NUM_4, .rx_pin = GPIO_NUM_5, .bitrate = 250000, .bus = 0});
+static espos_n2k::TwaiReceiver rx_b({
+    .tx_pin = GPIO_NUM_6, .rx_pin = GPIO_NUM_7, .bitrate = 250000, .bus = 1});
+static espos_n2k::TwaiTransmitter tx_a({.bus = 0});
+static espos_n2k::TwaiTransmitter tx_b({.bus = 1});
+```
+
+Each bus has its own receive task (`twai_rx0`, `twai_rx1`, ...), queue and
+counters, and a bus-off on one leaves the others running. The number names
+the bus, not a controller: the driver takes the first free controller for
+each. A bus number past `kMaxBuses - 1` is refused at `start()` with a log
+line, and `ESP_ERR_NOT_FOUND` from `twai_new_node_onchip` means another
+driver outside `espos_n2k` holds a controller. A bus has one receiver, which
+feeds every listener on it; a second receiver on the same bus is refused, and
+so is a candump server or node whose receiver and transmitter are on
+different buses.
+
+What is still one per device: `espos_n2k::Node` and `MultiNode` keep their
+address and instances under fixed settings and NVS keys, so only one bus has
+a node; `GET /api/v1/n2k` reports the receiver it was registered with; and
+a second candump server cannot register the mDNS service type the first one
+already holds.
+
 ## When the bus is silent
 
 `GET /api/v1/n2k` (register it with `espos_n2k_api_register(&receiver)`) is

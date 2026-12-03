@@ -12,6 +12,7 @@
 #include "sdkconfig.h"
 
 #include "NMEA2000.h"
+#include "bus_pair.h"
 #include "node_identity.h"
 
 namespace espos_n2k {
@@ -119,6 +120,9 @@ esp_err_t MultiNode::start() {
   if (started_) return ESP_ERR_INVALID_STATE;
   if (receiver_ == nullptr || transmitter_ == nullptr ||
       config_.devices == nullptr) {
+    return ESP_ERR_INVALID_ARG;
+  }
+  if (!detail::same_bus(kTag, receiver_, transmitter_)) {
     return ESP_ERR_INVALID_ARG;
   }
   if (config_.device_count == 0 || config_.device_count > kMaxDevices) {

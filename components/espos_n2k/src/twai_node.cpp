@@ -2,10 +2,13 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "twai_node.h"
 
+#include <cstdio>
 #include <cstring>
 
 #include "esp_log.h"
 #include "esp_timer.h"
+
+#include "espos_n2k/twai_receiver.h"
 
 namespace espos_n2k {
 namespace detail {
@@ -20,16 +23,22 @@ struct RxItem {
 };
 }  // namespace
 
-TwaiNode& TwaiNode::instance() {
-  static TwaiNode node;
-  return node;
+TwaiNode* TwaiNode::for_bus(uint8_t bus) {
+  static TwaiNode* const nodes = [] {
+    static TwaiNode all[kMaxBuses];
+    /* The mutex here, once, rather than lazily in acquire(): a receiver and
+     * a transmitter started from two tasks would each create one. */
+    for (uint8_t i = 0; i < kMaxBuses; i++) {
+      all[i].bus_ = i;
+      all[i].lock_ = xSemaphoreCreateMutex();
+    }
+    return all;
+  }();
+  return bus < kMaxBuses ? &nodes[bus] : nullptr;
 }
 
 esp_err_t TwaiNode::acquire(const TwaiNodeConfig& config) {
-  if (!lock_) {
-    lock_ = xSemaphoreCreateMutex();
-    if (!lock_) return ESP_ERR_NO_MEM;
-  }
+  if (!lock_) return ESP_ERR_NO_MEM;
   xSemaphoreTake(lock_, portMAX_DELAY);
 
   if (node_) {
@@ -40,8 +49,9 @@ esp_err_t TwaiNode::acquire(const TwaiNodeConfig& config) {
         (config.tx_pin != config_.tx_pin || config.rx_pin != config_.rx_pin ||
          config.bitrate != config_.bitrate)) {
       ESP_LOGW(kTag,
-               "bus already up on TX=%d RX=%d %ukbps — ignoring the new config",
-               (int)config_.tx_pin, (int)config_.rx_pin,
+               "bus %u already up on TX=%d RX=%d %ukbps — ignoring the new "
+               "config",
+               (unsigned)bus_, (int)config_.tx_pin, (int)config_.rx_pin,
                (unsigned)(config_.bitrate / 1000));
     }
     refs_.fetch_add(1);
@@ -53,7 +63,8 @@ esp_err_t TwaiNode::acquire(const TwaiNodeConfig& config) {
   // that forgot to set the pins gets one clear line instead of a silent bus
   // that never receives anything.
   if (config.tx_pin == GPIO_NUM_NC || config.rx_pin == GPIO_NUM_NC) {
-    ESP_LOGE(kTag, "tx_pin/rx_pin not set — TWAI not started");
+    ESP_LOGE(kTag, "bus %u: tx_pin/rx_pin not set — TWAI not started",
+             (unsigned)bus_);
     xSemaphoreGive(lock_);
     return ESP_ERR_INVALID_ARG;
   }
@@ -105,7 +116,10 @@ esp_err_t TwaiNode::acquire(const TwaiNodeConfig& config) {
 
   esp_err_t err = twai_new_node_onchip(&node_cfg, &node_);
   if (err != ESP_OK) {
-    ESP_LOGE(kTag, "twai_new_node_onchip failed: %s", esp_err_to_name(err));
+    /* ESP_ERR_NOT_FOUND here is every controller taken: more buses than the
+     * chip has, or another driver holding one. */
+    ESP_LOGE(kTag, "bus %u: twai_new_node_onchip failed: %s", (unsigned)bus_,
+             esp_err_to_name(err));
     teardown();
     xSemaphoreGive(lock_);
     return err;
@@ -124,18 +138,20 @@ esp_err_t TwaiNode::acquire(const TwaiNodeConfig& config) {
   };
   err = twai_node_register_event_callbacks(node_, &cbs, this);
   if (err != ESP_OK) {
-    ESP_LOGE(kTag, "twai_node_register_event_callbacks failed: %s",
-             esp_err_to_name(err));
+    ESP_LOGE(kTag, "bus %u: twai_node_register_event_callbacks failed: %s",
+             (unsigned)bus_, esp_err_to_name(err));
     teardown();
     xSemaphoreGive(lock_);
     return err;
   }
 
   task_running_.store(true);
-  if (xTaskCreate(&TwaiNode::rx_task, "twai_rx", 4096, this, 5, &task_) !=
+  char task_name[configMAX_TASK_NAME_LEN];
+  snprintf(task_name, sizeof(task_name), "twai_rx%u", (unsigned)bus_);
+  if (xTaskCreate(&TwaiNode::rx_task, task_name, 4096, this, 5, &task_) !=
       pdPASS) {
     task_running_.store(false);
-    ESP_LOGE(kTag, "could not start the twai task");
+    ESP_LOGE(kTag, "bus %u: could not start the twai task", (unsigned)bus_);
     teardown();
     xSemaphoreGive(lock_);
     return ESP_ERR_NO_MEM;
@@ -143,7 +159,8 @@ esp_err_t TwaiNode::acquire(const TwaiNodeConfig& config) {
 
   err = twai_node_enable(node_);
   if (err != ESP_OK) {
-    ESP_LOGE(kTag, "twai_node_enable failed: %s", esp_err_to_name(err));
+    ESP_LOGE(kTag, "bus %u: twai_node_enable failed: %s", (unsigned)bus_,
+             esp_err_to_name(err));
     // Let the task go before deleting the node it holds a pointer to: it
     // wakes at least every 100 ms and may be about to call into the driver.
     task_running_.store(false);
@@ -154,8 +171,9 @@ esp_err_t TwaiNode::acquire(const TwaiNodeConfig& config) {
   }
 
   refs_.store(1);
-  ESP_LOGI(kTag, "TWAI started: TX=%d RX=%d %ukbps", (int)config.tx_pin,
-           (int)config.rx_pin, (unsigned)(config.bitrate / 1000));
+  ESP_LOGI(kTag, "TWAI bus %u started: TX=%d RX=%d %ukbps", (unsigned)bus_,
+           (int)config.tx_pin, (int)config.rx_pin,
+           (unsigned)(config.bitrate / 1000));
   xSemaphoreGive(lock_);
   return ESP_OK;
 }
@@ -197,7 +215,7 @@ void TwaiNode::release() {
     return;
   }
   teardown();
-  ESP_LOGI(kTag, "TWAI stopped");
+  ESP_LOGI(kTag, "TWAI bus %u stopped", (unsigned)bus_);
   xSemaphoreGive(lock_);
 }
 
@@ -222,9 +240,20 @@ void TwaiNode::teardown() {
   refs_.store(0);
 }
 
-void TwaiNode::set_sink(FrameSink sink, void* ctx) {
-  sink_ctx_.store(ctx);
+bool TwaiNode::claim_sink(FrameSink sink, void* ctx) {
+  void* none = nullptr;
+  if (!sink_ctx_.compare_exchange_strong(none, ctx)) return none == ctx;
   sink_.store(sink);
+  return true;
+}
+
+void TwaiNode::drop_sink(void* ctx) {
+  void* expected = ctx;
+  /* The function first: the task reads sink_ and only then its context, so a
+   * cleared sink_ is what stops it calling into a receiver being destroyed. */
+  if (sink_ctx_.load() != ctx) return;
+  sink_.store(nullptr);
+  sink_ctx_.compare_exchange_strong(expected, nullptr);
 }
 
 size_t TwaiNode::tx_slot_index(const twai_frame_t* frame) const {
@@ -276,8 +305,8 @@ void TwaiNode::reclaim_tx_slots() {
   if (freed) {
     /* Warn, not debug: the driver dropped frames it never reported, so a PGN
      * somebody asked for never reached the bus. */
-    ESP_LOGW(kTag, "reclaimed %u tx slot(s) the driver abandoned",
-             (unsigned)freed);
+    ESP_LOGW(kTag, "bus %u: reclaimed %u tx slot(s) the driver abandoned",
+             (unsigned)bus_, (unsigned)freed);
   }
 }
 
@@ -395,10 +424,12 @@ void TwaiNode::rx_task(void* arg) {
 
   while (self->task_running_.load()) {
     if (self->recover_pending_.exchange(false)) {
-      ESP_LOGW(kTag, "bus-off — initiating recovery");
+      ESP_LOGW(kTag, "bus %u bus-off — initiating recovery",
+               (unsigned)self->bus_);
       esp_err_t err = twai_node_recover(self->node_);
       if (err != ESP_OK) {
-        ESP_LOGE(kTag, "twai_node_recover failed: %s", esp_err_to_name(err));
+        ESP_LOGE(kTag, "bus %u: twai_node_recover failed: %s",
+                 (unsigned)self->bus_, esp_err_to_name(err));
       }
     }
 
@@ -416,7 +447,8 @@ void TwaiNode::rx_task(void* arg) {
       continue;
     }
     FrameSink sink = self->sink_.load();
-    if (sink) sink(self->sink_ctx_.load(), item.msg);
+    void* sink_ctx = self->sink_ctx_.load();
+    if (sink && sink_ctx) sink(sink_ctx, item.msg);
   }
 
   self->task_ = nullptr;

@@ -12,14 +12,23 @@
 
 namespace espos_n2k {
 
+struct TwaiTransmitterConfig {
+  size_t tx_queue_depth = 32;
+  /// The bus to transmit on: the same number as its receiver's
+  /// TwaiReceiverConfig::bus.
+  uint8_t bus = 0;
+};
+
 /// Accepts CanMessage values and transmits them on the CAN bus.
 ///
-/// The bus itself belongs to the receiver, which configures the pins and the
-/// bitrate; start the receiver first. Queueing is the driver's — esp_twai has
-/// a transmit queue of its own, so this class no longer runs a task.
+/// The bus itself belongs to the receiver with the same bus number, which
+/// configures the pins and the bitrate; start the receiver first. Queueing is
+/// the driver's — esp_twai has a transmit queue of its own, so this class no
+/// longer runs a task.
 class TwaiTransmitter {
  public:
   explicit TwaiTransmitter(size_t tx_queue_depth = 32);
+  explicit TwaiTransmitter(const TwaiTransmitterConfig& config);
   ~TwaiTransmitter();
 
   void start();
@@ -51,8 +60,10 @@ class TwaiTransmitter {
 
   uint32_t tx_fail_count() const { return tx_fail_count_; }
 
+  uint8_t bus() const { return config_.bus; }
+
  private:
-  size_t tx_queue_depth_;
+  TwaiTransmitterConfig config_;
   std::atomic<bool> running_{false};
   // Microseconds-since-boot of last successful TX; 0 = nothing yet.
   std::atomic<int64_t> last_tx_us_{0};

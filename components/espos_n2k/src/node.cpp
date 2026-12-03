@@ -19,6 +19,7 @@
 #include "sdkconfig.h"
 
 #include "NMEA2000.h"
+#include "bus_pair.h"
 #include "listener_table.h"
 #include "node_identity.h"
 
@@ -105,7 +106,7 @@ struct Outgoing {
 class Node::Impl : public tNMEA2000::tMsgHandler {
  public:
   Impl(TwaiReceiver* rx, TwaiTransmitter* tx, const NodeConfig& config)
-      : tMsgHandler(0), rx(rx), config(config), bus(rx, tx) {}
+      : tMsgHandler(0), rx(rx), tx(tx), config(config), bus(rx, tx) {}
 
   // PGN 0: every message the library hands on, already assembled.
   void HandleMsg(const tN2kMsg& msg) override {
@@ -122,6 +123,7 @@ class Node::Impl : public tNMEA2000::tMsgHandler {
   esp_err_t undo_start(esp_err_t err);
 
   TwaiReceiver* rx;
+  TwaiTransmitter* tx;
   NodeConfig config;
   Bus bus;
   char serial[13] = {};
@@ -330,6 +332,7 @@ esp_err_t Node::start() {
              "preferred_address of 0..251");
     return ESP_ERR_INVALID_ARG;
   }
+  if (!detail::same_bus(kTag, s.rx, s.tx)) return ESP_ERR_INVALID_ARG;
   if (s.started.exchange(true)) return ESP_ERR_INVALID_STATE;
 
   esp_err_t err = nvs_open(kNvsNs, NVS_READWRITE, &s.nvs);

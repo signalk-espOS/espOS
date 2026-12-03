@@ -12,6 +12,8 @@
 #include "sdkconfig.h"
 
 #include "espos_n2k/candump_format.h"
+
+#include "bus_pair.h"
 #include <cstdlib>  // malloc, free
 
 namespace espos_n2k {
@@ -63,6 +65,9 @@ void CandumpTcpServer::on_frame(const CanMessage& msg) {
 }
 
 void CandumpTcpServer::start() {
+  // A client's frame goes out on the transmitter and is echoed to the
+  // receiver's listeners; on two buses that echo would land on the wrong one.
+  if (!detail::same_bus(kTag, receiver_, transmitter_)) return;
   if (running_.exchange(true)) return;
 
   // Cleared before the task exists, so a restart does not see the previous
