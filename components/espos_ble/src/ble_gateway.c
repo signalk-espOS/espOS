@@ -231,34 +231,19 @@ static uint32_t free_heap_bytes(void)
 /* HTTP POST of pending advertisements                                */
 /* ---------------------------------------------------------------- */
 
+/* One allocation of the exact size, measured first. This runs about once a
+ * second, and the cJSON tree it replaces peaked at several times the body:
+ * about 9 KiB in 120 allocations for 10 advertisements, 34 KiB for a full
+ * default batch of 40, against 1.3 and 5 KiB now (see espos_ble_adv_body()). */
 static char *build_adv_body(const espos_ble_adv_t *ads, size_t n)
 {
-    cJSON *root = cJSON_CreateObject();
-    if (!root) return NULL;
-
-    cJSON_AddStringToObject(root, "gateway_id", espos_ble_mac());
-    cJSON_AddStringToObject(root, "mac", espos_ble_mac());
-    cJSON_AddNumberToObject(root, "uptime", esp_timer_get_time() / 1000000);
-    cJSON_AddNumberToObject(root, "free_heap", (double)free_heap_bytes());
-
-    cJSON *devs = cJSON_AddArrayToObject(root, "devices");
-    for (size_t i = 0; i < n && devs; i++) {
-        cJSON *d = cJSON_CreateObject();
-        if (!d) break;
-        cJSON_AddStringToObject(d, "mac", ads[i].address);
-        cJSON_AddNumberToObject(d, "rssi", ads[i].rssi);
-        if (ads[i].name[0]) cJSON_AddStringToObject(d, "name", ads[i].name);
-        if (ads[i].adv_data_len) {
-            char hex[ESPOS_BLE_ADV_DATA_MAX * 2 + 1];
-            /* UPPERCASE here; the GATT path uses lowercase. */
-            espos_ble_hex_encode_upper(ads[i].adv_data, ads[i].adv_data_len, hex);
-            cJSON_AddStringToObject(d, "adv_data", hex);
-        }
-        cJSON_AddItemToArray(devs, d);
-    }
-
-    char *out = cJSON_PrintUnformatted(root);
-    cJSON_Delete(root);
+    const char *mac = espos_ble_mac();
+    uint32_t uptime_s = (uint32_t)(esp_timer_get_time() / 1000000);
+    uint32_t heap = free_heap_bytes();
+    size_t len = espos_ble_adv_body(NULL, 0, mac, uptime_s, heap, ads, n);
+    char *out = malloc(len + 1);
+    if (!out) return NULL;
+    espos_ble_adv_body(out, len + 1, mac, uptime_s, heap, ads, n);
     return out;
 }
 

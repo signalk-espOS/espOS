@@ -7,6 +7,7 @@
 
 #include "ble_proto.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -36,6 +37,103 @@ void espos_ble_hex_encode_upper(const uint8_t *data, size_t len, char *out)
 void espos_ble_hex_encode_lower(const uint8_t *data, size_t len, char *out)
 {
     hex_encode(data, len, out, kHexLower);
+}
+
+/* A bounded writer that keeps counting past the end, so one routine both
+ * sizes and fills the buffer (snprintf's contract). */
+typedef struct {
+    char *out;
+    size_t cap, len;
+} body_writer_t;
+
+static void bw_char(body_writer_t *w, char c)
+{
+    if (w->len + 1 < w->cap) {
+        w->out[w->len] = c;
+    }
+    w->len++;
+}
+
+static void bw_raw(body_writer_t *w, const char *s)
+{
+    while (*s) {
+        bw_char(w, *s++);
+    }
+}
+
+/* A JSON string the way cJSON prints one: the two-character escapes it
+ * knows, \u00xx (lowercase) for the other control characters, every other
+ * byte as it is -- cJSON does not validate UTF-8 and neither does this. */
+static void bw_string(body_writer_t *w, const char *s)
+{
+    bw_char(w, '"');
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        switch (*p) {
+        case '"': bw_raw(w, "\\\""); break;
+        case '\\': bw_raw(w, "\\\\"); break;
+        case '\b': bw_raw(w, "\\b"); break;
+        case '\f': bw_raw(w, "\\f"); break;
+        case '\n': bw_raw(w, "\\n"); break;
+        case '\r': bw_raw(w, "\\r"); break;
+        case '\t': bw_raw(w, "\\t"); break;
+        default:
+            if (*p < 0x20) {
+                bw_raw(w, "\\u00");
+                bw_char(w, kHexLower[*p >> 4]);
+                bw_char(w, kHexLower[*p & 0x0f]);
+            } else {
+                bw_char(w, (char)*p);
+            }
+        }
+    }
+    bw_char(w, '"');
+}
+
+static void bw_long(body_writer_t *w, long v)
+{
+    char num[24];
+    snprintf(num, sizeof(num), "%ld", v);
+    bw_raw(w, num);
+}
+
+size_t espos_ble_adv_body(char *out, size_t cap, const char *gateway_mac, uint32_t uptime_s, uint32_t free_heap,
+                          const espos_ble_adv_t *ads, size_t n)
+{
+    body_writer_t w = { .out = out, .cap = out ? cap : 0 };
+    bw_raw(&w, "{\"gateway_id\":");
+    bw_string(&w, gateway_mac);
+    bw_raw(&w, ",\"mac\":");
+    bw_string(&w, gateway_mac);
+    bw_raw(&w, ",\"uptime\":");
+    bw_long(&w, (long)uptime_s);
+    bw_raw(&w, ",\"free_heap\":");
+    bw_long(&w, (long)free_heap);
+    bw_raw(&w, ",\"devices\":[");
+    for (size_t i = 0; i < n; i++) {
+        const espos_ble_adv_t *a = &ads[i];
+        bw_raw(&w, i ? ",{\"mac\":" : "{\"mac\":");
+        bw_string(&w, a->address);
+        bw_raw(&w, ",\"rssi\":");
+        bw_long(&w, a->rssi);
+        if (a->name[0]) {
+            bw_raw(&w, ",\"name\":");
+            bw_string(&w, a->name);
+        }
+        if (a->adv_data_len) {
+            bw_raw(&w, ",\"adv_data\":\"");
+            for (size_t k = 0; k < a->adv_data_len; k++) {
+                bw_char(&w, kHexUpper[a->adv_data[k] >> 4]);
+                bw_char(&w, kHexUpper[a->adv_data[k] & 0x0f]);
+            }
+            bw_char(&w, '"');
+        }
+        bw_char(&w, '}');
+    }
+    bw_raw(&w, "]}");
+    if (w.cap) {
+        w.out[w.len < w.cap ? w.len : w.cap - 1] = '\0';
+    }
+    return w.len;
 }
 
 static int hex_val(char c)

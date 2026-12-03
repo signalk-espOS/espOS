@@ -6,7 +6,7 @@
 # exists on the linux target.
 set(ble_src "${CMAKE_CURRENT_LIST_DIR}/../../../../components/espos_ble")
 idf_component_register(
-    SRCS test_main.c test_hex.c test_advq.c test_post_sched.c test_frameq.c test_write_mode.c test_uuid.c test_reasm.c test_addr_types.c "${ble_src}/src/ble_proto.c"
+    SRCS test_main.c test_hex.c test_advq.c test_post_sched.c test_frameq.c test_write_mode.c test_uuid.c test_reasm.c test_addr_types.c test_adv_body.c "${ble_src}/src/ble_proto.c"
     INCLUDE_DIRS "." "${ble_src}/include" "${ble_src}/src"
     PRIV_REQUIRES unity espressif__cjson
     WHOLE_ARCHIVE)

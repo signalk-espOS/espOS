@@ -29,10 +29,10 @@ menu "espOS BLE gateway"
             flush in a busy marina cannot build an unbounded JSON document.
             A full batch goes out as soon as it is waiting. A partial one
             waits up to ble.post_int_ms, and so does the next POST after a
-            failed one. The batch
-            scratch is a static array (about 128 bytes per slot) and the
-            serialised JSON is built on the heap, so raising this costs RAM
-            twice over.
+            failed one. The batch scratch is a static array (about 128
+            bytes per slot) and each POST body is one heap allocation of its
+            exact size, about 60 bytes plus the name and twice the payload
+            per advertisement, so raising this costs RAM twice over.
 
     config ESPOS_BLE_WS_BUFFER
         int "Control WebSocket frame buffer (bytes)"
@@ -75,8 +75,8 @@ menu "espOS BLE gateway"
         default 8192
         range 4096 32768
         help
-            The task that serialises batches with cJSON and POSTs them
-            through esp_http_client. The big scratch buffers are static, so
+            The task that writes the batch bodies and POSTs them through
+            esp_http_client. The big scratch buffers are static, so
             this covers call depth, not payloads; a stack-protection fault
             here is a reboot loop rather than a degraded mode, hence the
             headroom.

@@ -32,6 +32,25 @@ void espos_ble_hex_encode_lower(const uint8_t *data, size_t len, char *out);
  * a non-hex digit or odd length. */
 int espos_ble_hex_decode(const char *hex, uint8_t *out, size_t out_max);
 
+/* The body of POST /signalk/v2/api/ble/gateway/advertisements, written
+ * straight into one buffer instead of through a cJSON tree:
+ *
+ *   {"gateway_id":"<mac>","mac":"<mac>","uptime":<s>,"free_heap":<bytes>,
+ *    "devices":[{"mac":"..","rssi":-70,"name":"..","adv_data":"<HEX>"},..]}
+ *
+ * "name" only when one was advertised, "adv_data" (UPPERCASE) only when there
+ * is a payload. The bytes are those cJSON_PrintUnformatted() makes of the
+ * same fields, escaping included: a name is raw advertisement bytes and may
+ * hold quotes or control characters. The tree cost about 13 small
+ * allocations (500 bytes) per advertisement plus a print buffer that
+ * doubled its way to the size; this needs one allocation of the exact size.
+ *
+ * Works like snprintf: returns the length of the whole document without the
+ * NUL, writes at most `cap` bytes and NUL-terminates when cap > 0. Size the
+ * buffer with out NULL and cap 0, then write. */
+size_t espos_ble_adv_body(char *out, size_t cap, const char *gateway_mac, uint32_t uptime_s, uint32_t free_heap,
+                          const espos_ble_adv_t *ads, size_t n);
+
 /* Reassembly of chained BLE 5 extended advertisements.
  *
  * The controller splits a payload longer than one HCI report (up to 1650
