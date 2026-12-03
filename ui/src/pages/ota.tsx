@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Dirk Wahrheit
 // SPDX-License-Identifier: Apache-2.0
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { get, put, post, useStore, otaStore, fmtBytes, fmtDuration, errText, type OtaStatus, type ConfigDoc, type PutResult } from "../api";
 import { Badge, Row, Msg, hrefFor, navigate } from "../app";
 
@@ -13,6 +13,7 @@ export function OtaPage() {
   const [cfg, setCfg] = useState<Record<string, unknown> | null>(null);
   const [msg, setMsg] = useState("");
   const [ok, setOk] = useState("");
+  const okIsStep = useRef(false);
   const [url, setUrl] = useState("");
   const [manifest, setManifest] = useState({ manifest_url: "", channel: "stable" });
 
@@ -23,10 +24,15 @@ export function OtaPage() {
   }, (e: unknown) => setMsg(errText(e)));
   useEffect(() => { void load(); if (!otaStore.value) void get<OtaStatus>("/ota/status").then((d) => otaStore.set(d), () => undefined); }, []);
 
-  async function act(fn: () => Promise<unknown>, done: string) {
+  async function act(fn: () => Promise<unknown>, done: string, step = false) {
     setMsg(""); setOk("");
-    try { await fn(); setOk(done); } catch (e) { setMsg(errText(e)); }
+    try { await fn(); setOk(done); okIsStep.current = step; } catch (e) { setMsg(errText(e)); }
   }
+  // "Installing…", "Checking…" and "Rolling back…" describe a step that the
+  // Update card goes on to show; once the state or the running image moves on,
+  // the banner is stale (and survives the reboot, since the page keeps running).
+  // A saved-settings confirmation is not a step and stays.
+  useEffect(() => { if (okIsStep.current) setOk(""); }, [ota?.state, ota?.running.version, ota?.running.slot]);
   const save = (patch: Record<string, unknown>, done: string) => act(async () => { const r = await put<PutResult>("/config", { ota: patch }); if (!r.changed.length) done = "No change."; await load(); }, done);
 
   const r = ota?.running;
@@ -50,7 +56,7 @@ export function OtaPage() {
               {r.rolled_back && <Msg kind="warn" text={`The last update (${r.other_version || "unknown version"}) failed to boot or to confirm and was rolled back.`} />}
               <div class="row" style="margin-top:.5rem">
                 {r.pending_verify && <button class="primary" onClick={() => act(() => post("/ota/confirm"), "Image confirmed.")}>Confirm now</button>}
-                {r.other_version && !r.rolled_back && <button class="danger" onClick={() => { if (confirm(`Reboot into the previous firmware (${r.other_version}) and mark this one invalid?`)) void act(() => post("/ota/rollback"), "Rolling back…"); }}>Roll back to {r.other_version}</button>}
+                {r.other_version && !r.rolled_back && <button class="danger" onClick={() => { if (confirm(`Reboot into the previous firmware (${r.other_version}) and mark this one invalid?`)) void act(() => post("/ota/rollback"), "Rolling back…", true); }}>Roll back to {r.other_version}</button>}
               </div>
             </>
           )}
@@ -71,18 +77,18 @@ export function OtaPage() {
               {ota.available.notes && <Row k="Notes">{ota.available.notes}</Row>}
               <Row k="Image"><span class="mono small">{ota.available.url}</span>{ota.available.size ? <span class="muted"> · {fmtBytes(ota.available.size)}</span> : null}</Row>
               <div class="row" style="margin-top:.5rem">
-                <button class="primary" disabled={busy} onClick={() => { if (confirm(`Install ${ota.available!.version} now? The device reboots afterwards.`)) void act(() => post("/ota", {}), "Installing…"); }}>Install {ota.available.version}</button>
-                <button disabled={busy} onClick={() => act(() => post("/ota/check"), "Checking…")}>Check again</button>
+                <button class="primary" disabled={busy} onClick={() => { if (confirm(`Install ${ota.available!.version} now? The device reboots afterwards.`)) void act(() => post("/ota", {}), "Installing…", true); }}>Install {ota.available.version}</button>
+                <button disabled={busy} onClick={() => act(() => post("/ota/check"), "Checking…", true)}>Check again</button>
               </div>
             </>
           ) : (
             <div class="row">
-              <button disabled={busy || (!manifest.manifest_url && cfg?.["manifest_src"] !== "signalk")} onClick={() => act(() => post("/ota/check"), "Checking…")}>Check for updates</button>
+              <button disabled={busy || (!manifest.manifest_url && cfg?.["manifest_src"] !== "signalk")} onClick={() => act(() => post("/ota/check"), "Checking…", true)}>Check for updates</button>
               {ota?.manifest.last_check_s !== null && ota?.manifest.last_check_s !== undefined && <span class="muted small">last check {fmtDuration(ota.manifest.last_check_s)} ago{ota.manifest.next_check_s !== null ? `, next in ${fmtDuration(ota.manifest.next_check_s)}` : ""}</span>}
             </div>
           )}
           <h3>From a URL</h3>
-          <form class="row" onSubmit={(e) => { e.preventDefault(); if (url && confirm(`Install the image at ${url}? Only images signed for this device are accepted; the device reboots afterwards.`)) void act(() => post("/ota", { url }), "Installing…"); }}>
+          <form class="row" onSubmit={(e) => { e.preventDefault(); if (url && confirm(`Install the image at ${url}? Only images signed for this device are accepted; the device reboots afterwards.`)) void act(() => post("/ota", { url }), "Installing…", true); }}>
             <input type="url" placeholder="http(s)://…/espos.bin" style="min-width:20rem" value={url} onInput={(e) => setUrl((e.target as HTMLInputElement).value)} />
             <button type="submit" disabled={busy || !url}>Install</button>
           </form>
