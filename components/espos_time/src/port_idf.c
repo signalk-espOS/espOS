@@ -6,6 +6,7 @@
  * the network clock, settimeofday so the rest of the system agrees with us,
  * and RTC no-init memory to carry the time across a deep sleep.
  */
+#include <stdio.h>
 #include <string.h>
 #include <sys/time.h>
 #include <time.h>
@@ -41,6 +42,22 @@ int64_t espos_time_port_now_ms(void)
 static void (*s_sync_cb)(int64_t unix_ms);
 static bool s_sntp_inited;
 
+/* The configured server names. lwIP keeps only the pointer it is given
+ * (sntp_setservername()), and polling starts on NETWORK_UP, long after the
+ * caller's buffers are gone, so the names live here for as long as the client
+ * may look at them. 64 bytes is time.server0/server1's maxLength + 1. */
+#define SNTP_NAME_LEN 64
+static char s_server_names[2][SNTP_NAME_LEN];
+
+/* With time.from_dhcp, lwIP writes the servers a DHCP lease offers from slot 0
+ * up, and clears every slot after them. esp_netif_sntp then puts the
+ * configured names back after those slots on every new address. */
+#ifdef CONFIG_LWIP_DHCP_MAX_NTP_SERVERS
+#define DHCP_NTP_SLOTS CONFIG_LWIP_DHCP_MAX_NTP_SERVERS
+#else
+#define DHCP_NTP_SLOTS 1
+#endif
+
 /* Runs on IDF's SNTP task. esp_netif_sntp has already applied the time to the
  * system clock by the time this is called; we only forward it. */
 static void on_sntp_sync(struct timeval *tv)
@@ -56,13 +73,23 @@ esp_err_t espos_time_port_sntp_init(const char *server0, const char *server1, bo
     if (s_sntp_inited) {
         espos_time_port_sntp_deinit();
     }
-    const char *servers[2];
+    /* cfg.servers[] has CONFIG_LWIP_SNTP_MAX_SERVERS entries and lwIP has as
+     * many slots; espos.defaults sets 3 (one from DHCP, the two configured). A
+     * firmware that sets it lower keeps the first names that fit. */
+    const char *in[2] = { server0, server1 };
+    const size_t max = CONFIG_LWIP_SNTP_MAX_SERVERS < 2 ? CONFIG_LWIP_SNTP_MAX_SERVERS : 2;
     size_t n = 0;
-    if (server0 && *server0) {
-        servers[n++] = server0;
-    }
-    if (server1 && *server1 && n < 2) {
-        servers[n++] = server1;
+    for (size_t i = 0; i < 2; i++) {
+        if (!in[i] || !*in[i]) {
+            continue;
+        }
+        if (n == max) {
+            ESP_LOGW(TAG, "NTP server %s ignored: CONFIG_LWIP_SNTP_MAX_SERVERS is %d", in[i],
+                     CONFIG_LWIP_SNTP_MAX_SERVERS);
+            continue;
+        }
+        snprintf(s_server_names[n], sizeof(s_server_names[n]), "%s", in[i]);
+        n++;
     }
     if (n == 0 && !from_dhcp) {
         return ESP_ERR_INVALID_ARG; /* nothing to ask */
@@ -70,7 +97,7 @@ esp_err_t espos_time_port_sntp_init(const char *server0, const char *server1, bo
     esp_sntp_config_t cfg = ESP_NETIF_SNTP_DEFAULT_CONFIG_MULTIPLE(0, {});
     cfg.num_of_servers = n;
     for (size_t i = 0; i < n; i++) {
-        cfg.servers[i] = servers[i];
+        cfg.servers[i] = s_server_names[i];
     }
     /* start=false: esp_netif_sntp_init() runs during espos_time_start(), which
      * is before any transport has an address. Polling begins on the first
@@ -80,13 +107,16 @@ esp_err_t espos_time_port_sntp_init(const char *server0, const char *server1, bo
     cfg.wait_for_sync = false;
     cfg.sync_cb = on_sntp_sync;
     cfg.server_from_dhcp = from_dhcp;
-    /* A DHCP-supplied server replaces the preconfigured list, so it has to be
-     * re-applied every time a lease arrives — a router reboot, a roam to
-     * another access point — or the device keeps asking a server the new
-     * network never offered. */
+    /* A DHCP lease clears the slots after its own servers, so the configured
+     * names have to be re-applied every time a lease arrives — a router
+     * reboot, a roam to another access point — or the device is left with
+     * only what that network offers, or nothing when it offers none. They go
+     * after the DHCP slots; where those leave no room (a firmware with
+     * CONFIG_LWIP_SNTP_MAX_SERVERS at 1), lwIP drops them and the lease's
+     * server, when it offers one, is the only one. */
     cfg.renew_servers_after_new_IP = from_dhcp;
     cfg.ip_event_to_renew = IP_EVENT_STA_GOT_IP;
-    cfg.index_of_first_server = n;
+    cfg.index_of_first_server = from_dhcp ? DHCP_NTP_SLOTS : 0;
     s_sync_cb = cb;
     esp_err_t err = esp_netif_sntp_init(&cfg);
     if (err != ESP_OK) {

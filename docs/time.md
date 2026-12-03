@@ -167,7 +167,11 @@ so a boot log reads as it always did.
 | `sk.timestamps` | `true` | Put the measurement time on every delta. |
 
 `time.from_dhcp` needs `CONFIG_LWIP_DHCP_GET_NTP_SRV=y`, which
-`sdkconfig.d/espos.defaults` sets for every espOS firmware.
+`sdkconfig.d/espos.defaults` sets for every espOS firmware. It also sets
+`CONFIG_LWIP_SNTP_MAX_SERVERS=3`: the server the lease offers comes first,
+then `time.server0` and `time.server1`. A firmware that sets it lower keeps
+the configured servers that fit and logs the one it leaves out; at 1 with
+`time.from_dhcp` on, a lease that offers a server replaces `time.server0`.
 
 The SNTP keys are `restart_required`: re-arming a running client mid-poll is
 more disruption than a reboot.
