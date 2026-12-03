@@ -23,9 +23,10 @@ if(target STREQUAL "linux")
 else()
     list(APPEND srcs src/port_idf.c)
     # esp_netif carries esp_netif_sntp.h and the client itself; lwip supplies
-    # the SNTP implementation behind it; esp_hw_support has the deep-sleep and
-    # RTC-memory attributes the carry needs.
-    list(APPEND priv_reqs esp_netif lwip esp_timer esp_hw_support esp_system)
+    # the SNTP implementation behind it, whose server slots port_idf.c fills
+    # after every new address (esp_event); esp_hw_support has the deep-sleep
+    # and RTC-memory attributes the carry needs.
+    list(APPEND priv_reqs esp_netif lwip esp_event esp_timer esp_hw_support esp_system)
 endif()
 # WHOLE_ARCHIVE, and log_wallclock.c is the whole reason.
 #
