@@ -13,7 +13,8 @@
 #
 # The ranking, staleness and ISO 8601 rules are pure C (time_policy.c) behind
 # a port; the host builds port_sim.c, which has no SNTP client and no memory
-# that survives a process.
+# that survives a process. The SNTP slot layout (sntp_slots.c) is pure C as
+# well; only port_idf.c uses it, and the host test compiles it directly.
 idf_build_get_property(target IDF_TARGET)
 set(srcs src/time_policy.c src/espos_time.c src/api_time.c src/log_wallclock.c)
 set(reqs espos_config espos_httpd)
@@ -21,7 +22,7 @@ set(priv_reqs espos_event espressif__cjson)
 if(target STREQUAL "linux")
     list(APPEND srcs src/port_sim.c)
 else()
-    list(APPEND srcs src/port_idf.c)
+    list(APPEND srcs src/port_idf.c src/sntp_slots.c)
     # esp_netif carries esp_netif_sntp.h and the client itself; lwip supplies
     # the SNTP implementation behind it; esp_hw_support has the deep-sleep and
     # RTC-memory attributes the carry needs.

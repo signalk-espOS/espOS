@@ -23,6 +23,7 @@
 #include "lwip/ip_addr.h"
 #include "sdkconfig.h"
 
+#include "sntp_slots.h"
 #include "time_port.h"
 
 static const char *TAG = "espos_time";
@@ -73,77 +74,82 @@ static bool s_sntp_inited;
  * dhcp_recv(). */
 #define SNTP_NAME_LEN 64
 #define SNTP_SLOTS    ((size_t)SNTP_MAX_SERVERS)
+/* An ACK's list is scanned in full: its usable servers may sit behind
+ * unusable ones. */
+#if CONFIG_LWIP_DHCP_GET_NTP_SRV && CONFIG_LWIP_DHCP_MAX_NTP_SERVERS > SNTP_MAX_SERVERS
+#define ACK_MAX CONFIG_LWIP_DHCP_MAX_NTP_SERVERS
+#else
+#define ACK_MAX SNTP_MAX_SERVERS
+#endif
 static char s_server_names[2][SNTP_NAME_LEN];
+static const char *s_names[2]; /* the filled ones of s_server_names, in order */
 static size_t s_n_names;
 static bool s_armed;            /* our client owns the slots */
 static bool s_from_dhcp;
 static size_t s_dropped_logged; /* names last reported as left out */
 
+static espos_time_slot_t slot_read(size_t i)
+{
+    const char *name = sntp_getservername((u8_t)i);
+    if (name) {
+        return (espos_time_slot_t) { .name = name };
+    }
+    const ip_addr_t *a = sntp_getserver((u8_t)i);
+    if (ip_addr_isany(a)) {
+        return (espos_time_slot_t) { 0 };
+    }
+    if (!IP_IS_V4(a)) {
+        return (espos_time_slot_t) { .other = true };
+    }
+    return (espos_time_slot_t) { .addr = ip4_addr_get_u32(ip_2_ip4(a)) };
+}
+
 /* One slot, written only when it differs: a rewrite restarts lwIP's lookup or
  * request for that slot, and a renewal usually changes nothing. */
-static void slot_set_name(size_t i, const char *name)
+static void slot_write(size_t i, const espos_time_slot_t *have, const espos_time_slot_t *want)
 {
-    if (sntp_getservername((u8_t)i) != name) {
-        sntp_setservername((u8_t)i, name);
-    }
-}
-
-static void slot_set_addr(size_t i, const ip4_addr_t *addr)
-{
-    if (sntp_getservername((u8_t)i) == NULL && IP_IS_V4(sntp_getserver((u8_t)i)) &&
-        ip4_addr_eq(ip_2_ip4(sntp_getserver((u8_t)i)), addr)) {
+    if (!espos_time_slot_differs(have, want)) {
         return;
     }
-    ip_addr_t a;
-    ip_addr_copy_from_ip4(a, *addr);
-    sntp_setserver((u8_t)i, &a);
-}
-
-static void slot_clear(size_t i)
-{
-    if (sntp_getservername((u8_t)i) != NULL || !ip_addr_isany(sntp_getserver((u8_t)i))) {
+    if (want->name) {
+        sntp_setservername((u8_t)i, want->name);
+    } else if (want->addr) {
+        ip_addr_t a;
+        ip_addr_set_ip4_u32_val(a, want->addr);
+        sntp_setserver((u8_t)i, &a);
+    } else {
         sntp_setserver((u8_t)i, NULL); /* clears the name too */
     }
 }
 
-/* The lease servers already in the slots: the leading ones with an address
- * and no name (sntp_setserver() clears the name; a named slot only ever holds
- * its own lookup's address). Copied out, because placing rewrites them. */
-static size_t current_lease(ip4_addr_t *out)
+/* Lays out every slot (sntp_slots.c has the rules); `ack` NULL when arming. */
+static void place_servers(const ip4_addr_t *ack, size_t n_ack)
 {
-    size_t k = 0;
-    while (k < SNTP_SLOTS && sntp_getservername((u8_t)k) == NULL &&
-           IP_IS_V4(sntp_getserver((u8_t)k)) && !ip_addr_isany(sntp_getserver((u8_t)k))) {
-        ip4_addr_copy(out[k], *ip_2_ip4(sntp_getserver((u8_t)k)));
-        k++;
+    espos_time_slot_t have[SNTP_MAX_SERVERS];
+    espos_time_slot_t want[SNTP_MAX_SERVERS];
+    uint32_t lease[ACK_MAX];
+    for (size_t i = 0; i < SNTP_SLOTS; i++) {
+        have[i] = slot_read(i);
     }
-    return k;
-}
-
-/* Lays out every slot: `k` servers from the lease, then the configured names,
- * then nothing. */
-static void place_servers(const ip4_addr_t *lease, size_t k)
-{
-    if (k > SNTP_SLOTS) {
-        k = SNTP_SLOTS;
+    if (n_ack > ACK_MAX) {
+        n_ack = ACK_MAX;
     }
-    for (size_t i = 0; i < k; i++) {
-        slot_set_addr(i, &lease[i]);
+    for (size_t i = 0; i < n_ack; i++) {
+        lease[i] = ip4_addr_get_u32(&ack[i]);
     }
-    size_t placed = 0;
-    for (size_t i = k; i < SNTP_SLOTS; i++) {
-        if (placed < s_n_names) {
-            slot_set_name(i, s_server_names[placed++]);
-        } else {
-            slot_clear(i);
-        }
+    size_t placed = espos_time_slots_layout(have, SNTP_SLOTS, ack ? lease : NULL, n_ack, s_from_dhcp, s_names,
+                                            s_n_names, want);
+    size_t taken = 0;
+    for (size_t i = 0; i < SNTP_SLOTS; i++) {
+        slot_write(i, &have[i], &want[i]);
+        taken += (!want[i].name && want[i].addr) ? 1 : 0;
     }
     size_t dropped = s_n_names - placed;
     if (dropped != s_dropped_logged) {
         s_dropped_logged = dropped;
         for (size_t i = placed; i < s_n_names; i++) {
-            ESP_LOGW(TAG, "NTP server %s left out: %u slot(s) taken by DHCP, CONFIG_LWIP_SNTP_MAX_SERVERS is %u",
-                     s_server_names[i], (unsigned)k, (unsigned)SNTP_SLOTS);
+            ESP_LOGW(TAG, "NTP server %s left out: %u slot(s) hold DHCP lease servers, CONFIG_LWIP_SNTP_MAX_SERVERS is %u",
+                     s_names[i], (unsigned)taken, (unsigned)SNTP_SLOTS);
         }
     }
 }
@@ -163,12 +169,7 @@ void __wrap_dhcp_set_ntp_servers(u8_t num, const ip4_addr_t *servers)
     if (!s_from_dhcp) {
         return; /* time.from_dhcp off: a lease never touches the slots */
     }
-    if (num > 0) {
-        place_servers(servers, num);
-    } else {
-        ip4_addr_t lease[SNTP_MAX_SERVERS];
-        place_servers(lease, current_lease(lease));
-    }
+    place_servers(servers, num);
 }
 #endif
 
@@ -184,6 +185,7 @@ static esp_err_t arm_api(void *ctx)
     for (size_t i = 0; i < 2; i++) {
         if (arm->in[i] && *arm->in[i]) {
             snprintf(s_server_names[n], sizeof(s_server_names[n]), "%s", arm->in[i]);
+            s_names[n] = s_server_names[n];
             n++;
         }
     }
@@ -194,8 +196,7 @@ static esp_err_t arm_api(void *ctx)
     /* Normally no transport has an address yet and the names start at slot 0.
      * A lease that came first left its servers in front; with time.from_dhcp
      * they stay. */
-    ip4_addr_t lease[SNTP_MAX_SERVERS];
-    place_servers(lease, s_from_dhcp ? current_lease(lease) : 0);
+    place_servers(NULL, 0);
     return ESP_OK;
 }
 

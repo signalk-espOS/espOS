@@ -175,9 +175,12 @@ out again on every DHCP acknowledgement, whichever transport it arrives on;
 it does that by wrapping lwIP's `dhcp_set_ntp_servers()` at link time. The
 lease servers are those of the last acknowledgement that offered any, from any
 interface: one that offers none keeps them, as lwIP does, so a server from an
-earlier network can stay in front of the configured ones. Where the slots run out (a lease that offers
-more than one server, a firmware that sets fewer slots), the configured servers
-that do not fit are left out and logged by name.
+earlier network can stay in front of the configured ones. Addresses an NTP
+request cannot reach (`0.0.0.0`, loopback, multicast, broadcast) and repeats
+are skipped, so an acknowledgement that offers only those counts as one that
+offers none. Where the slots run out (a lease that offers more than one
+server, a firmware that sets fewer slots), the configured servers that do not
+fit are left out and logged by name.
 
 The SNTP keys are `restart_required`: re-arming a running client mid-poll is
 more disruption than a reboot.
