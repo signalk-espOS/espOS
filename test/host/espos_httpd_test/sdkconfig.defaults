@@ -5,3 +5,7 @@ CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
 CONFIG_PARTITION_TABLE_OFFSET=0x8000
 CONFIG_LOG_DEFAULT_LEVEL_INFO=y
 CONFIG_ESPOS_HTTPD_MAX_BODY=4096
+# Two of the three firmware links, so system/info is seen to carry the ones
+# that are set and to leave the empty one out (test_02c_system_info_links).
+CONFIG_ESPOS_PROJECT_URL="https://example.org/firmware"
+CONFIG_ESPOS_SUPPORT_URL="https://example.org/firmware/issues"

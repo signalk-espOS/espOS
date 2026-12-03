@@ -16,6 +16,28 @@ with the available build, install with progress, install from a URL,
 update-source settings). Plus the **login page**, which is not a tab: it
 replaces the app while the device wants a key this browser does not hold.
 
+## Links to the firmware's project
+
+A firmware can point the UI to its project page, its manual and its issue
+tracker. Set them in the firmware's `sdkconfig.defaults`:
+
+```ini
+CONFIG_ESPOS_PROJECT_URL="https://github.com/you/your-firmware"
+CONFIG_ESPOS_DOCS_URL="https://github.com/you/your-firmware#readme"
+CONFIG_ESPOS_SUPPORT_URL="https://github.com/you/your-firmware/issues"
+```
+
+Each is optional. The UI reads them from `links` in `GET /system/info`
+([rest-api.md](rest-api.md)) and shows:
+
+* a **Help** link in the header, when the docs URL is set;
+* a **Links** row in the Device card on the Status page, with the ones that are set;
+* the same row in the **Running firmware** card on the OTA page.
+
+Only `http://` and `https://` addresses become links. They open in a new tab
+(`rel="noopener noreferrer"`). A firmware that sets none of the three looks
+the same as one built before this existed.
+
 ## Login
 
 Authentication is the device's decision ([security.md](security.md)): with

@@ -166,4 +166,35 @@ menu "espOS HTTP server"
             yet; the option exists so a future implementation has a stable
             name.
 
+    menu "Firmware links"
+
+        config ESPOS_PROJECT_URL
+            string "Project page"
+            default ""
+            help
+                Where this firmware comes from, for example its repository.
+                GET /api/v1/system/info reports it as links.project, and the
+                web UI shows it on the Status and OTA pages. Leave empty to
+                show nothing. Only an http:// or https:// address becomes a
+                link.
+
+        config ESPOS_DOCS_URL
+            string "Documentation"
+            default ""
+            help
+                The manual for this firmware. Reported as links.docs; the web
+                UI also puts a Help link in its header when this is set.
+                Leave empty to show nothing. Only an http:// or https://
+                address becomes a link.
+
+        config ESPOS_SUPPORT_URL
+            string "Support"
+            default ""
+            help
+                Where a user reports a problem, for example the issue
+                tracker. Reported as links.support. Leave empty to show
+                nothing. Only an http:// or https:// address becomes a link.
+
+    endmenu
+
 endmenu

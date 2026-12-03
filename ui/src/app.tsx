@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Dirk Wahrheit
 // SPDX-License-Identifier: Apache-2.0
 // Shell: nav + a hand-rolled history router (no router dependency).
-import { useEffect, useState } from "preact/hooks";
-import { authStore, linkStore, logout, useStore, wifiStore, skStore } from "./api";
+import { Fragment } from "preact";
+import { useEffect, useRef, useState } from "preact/hooks";
+import { authStore, fwLinksStore, linkStore, loadFwLinks, logout, useStore, webUrl, wifiStore, skStore, type FirmwareLinks } from "./api";
 import type { Route } from "./routes";
 import { currentPath, hrefFor, navigate, onPathChange } from "./router";
 
@@ -21,8 +22,19 @@ export function App({ routes }: { routes: Route[] }) {
   const wifi = useStore(wifiStore);
   const sk = useStore(skStore);
   const auth = useStore(authStore);
+  const help = webUrl(useStore(fwLinksStore)?.docs);
   const Page = route.page;
   useEffect(() => { document.title = `${route.title} · espOS`; }, [route]);
+  // The links are fixed at build time: read once, shared with the Status
+  // page's own read of /system/info. After a failed read, try again when the
+  // event stream connects or the page changes. When the stream comes back
+  // after it was lost, read them again: the device may have rebooted into
+  // another firmware (an OTA update) with other links.
+  const prevLink = useRef(link);
+  useEffect(() => {
+    loadFwLinks(prevLink.current === "lost" && link === "open");
+    prevLink.current = link;
+  }, [link, route]);
   return (
     <>
       <header class="top">
@@ -41,6 +53,7 @@ export function App({ routes }: { routes: Route[] }) {
         <span class={`link link-${link ?? "connecting"}`} title="live connection to the device">
           {link === "open" ? "live" : link === "lost" ? "reconnecting…" : "connecting…"}
         </span>
+        {help && <a class="help" href={help} target="_blank" rel="noopener noreferrer" title="this firmware's documentation">Help</a>}
         {auth === "ok" && <a class="logout" href="#" title="end this login session" onClick={(e) => { e.preventDefault(); void logout(); }}>Log out</a>}
       </header>
       <main>
@@ -64,6 +77,23 @@ export function Row({ k, children }: { k: string; children: preact.ComponentChil
       <span class="k">{k}</span>
       <span class="v">{children}</span>
     </div>
+  );
+}
+const LINK_LABELS: [keyof FirmwareLinks, string][] = [["project", "Project"], ["docs", "Documentation"], ["support", "Support"]];
+/** The firmware's own links (CONFIG_ESPOS_*_URL), in a new tab; nothing at
+ *  all when it set none, so such a firmware's page is unchanged. */
+export function LinksRow({ links }: { links: FirmwareLinks | undefined }) {
+  const items = LINK_LABELS.flatMap(([k, label]) => { const href = webUrl(links?.[k]); return href ? [{ k, label, href }] : []; });
+  if (!items.length) return null;
+  return (
+    <Row k="Links">
+      {items.map((it, n) => (
+        <Fragment key={it.k}>
+          {n > 0 && <span class="muted"> · </span>}
+          <a href={it.href} target="_blank" rel="noopener noreferrer">{it.label}</a>
+        </Fragment>
+      ))}
+    </Row>
   );
 }
 export function Msg({ text, kind = "bad" }: { text: string; kind?: "ok" | "bad" | "warn" }) {

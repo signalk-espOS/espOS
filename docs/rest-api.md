@@ -205,6 +205,11 @@ already advertise.
     "features": ["wifi", "ble", "802.15.4", "embedded-flash"],
     "board": "Espressif ESP32-C6-DevKitC-1"
   },
+  "links": {
+    "project": "https://github.com/signalk-espOS/espOS",
+    "docs": "https://signalk-espos.github.io/espOS/",
+    "support": "https://github.com/signalk-espOS/espOS/issues"
+  },
   "time": {"synced": true, "source": "sntp", "now": 1788775933456},
   "last_reset": {
     "reason": "software", "health_key": "skLinkStalled",
@@ -364,6 +369,20 @@ the wall-clock time (`at`, ISO 8601 UTC; `null` when the clock was never set).
 `null` when the last reset was not the watchdog's — power-on, a panic (see
 `/system/coredump`), an OTA reboot, `POST /system/reboot`. It stays for the
 whole boot and is gone after the next reset, whatever its cause.
+
+`links` says where the firmware's project page, manual and issue tracker
+are. A firmware sets them at build time, in its `sdkconfig.defaults`:
+
+```ini
+CONFIG_ESPOS_PROJECT_URL="https://github.com/signalk-espOS/espOS"
+CONFIG_ESPOS_DOCS_URL="https://signalk-espos.github.io/espOS/"
+CONFIG_ESPOS_SUPPORT_URL="https://github.com/signalk-espOS/espOS/issues"
+```
+
+All three are empty by default. The object holds only the keys that are
+set (`project`, `docs`, `support`), and is absent when none are set. The
+device sends the strings as they are. The web UI makes a link only of an
+`http://` or `https://` address, and a client should do the same.
 
 `crash_streak` counts the boots in a row that ended in a crash (a panic, a
 CPU lockup, a watchdog or the health watchdog's restart); `0` when this boot

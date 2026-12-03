@@ -154,7 +154,11 @@ export interface SystemInfo {
     /** Only when the firmware declared one (espos_start_opts_t.board). */
     board?: string;
   };
+  /** Where the firmware's project, manual and issue tracker live
+   *  (CONFIG_ESPOS_*_URL). Only the ones it set; absent when it set none. */
+  links?: FirmwareLinks;
 }
+export interface FirmwareLinks { project?: string; docs?: string; support?: string }
 export interface PingDoc { app: string; version: string; auth: boolean }
 export interface AuthStatus {
   /** protected endpoints need a credential: a key is set, or the build requires one */
@@ -268,6 +272,41 @@ export const otaStore = new Store<OtaStatus>();
 export const bleStore = new Store<BleStatus>();
 export const configChangeStore = new Store<{ ns: string; key: string; n: number }>();
 export const linkStore = new Store<"connecting" | "open" | "lost">();
+/** links from /system/info, fixed at build time. Empty ({}) once read from a
+ *  firmware that set none; undefined until a read has succeeded. */
+export const fwLinksStore = new Store<FirmwareLinks>();
+/** Bumped by every refresh: only an answer to a request sent after the latest
+ *  one may update the links. A read still on its way from before an OTA
+ *  reboot answers for the previous firmware. */
+let fwLinksGen = 0;
+let infoInFlight: { gen: number; p: Promise<SystemInfo> } | null = null;
+/** A refresh was asked for and no read sent since has succeeded: the cached
+ *  links may be the previous firmware's, so keep asking until one does. */
+let fwLinksStale = false;
+/** GET /system/info, one request shared by every caller while it is on the
+ *  way (the device has few sockets to spare). Each answer fills fwLinksStore,
+ *  so the Status page's own polling keeps it set as well. */
+export function fetchSystemInfo(): Promise<SystemInfo> {
+  if (infoInFlight?.gen !== fwLinksGen) {
+    const gen = fwLinksGen;
+    const p: Promise<SystemInfo> = get<SystemInfo>("/system/info")
+      .then((i) => {
+        if (gen === fwLinksGen) { fwLinksStale = false; fwLinksStore.set(i.links ?? {}); }
+        return i;
+      })
+      .finally(() => { if (infoInFlight?.p === p) infoInFlight = null; });
+    infoInFlight = { gen, p };
+  }
+  return infoInFlight.p;
+}
+/** Fill fwLinksStore unless it is already set and current. `refresh` marks it
+ *  stale (the device came back, possibly as another firmware after an OTA
+ *  update) and does not reuse a read sent before it. A failed read leaves the
+ *  store as it was, and a stale one stays stale, so the next call asks again. */
+export function loadFwLinks(refresh = false): void {
+  if (refresh) { fwLinksGen++; fwLinksStale = true; }
+  if (fwLinksStale || fwLinksStore.value === undefined) fetchSystemInfo().catch(() => undefined);
+}
 
 // ---- authentication (docs/security.md)
 //   open          no key configured: the API answers everyone, no login page
@@ -387,6 +426,18 @@ export function resetEvents() {
 }
 
 // ---- helpers
+/** The URL when it is an absolute http(s) one, else undefined. A link the
+ *  firmware declares is shown only as a web page: a javascript: or data:
+ *  URL set in Kconfig must not become something to click. */
+export function webUrl(u: string | undefined): string | undefined {
+  // The prefix first: "http:example.org" parses as a URL on its own, but an
+  // <a href> resolves it against the device's page, as a path there.
+  if (!u || !/^https?:\/\//i.test(u)) return undefined;
+  try {
+    const p = new URL(u).protocol;
+    return p === "http:" || p === "https:" ? u : undefined;
+  } catch { return undefined; }
+}
 export function fmtDuration(s: number | undefined | null): string {
   if (s === undefined || s === null) return "–";
   if (s < 60) return `${s}s`;

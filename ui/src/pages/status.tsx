@@ -1,14 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Dirk Wahrheit
 // SPDX-License-Identifier: Apache-2.0
 import { useEffect, useState } from "preact/hooks";
-import { get, post, del, useStore, wifiStore, skStore, skWsStore, fmtDuration, fmtBytes, errText, type SystemInfo, type Coredump, type AuthStatus } from "../api";
-import { Badge, Row, Msg, useAsync, navigate } from "../app";
+import { get, post, del, fetchSystemInfo, useStore, wifiStore, skStore, skWsStore, fmtDuration, fmtBytes, errText, type SystemInfo, type Coredump, type AuthStatus } from "../api";
+import { Badge, Row, LinksRow, Msg, useAsync, navigate } from "../app";
 
 export function StatusPage() {
   const wifi = useStore(wifiStore);
   const sk = useStore(skStore);
   const ws = useStore(skWsStore) ?? sk?.ws;
-  const info = useAsync(() => get<SystemInfo>("/system/info"));
+  const info = useAsync(() => fetchSystemInfo());
   const [msg, setMsg] = useState("");
   const [tick, setTick] = useState(0);
   /* Empty deps on purpose: `info` comes from useAsync and is a new object every
@@ -75,6 +75,7 @@ export function StatusPage() {
           {i && (
             <>
               <Row k="Firmware">{i.app} {i.version}</Row>
+              <LinksRow links={i.links} />
               <Row k="ESP-IDF">{i.idf_version}</Row>
               <Row k="Chip">{i.chip} <span class="muted">rev {i.chip_revision} · {i.cores} core{i.cores > 1 ? "s" : ""}</span></Row>
               <Row k="Uptime">{fmtDuration(i.uptime_s)}</Row>

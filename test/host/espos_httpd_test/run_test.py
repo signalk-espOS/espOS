@@ -237,7 +237,6 @@ class ApiTests(unittest.TestCase):
         _, hd2, _, _ = req("GET", "/api/v1/config/schema")
         self.assertEqual(hd2.get("ETag"), '"%s"' % js["schema_etag"])
 
-    # ---- config GET
     def test_02b_system_info_coprocessor(self):
         # The harness's main.c defines espos_httpd_coprocessor_hook strongly,
         # overriding the weak stub in espos_httpd. A report arriving here at all
@@ -275,6 +274,21 @@ class ApiTests(unittest.TestCase):
         _, _, _, js = req("GET", "/api/v1/system/info")
         self.assertNotIn("hardware", js)
 
+    def test_02c_system_info_links(self):
+        # sdkconfig.defaults sets the project and support URLs and leaves the
+        # docs URL empty: "links" carries exactly the two that are set, as the
+        # strings Kconfig holds. An empty one is left out rather than sent as
+        # "", so a client can test for the key. With none set the whole object
+        # is absent (add_links() in api_system.c creates it on the first set
+        # link only).
+        st, _, _, js = req("GET", "/api/v1/system/info")
+        self.assertEqual(st, 200)
+        self.assertEqual(js.get("links"), {
+            "project": "https://example.org/firmware",
+            "support": "https://example.org/firmware/issues",
+        })
+
+    # ---- config GET
     def test_03_config_get_defaults(self):
         st, hd, raw, js = req("GET", "/api/v1/config")
         self.assertEqual(st, 200)

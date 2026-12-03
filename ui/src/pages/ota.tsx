@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Dirk Wahrheit
 // SPDX-License-Identifier: Apache-2.0
 import { useEffect, useRef, useState } from "preact/hooks";
-import { get, put, post, useStore, otaStore, fmtBytes, fmtDuration, errText, type OtaStatus, type ConfigDoc, type PutResult } from "../api";
-import { Badge, Row, Msg, hrefFor, navigate } from "../app";
+import { get, put, post, useStore, otaStore, fwLinksStore, fmtBytes, fmtDuration, errText, type OtaStatus, type ConfigDoc, type PutResult } from "../api";
+import { Badge, Row, LinksRow, Msg, hrefFor, navigate } from "../app";
 
 const STATE_KIND: Record<OtaStatus["state"], "ok" | "warn" | "bad" | "muted"> = {
   idle: "muted", checking: "warn", available: "ok", downloading: "warn", verifying: "warn", ready: "ok", failed: "bad",
@@ -10,6 +10,7 @@ const STATE_KIND: Record<OtaStatus["state"], "ok" | "warn" | "bad" | "muted"> = 
 
 export function OtaPage() {
   const ota = useStore(otaStore);
+  const links = useStore(fwLinksStore);
   const [cfg, setCfg] = useState<Record<string, unknown> | null>(null);
   const [msg, setMsg] = useState("");
   const [ok, setOk] = useState("");
@@ -52,6 +53,7 @@ export function OtaPage() {
               <Row k="Version">{r.project} {r.version} <span class="muted">· {r.target}</span></Row>
               <Row k="Built">{r.built} <span class="muted">· ESP-IDF {r.idf}</span></Row>
               <Row k="Slot">{r.slot} <span class="muted">· other: {r.other_slot} {r.other_version ? `(${r.other_version})` : "(empty)"}</span></Row>
+              <LinksRow links={links} />
               {r.pending_verify && <Msg kind="warn" text="This image is not confirmed yet: it confirms itself once the network is up, or rolls back to the previous firmware after the rollback timeout." />}
               {r.rolled_back && <Msg kind="warn" text={`The last update (${r.other_version || "unknown version"}) failed to boot or to confirm and was rolled back.`} />}
               <div class="row" style="margin-top:.5rem">

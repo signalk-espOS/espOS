@@ -179,6 +179,34 @@ __attribute__((weak)) bool espos_httpd_coprocessor_hook(espos_httpd_coproc_t *ou
     return false;
 }
 
+/* "links": where the firmware's project, manual and issue tracker live, from
+ * the three CONFIG_ESPOS_*_URL strings. Only the ones a firmware set are in
+ * the object, and a firmware that set none gets no object at all, so its
+ * document is the same as before the field existed. The device does not
+ * judge the URLs: the web UI links only http(s) ones and a client should do
+ * the same. */
+static void add_link(cJSON **links, cJSON *root, const char *key, const char *url)
+{
+    if (!url[0]) {
+        return;
+    }
+    if (!*links) {
+        *links = cJSON_AddObjectToObject(root, "links");
+        if (!*links) {
+            return;
+        }
+    }
+    cJSON_AddStringToObject(*links, key, url);
+}
+
+static void add_links(cJSON *root)
+{
+    cJSON *links = NULL;
+    add_link(&links, root, "project", CONFIG_ESPOS_PROJECT_URL);
+    add_link(&links, root, "docs", CONFIG_ESPOS_DOCS_URL);
+    add_link(&links, root, "support", CONFIG_ESPOS_SUPPORT_URL);
+}
+
 /* "time": what the device believes the wall clock says and where it learned
  * it. Always present, so a client never has to guess whether the firmware has
  * the component; `source: "none"` and `now: 0` is the honest answer for a
@@ -426,6 +454,7 @@ static esp_err_t info_get(httpd_req_t *req)
     cJSON_AddStringToObject(j, "schema_etag", schema_etag);
     cJSON_AddBoolToObject(j, "ui_storage", espos_httpd_static_mounted());
     cJSON_AddStringToObject(j, "ui", espos_httpd_ui_source());
+    add_links(j);
     add_time(j);
     add_last_reset(j);
     char *body = cJSON_PrintUnformatted(j);

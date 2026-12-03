@@ -68,6 +68,15 @@ export interface Profile {
   gateway: string;
   clientId: string;
   vesselContext: string;
+  /** /system/info "links": the firmware's CONFIG_ESPOS_*_URL strings. */
+  links?: { project?: string; docs?: string; support?: string };
+}
+
+/** /system/info "links" as the device builds it: only the non-empty ones,
+ *  and no object at all when none is set (add_links() in api_system.c). */
+function linksOf(profile: Profile): { links?: Record<string, string> } {
+  const set = Object.entries(profile.links ?? {}).filter(([, v]) => !!v);
+  return set.length ? { links: Object.fromEntries(set) } : {};
 }
 
 export const DEV_PROFILE: Profile = {
@@ -79,6 +88,9 @@ export const DEV_PROFILE: Profile = {
   cores: 1,
   cpuMhz: 160,
   board: "Espressif ESP32-C6-DevKitC-1",
+  // All three, so the header's Help link and both Links rows are exercised.
+  links: { project: "https://github.com/signalk-espOS/espOS", docs: "https://signalk-espos.github.io/espOS/",
+    support: "https://github.com/signalk-espOS/espOS/issues" },
   mac: "60:55:f9:00:1a:2b",
   features: ["wifi", "ble", "802.15.4", "embedded-flash"],
   flashBytes: 4 * 1024 * 1024,
@@ -611,7 +623,9 @@ export function createMock(opts: MockOptions): Mock {
           // (a P4) needs the coprocessor object AND the matching health
           // condition as ONE change, rather than a field bolted onto a
           // device whose health says otherwise.
-          board: profile.board } });
+          board: profile.board },
+        // As the device: an empty link is left out, and so is "links" when none is set.
+        ...linksOf(profile) });
     }
     if (r === "/system/reboot" && m === "POST") { const bad = needJson(h); if (bad) return bad; logAndMark("W", "espos_httpd", "restarting"); return json(202, { status: "rebooting" }); }
     if (r === "/system/factory-reset" && m === "POST") { const bad = needJson(h); if (bad) return bad; for (const k of Object.keys(stored)) delete stored[k]; wifiEval(); return json(202, { status: "factory_reset", rebooting: true }); }

@@ -119,3 +119,24 @@ void test("an admission lapses when the key changes before the body arrives", as
     mock.close();
   }
 });
+
+void test("system/info carries the profile's links, and none when the profile has none", async () => {
+  const info = async (profile: typeof DEV_PROFILE) => {
+    const mock = createMock({ schema, readOnly: true, profile });
+    try {
+      const r = await mock.handle({ method: "GET", path: "/system/info", headers: {}, body: "" });
+      return JSON.parse(r.body) as { links?: Record<string, string> };
+    } finally {
+      mock.close();
+    }
+  };
+  assert.deepEqual((await info(DEV_PROFILE)).links, DEV_PROFILE.links);
+  const bare = { ...DEV_PROFILE };
+  delete bare.links;
+  assert.ok(!("links" in await info(bare)));
+  // Empty strings are left out as the device leaves them out, and with none left so is the object.
+  assert.deepEqual((await info({ ...DEV_PROFILE, links: { project: "", docs: "https://example.org/manual" } })).links,
+    { docs: "https://example.org/manual" });
+  assert.ok(!("links" in await info({ ...DEV_PROFILE, links: { project: "" } })));
+  assert.ok(!("links" in await info({ ...DEV_PROFILE, links: {} })));
+});
