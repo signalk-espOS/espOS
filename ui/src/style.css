@@ -86,6 +86,14 @@ details summary { cursor: pointer; color: var(--muted); }
   .field { grid-template-columns: 1fr; }
   .field .help, .field .err { grid-column: 1; }
   .kv .k { min-width: 7rem; }
+  /* Phone header: brand and link state on the first row, the nav on
+     full-width rows below. Beside the brand the nav only got a narrow column
+     and wrapped into a row per two links. */
+  header.top { gap: .2rem .75rem; padding: .4rem .75rem .3rem; }
+  .brand { flex: 1; min-width: 0; }
+  .brand small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  nav { order: 1; flex: 1 0 100%; gap: .1rem; margin: 0 -.5rem; }
+  nav a { padding: .3rem .5rem; }
 }
 /* Login page: one card in the middle, nothing else to click (pages/login.tsx). */
 main.login { max-width: 26rem; margin: 10vh auto; }
