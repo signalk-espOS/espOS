@@ -22,7 +22,8 @@ carries a change users get, and keeps one pull request open,
   `refactor` → Changed, while `docs`, `build`, `ci`, `test` and `chore` stay
   out. A breaking change goes under Breaking changes whatever its type. A
   label set by hand holds until the next such edit. A pull request from a
-  fork is not labelled (its token is read-only), so label it by hand;
+  fork is not labelled then (its token is read-only); release-please labels
+  it the same way on the next push to main, before it writes the notes;
 * bumps `version.txt` and every espOS version in the component manifests
   (below);
 * picks the version from the same titles, because pull requests are

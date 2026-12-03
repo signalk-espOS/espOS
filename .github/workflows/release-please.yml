@@ -54,7 +54,7 @@ jobs:
       # to refresh or a merged one still to tag, and stops when only docs or
       # ci changes are unreleased. With no tag for the manifest's version --
       # a merged release PR whose tag was never created -- it goes on.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name == 'workflow_dispatch'
         with:
           fetch-depth: 0
@@ -82,9 +82,39 @@ jobs:
             echo "No releasable commit; release-please not run."
           fi
 
+  # Label the pull requests merged since the last release that carry no label
+  # yet -- a fork's, which label-by-title.yml cannot label -- so the notes
+  # release-please asks GitHub for sort them under Added or Fixed rather than
+  # Other. On every push, not only a releasable one, so a fork's docs change
+  # is kept out of the notes too. Labelling is cosmetic: release-please runs
+  # whether or not it succeeds.
+  label:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          last="v$(jq -er '."."' .release-please-manifest.json)"
+          # No tag for the manifest's version: a merged release PR still to be
+          # tagged, whose notes are already written.
+          if ! git rev-parse -q --verify "refs/tags/$last" > /dev/null; then
+            echo "No tag $last; nothing to label."
+            exit 0
+          fi
+          scripts/label_by_title.sh --since "$last"
+
   release-please:
-    needs: gate
-    if: needs.gate.outputs.releasable == 'true'
+    needs: [gate, label]
+    if: ${{ !cancelled() && needs.gate.outputs.releasable == 'true' }}
     # One release-please at a time: two runs, a push and a manual run say,
     # could both find the merged release PR untagged and both try to create
     # its release. Never cancelled in progress, since a run may be creating
