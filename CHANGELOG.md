@@ -15,6 +15,27 @@ pull request. The `[Unreleased]` block below was written by hand before the
 switch; its entries belong to the next feature release and are folded into
 that section when it is cut.
 
+## 0.36.0 (2026-12-03)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Added
+* feat(n2k): run one CAN bus per TWAI controller by @dirkwa in https://github.com/signalk-espOS/espOS/pull/371
+* feat(n2k): bridge two CAN buses with a filter per direction by @dirkwa in https://github.com/signalk-espOS/espOS/pull/373
+* feat(httpd): let a firmware link to its project, docs and support pages by @marcelrv in https://github.com/signalk-espOS/espOS/pull/377
+### Fixed
+* fix(ui): clear the OTA page banner when the update moves on by @dirkwa in https://github.com/signalk-espOS/espOS/pull/374
+* fix(ui): keep the header compact on phone screens by @marcelrv in https://github.com/signalk-espOS/espOS/pull/376
+* fix(time): sync from the configured NTP servers and accept time.server1 by @marcelrv in https://github.com/signalk-espOS/espOS/pull/379
+* fix(time): skip unreachable DHCP NTP servers by @dirkwa in https://github.com/signalk-espOS/espOS/pull/382
+### Changed
+* perf(ble): write the advertisement POST body without a cJSON tree by @dirkwa in https://github.com/signalk-espOS/espOS/pull/380
+* perf(ui): re-render the header only when the firmware links change by @dirkwa in https://github.com/signalk-espOS/espOS/pull/381
+
+
+**Full Changelog**: https://github.com/signalk-espOS/espOS/compare/v0.35.0...v0.36.0
+
 ## 0.35.0 (2026-12-01)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
