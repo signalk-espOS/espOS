@@ -283,15 +283,27 @@ let infoInFlight: { gen: number; p: Promise<SystemInfo> } | null = null;
 /** A refresh was asked for and no read sent since has succeeded: the cached
  *  links may be the previous firmware's, so keep asking until one does. */
 let fwLinksStale = false;
+const FW_LINK_KEYS = ["project", "docs", "support"] as const;
+/** The store already holds these links. The Status page reads /system/info
+ *  every 10 s and the links only change with the firmware, so an unchanged
+ *  answer notifies nobody: otherwise the shell and the OTA page would
+ *  render again on every poll for nothing. */
+function sameLinks(a: FirmwareLinks | undefined, b: FirmwareLinks): boolean {
+  return a !== undefined && FW_LINK_KEYS.every((k) => a[k] === b[k]);
+}
 /** GET /system/info, one request shared by every caller while it is on the
- *  way (the device has few sockets to spare). Each answer fills fwLinksStore,
- *  so the Status page's own polling keeps it set as well. */
+ *  way (the device has few sockets to spare). Each answer brings
+ *  fwLinksStore up to date, the Status page's own polling included. */
 export function fetchSystemInfo(): Promise<SystemInfo> {
   if (infoInFlight?.gen !== fwLinksGen) {
     const gen = fwLinksGen;
     const p: Promise<SystemInfo> = get<SystemInfo>("/system/info")
       .then((i) => {
-        if (gen === fwLinksGen) { fwLinksStale = false; fwLinksStore.set(i.links ?? {}); }
+        if (gen === fwLinksGen) {
+          fwLinksStale = false;
+          const links = i.links ?? {};
+          if (!sameLinks(fwLinksStore.value, links)) fwLinksStore.set(links);
+        }
         return i;
       })
       .finally(() => { if (infoInFlight?.p === p) infoInFlight = null; });
