@@ -60,7 +60,12 @@ export function LogsPage() {
       const n = d.lines.length ? d.from + d.lines.length : d.next;
       nextRef.current = n;
       setNext(n);
-    } catch (e) { setMsg(errText(e)); }
+      // A batch is capped at 1000 lines; read on until caught up.
+      if (n < d.next && n > want) again.current = true;
+    } catch (e) {
+      if (reset) resetDue.current = true;
+      setMsg(errText(e));
+    }
     busy.current = false;
     if (again.current && !pausedRef.current) { again.current = false; void fetchMore(); }
   }
