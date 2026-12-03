@@ -81,9 +81,10 @@ feeds every listener on it; a second receiver on the same bus is refused, and
 so is a candump server or node whose receiver and transmitter are on
 different buses.
 
-What is still one per device: `espos_n2k::Node` and `MultiNode` keep their
-address and instances under fixed settings and NVS keys, so only one bus has
-a node; `GET /api/v1/n2k` reports the receiver it was registered with; and
+What is still one per device: `espos_n2k::Node` keeps its address and
+instances under fixed settings and NVS keys, so only one bus has a `Node`
+(`MultiNode` persists nothing, its identities are the firmware's, so it is
+not limited this way); `GET /api/v1/n2k` reports the receiver it was registered with; and
 a second candump server cannot register the mDNS service type the first one
 already holds.
 

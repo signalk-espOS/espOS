@@ -24,6 +24,7 @@
 #include "esp_twai_onchip.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "sdkconfig.h"
 
@@ -176,6 +177,9 @@ class TwaiNode {
   QueueHandle_t rx_queue_ = nullptr;
   TaskHandle_t task_ = nullptr;
   SemaphoreHandle_t lock_ = nullptr;
+  /// Static storage, so creating lock_ cannot fail on a short heap and leave
+  /// the bus unusable until a reboot.
+  StaticSemaphore_t lock_storage_;
 
   /// Read by the task, written by set_sink(); a pointer pair small enough
   /// that a torn read is not possible on any target espOS builds for.

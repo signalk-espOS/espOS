@@ -30,7 +30,7 @@ TwaiNode* TwaiNode::for_bus(uint8_t bus) {
      * a transmitter started from two tasks would each create one. */
     for (uint8_t i = 0; i < kMaxBuses; i++) {
       all[i].bus_ = i;
-      all[i].lock_ = xSemaphoreCreateMutex();
+      all[i].lock_ = xSemaphoreCreateMutexStatic(&all[i].lock_storage_);
     }
     return all;
   }();
