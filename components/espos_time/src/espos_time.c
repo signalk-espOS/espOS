@@ -279,8 +279,9 @@ esp_err_t espos_time_set_tz(const char *posix_tz)
 /* --------------------------------------------------------------- events */
 
 /* The first NETWORK_UP is what SNTP was waiting for. Later ones are ignored:
- * the client re-resolves and re-polls by itself, and on a DHCP-supplied server
- * list esp_netif_sntp refreshes it on IP_EVENT_STA_GOT_IP without our help. */
+ * the client re-resolves and re-polls by itself, and port_idf.c lays the
+ * server slots out again on every DHCP acknowledgement (its wrap of
+ * dhcp_set_ntp_servers()) without our help. */
 static void on_network(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     (void)arg;

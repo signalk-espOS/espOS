@@ -14,7 +14,7 @@
      "description": "Optional fallback, used when the first does not answer."},
     {"name": "from_dhcp", "type": "bool", "default": true, "title": "Use the NTP server DHCP offers",
      "restart_required": true,
-     "description": "Many routers hand out an NTP server with the lease, and it is usually the router itself — reachable even when the boat has no internet. A DHCP-supplied server replaces the list above and is refreshed on every new lease."},
+     "description": "Many routers hand out an NTP server with the lease, and it is usually the router itself — reachable even when the boat has no internet. The lease's servers are asked first, then the two above; a renewal that offers none keeps the last ones offered."},
     {"name": "sk_fallback", "type": "bool", "default": true, "title": "Fall back to the SignalK clock",
      "description": "While the clock is unset, take the time from navigation.datetime on the SignalK stream. The server usually has GPS time, so a device with no internet route still gets a usable clock. Dropped as soon as NTP succeeds."},
     {"name": "tz", "type": "string", "default": "UTC0", "maxLength": 39, "title": "Timezone (POSIX TZ)",

@@ -172,9 +172,10 @@ so a boot log reads as it always did.
 DHCP lease offers come first, then `time.server0` and `time.server1`. A lease
 clears the slots after its own servers, renewals included, so espOS lays them
 out again on every DHCP acknowledgement, whichever transport it arrives on;
-it does that by wrapping lwIP's `dhcp_set_ntp_servers()` at link time. A lease
-that offers no NTP server leaves the configured ones in front and drops a
-server an earlier lease offered. Where the slots run out (a lease that offers
+it does that by wrapping lwIP's `dhcp_set_ntp_servers()` at link time. The
+lease servers are those of the last acknowledgement that offered any, from any
+interface: one that offers none keeps them, as lwIP does, so a server from an
+earlier network can stay in front of the configured ones. Where the slots run out (a lease that offers
 more than one server, a firmware that sets fewer slots), the configured servers
 that do not fit are left out and logged by name.
 
