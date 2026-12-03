@@ -88,6 +88,67 @@ not limited this way); `GET /api/v1/n2k` reports the receiver it was registered 
 a second candump server cannot register the mDNS service type the first one
 already holds.
 
+## Bridging two buses
+
+`espos_n2k::Bridge` joins two buses into one network, the job of a bus
+extender: every frame one side receives is sent unchanged on the other. Each
+direction has a `BridgeFilter`, so traffic one segment does not need stays
+where it is.
+
+```cpp
+#include "espos_n2k/bridge.h"
+
+static espos_n2k::Bridge bridge(&rx_a, &tx_a, &rx_b, &tx_b);
+
+espos_n2k::BridgeFilter to_b;
+to_b.mode = espos_n2k::FilterMode::kAllowList;
+to_b.parse_pgns("129025, 129026, 129029, 127250");  // position, COG/SOG, GNSS, heading
+bridge.set_filter(espos_n2k::BridgeDirection::kAtoB, to_b);
+
+rx_a.start(); tx_a.start(); rx_b.start(); tx_b.start();
+bridge.start();
+```
+
+| Mode | Crosses |
+|---|---|
+| `kPassAll` (default) | everything |
+| `kAllowList` | only listed frames; an empty list lets only network management through |
+| `kBlockList` | everything but listed frames; an empty list blocks nothing |
+
+A frame is listed when its PGN is in the PGN list and its source address in
+the source list, an empty list matching anything. `parse_pgns()` and
+`parse_sources()` read the comma- or space-separated text a settings page
+stores, and refuse the whole list on a bad entry. A PDU1 PGN (PDU format
+below 240, such as 59904) is entered with a low byte of 0: the low byte of
+those identifiers is a destination address, not part of the PGN. Prefer PGN
+rules to source rules: source addresses are claimed, not fixed, and a device
+that loses a claim moves to another address, leaving its old one, and the
+rule, to whoever takes it next. Network management always
+crosses, whatever the filter says: address claim, ISO request and
+acknowledgement, the ISO transport protocol, commanded address, group
+function, PGN list, heartbeat, product and configuration information.
+Without it the two segments would not be one network, and a device on one
+side could claim an address already in use on the other.
+
+The filter reads only the identifier, which every frame of a fast-packet
+message carries, so a message is passed or held as a whole without being
+reassembled. Each direction keeps the order frames arrived in. The bridge is
+store and forward and adds about one frame time, 0.5 ms at 250 kbit/s.
+
+What it does not do:
+
+- It claims no address. Devices see each other's claims across it and
+  resolve conflicts as on one bus. A controller does not receive its own
+  transmissions, so the bridge also hands every frame it sends on a side to
+  that side's other listeners: a `Node` or a candump server on A sees what
+  crossed from B, as a device on A's wire does.
+- A full transmit queue on the far side drops a frame and counts it
+  (`counters()`); one dropped frame of a fast-packet message loses that
+  message on the far side.
+- Two bridges between the same two buses are a loop, and nothing detects it.
+- It does not translate. Bridging J1939 to NMEA 2000 passes J1939 PGNs
+  through as they are; mapping them to NMEA 2000 PGNs is a separate job.
+
 ## When the bus is silent
 
 `GET /api/v1/n2k` (register it with `espos_n2k_api_register(&receiver)`) is

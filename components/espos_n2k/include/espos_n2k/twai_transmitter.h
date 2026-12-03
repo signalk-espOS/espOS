@@ -61,6 +61,7 @@ class TwaiTransmitter {
   uint32_t tx_fail_count() const { return tx_fail_count_; }
 
   uint8_t bus() const { return config_.bus; }
+  bool running() const { return running_.load(); }
 
  private:
   TwaiTransmitterConfig config_;
