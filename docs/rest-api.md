@@ -499,8 +499,10 @@ server as a 404 before espOS serves it, the UI's optional-page probes answer
 404 by design, and a browser that drops a keep-alive or event stream shows as
 `error in recv : 104`. That also hides transport warnings such as a send
 timeout on an event stream; set either tag back to `warn` to see them. A tag
-the app set to another level before espos_httpd started keeps it, and setting
-`*` resets both like every other tag. A request with the wrong method is still
+the app set before espos_httpd started keeps its level when that level
+differs from the default (a tag set to the default level itself cannot be
+told apart and becomes `error` too), and setting `*` resets both like every
+other tag. A request with the wrong method is still
 logged, by `espos_httpd` at `warn`.
 
 ## Static UI — M5 — public

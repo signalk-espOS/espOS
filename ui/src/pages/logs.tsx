@@ -29,10 +29,16 @@ export function LogsPage() {
   const pausedRef = useRef(false);
   pausedRef.current = paused;
   const lost = useRef(false);
+  // A reload asked for while a read runs or the page is paused waits here,
+  // so it is neither lost nor turned into a plain read.
+  const resetDue = useRef(false);
 
-  async function fetchMore(reset = false) {
+  async function fetchMore(force = false) {
+    if (force) resetDue.current = true;
     if (busy.current) { again.current = true; return; }
     busy.current = true;
+    const reset = resetDue.current;
+    resetDue.current = false;
     try {
       const want = reset ? 0 : nextRef.current;
       const d = await get<LogsDoc>(`/logs?after=${want - 1}&limit=1000`);
@@ -56,7 +62,7 @@ export function LogsPage() {
       setNext(n);
     } catch (e) { setMsg(errText(e)); }
     busy.current = false;
-    if (again.current) { again.current = false; if (!pausedRef.current) void fetchMore(); }
+    if (again.current && !pausedRef.current) { again.current = false; void fetchMore(); }
   }
   // fetchMore reads only refs and state setters, so the closure from any
   // render is as good as the latest one.
@@ -65,12 +71,12 @@ export function LogsPage() {
   // A lower sequence than the page holds is either an event that was
   // overtaken by the last read or a restarted device; the read tells which.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { if (!paused && seq !== undefined && seq !== nextRef.current) void fetchMore(); }, [seq, paused]);
+  useEffect(() => { if (!paused && (resetDue.current || (seq !== undefined && seq !== nextRef.current))) void fetchMore(); }, [seq, paused]);
   // The event stream drops while the device restarts, and a new run can
   // have logged more lines than the page held, so a reconnect reloads the
   // ring rather than trusting the sequence numbers.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { if (link === "lost") lost.current = true; else if (link === "open" && lost.current) { lost.current = false; void fetchMore(true); } }, [link]);
+  useEffect(() => { if (link === "lost") lost.current = true; else if (link === "open" && lost.current) { lost.current = false; resetDue.current = true; if (!pausedRef.current) void fetchMore(); } }, [link]);
   useEffect(() => { if (follow && pre.current) pre.current.scrollTop = pre.current.scrollHeight; }, [lines, follow]);
 
   const shown = filter ? lines.filter((l) => l.toLowerCase().includes(filter.toLowerCase())) : lines;
