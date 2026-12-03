@@ -72,7 +72,7 @@ static bool s_sntp_inited;
  * get there through esp_netif_tcpip_exec(), and lwIP calls the wrapper from
  * dhcp_recv(). */
 #define SNTP_NAME_LEN 64
-#define SNTP_SLOTS ((size_t)SNTP_MAX_SERVERS)
+#define SNTP_SLOTS    ((size_t)SNTP_MAX_SERVERS)
 static char s_server_names[2][SNTP_NAME_LEN];
 static size_t s_n_names;
 static bool s_armed;            /* our client owns the slots */

@@ -37,6 +37,7 @@ COSMETIC = {
     "CONFIG_HTTPD_MAX_URI_LEN": "raised for long SignalK paths; a smaller value still builds",
     "CONFIG_HTTPD_ERR_RESP_NO_DELAY": "latency tuning",
     "CONFIG_LWIP_DHCP_GET_NTP_SRV": "espos_time falls back to configured servers",
+    "CONFIG_LWIP_SNTP_MAX_SERVERS": "espos_time keeps the configured NTP servers that fit and logs the rest",
     "CONFIG_MBEDTLS_DYNAMIC_BUFFER": "TLS memory tuning",
     "CONFIG_MBEDTLS_DYNAMIC_FREE_CONFIG_DATA": "TLS memory tuning",
     "CONFIG_MBEDTLS_DYNAMIC_FREE_PEER_CERT": "TLS memory tuning",
