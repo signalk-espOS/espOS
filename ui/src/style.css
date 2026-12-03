@@ -91,9 +91,9 @@ details summary { cursor: pointer; color: var(--muted); }
      and wrapped into a row per two links. */
   header.top { gap: .2rem .75rem; padding: .4rem .75rem .3rem; }
   .brand { flex: 1; min-width: 0; }
-  .brand small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  nav { order: 1; flex: 1 0 100%; gap: .1rem; margin: 0 -.5rem; }
-  nav a { padding: .3rem .5rem; }
+  .brand small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  header.top nav { order: 1; flex: 1 0 calc(100% + 1rem); gap: .15rem 0; margin: 0 -.5rem; }
+  header.top nav a { padding: .4rem .5rem; }
 }
 /* Login page: one card in the middle, nothing else to click (pages/login.tsx). */
 main.login { max-width: 26rem; margin: 10vh auto; }
