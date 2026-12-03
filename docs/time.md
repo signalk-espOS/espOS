@@ -169,13 +169,14 @@ so a boot log reads as it always did.
 `time.from_dhcp` needs `CONFIG_LWIP_DHCP_GET_NTP_SRV=y`, which
 `sdkconfig.d/espos.defaults` sets for every espOS firmware. It also sets
 `CONFIG_LWIP_SNTP_MAX_SERVERS=3`, lwIP's number of server slots. The servers a
-DHCP lease offers come first, then `time.server0` and `time.server1`; espOS
-puts the two back after the lease's servers whenever a transport (Wi-Fi,
-Ethernet, PPP) gets an address, because a lease clears the slots after its
-own. A network that offers no NTP server leaves the configured ones in front.
-Where the slots run out (a lease that offers more than one server, a firmware
-that sets fewer slots), the configured servers that do not fit are left out
-and logged.
+DHCP lease offers come first, then `time.server0` and `time.server1`. A lease
+clears the slots after its own servers, renewals included, so espOS lays them
+out again on every DHCP acknowledgement, whichever transport it arrives on;
+it does that by wrapping lwIP's `dhcp_set_ntp_servers()` at link time. A lease
+that offers no NTP server leaves the configured ones in front and drops a
+server an earlier lease offered. Where the slots run out (a lease that offers
+more than one server, a firmware that sets fewer slots), the configured servers
+that do not fit are left out and logged by name.
 
 The SNTP keys are `restart_required`: re-arming a running client mid-poll is
 more disruption than a reboot.
