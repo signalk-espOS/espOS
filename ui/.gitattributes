@@ -4,4 +4,9 @@
 # default), index.html would otherwise be checked out with CRLF, Vite copies it
 # into dist/ as is, and the committed ui-dist would no longer match the one CI
 # builds on Linux.
+#
+# Git applies this rule only to files it writes, so a checkout made before this
+# file existed keeps its CRLF copies. Commit or stash your changes in ui/ first,
+# then rewrite the UI files from HEAD, from the repository root:
+#   git rm -r -q --cached ui && git checkout HEAD -- ui
 * text=auto eol=lf
