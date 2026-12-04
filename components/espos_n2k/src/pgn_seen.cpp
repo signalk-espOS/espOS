@@ -4,7 +4,8 @@
 
 namespace espos_n2k {
 
-void PgnSeenTable::record(uint32_t pgn, uint8_t source, bool filtered, int64_t now_us) {
+void PgnSeenTable::record(uint32_t pgn, uint8_t source, bool filtered,
+                          int64_t now_us) {
   /* Linear: a bus carries a few dozen PGNs, and this runs once per frame on
    * the receiver's task, where a hash table's memory would cost more than
    * the scan. */
