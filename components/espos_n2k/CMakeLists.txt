@@ -13,7 +13,7 @@
 set(srcs src/twai_node.cpp src/twai_receiver.cpp src/twai_transmitter.cpp
          src/api_n2k.cpp
          src/candump_tcp_server.cpp src/candump_format.cpp
-         src/bridge.cpp src/bridge_filter.cpp)
+         src/bridge.cpp src/bridge_filter.cpp src/pgn_seen.cpp)
 set(include_dirs include)
 # The node's requirements are listed whether or not it is built: IDF expands
 # requirements before sdkconfig exists, so a CONFIG_ test cannot choose them.

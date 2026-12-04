@@ -130,6 +130,14 @@ function, PGN list, heartbeat, product and configuration information.
 Without it the two segments would not be one network, and a device on one
 side could claim an address already in use on the other.
 
+`bridge.seen(dir, out, max)` lists the PGNs frames received on that
+direction's near side carried, filtered or not, with a frame count, how many
+the filter held back, the latest source and when: what a settings page offers
+to filter, so nobody has to know PGN numbers by heart. Each side keeps up to
+`PgnSeenTable::kMaxPgns` (96), in the order first seen; frames whose PGN did not
+fit are counted as overflow rather than displacing an entry. `clear_seen()`
+starts both lists afresh.
+
 The filter reads only the identifier, which every frame of a fast-packet
 message carries, so a message is passed or held as a whole without being
 reassembled. Each direction keeps the order frames arrived in. The bridge is

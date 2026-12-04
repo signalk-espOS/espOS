@@ -2,10 +2,13 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "espos_n2k/bridge.h"
 
+#include <initializer_list>
+
 #include "esp_log.h"
 #include "sdkconfig.h"
 
 #include "bus_pair.h"
+#include "espos_n2k/pgn.h"
 
 namespace espos_n2k {
 
@@ -155,6 +158,10 @@ void Bridge::forward(Side& from, const CanMessage& msg) {
   {
     std::lock_guard<std::mutex> g(from.lock);
     pass = from.filter.pass(msg.frame);
+    if (msg.frame.extended) {
+      from.seen.record(pgn_of(msg.frame.id), source_of(msg.frame.id), !pass,
+                       msg.timestamp_us);
+    }
   }
   if (!pass) {
     from.filtered.fetch_add(1, std::memory_order_relaxed);
@@ -169,6 +176,23 @@ void Bridge::forward(Side& from, const CanMessage& msg) {
   // wire already has it.
   const EchoItem item{&from == &a_, msg};
   (void)xQueueSend(echo_, &item, 0);
+}
+
+size_t Bridge::seen(BridgeDirection dir, SeenPgn* out, size_t max,
+                    uint32_t* overflow) const {
+  const Side& s = side(dir);
+  std::lock_guard<std::mutex> g(s.lock);
+  const size_t n = s.seen.size() < max ? s.seen.size() : max;
+  for (size_t i = 0; i < n; ++i) out[i] = s.seen.at(i);
+  if (overflow) *overflow = s.seen.overflow();
+  return n;
+}
+
+void Bridge::clear_seen() {
+  for (Side* s : {&a_, &b_}) {
+    std::lock_guard<std::mutex> g(s->lock);
+    s->seen.clear();
+  }
 }
 
 }  // namespace espos_n2k

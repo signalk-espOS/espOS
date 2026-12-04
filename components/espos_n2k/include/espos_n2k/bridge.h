@@ -13,6 +13,7 @@
 #include "freertos/task.h"
 
 #include "espos_n2k/bridge_filter.h"
+#include "espos_n2k/pgn_seen.h"
 #include "espos_n2k/twai_receiver.h"
 #include "espos_n2k/twai_transmitter.h"
 
@@ -71,13 +72,23 @@ class Bridge {
 
   BridgeCounters counters(BridgeDirection dir) const;
 
+  /// The PGNs frames received on that direction's near side carried (A for
+  /// kAtoB), whether the filter passed them or not: what a settings page
+  /// offers to filter. Copies up to `max` entries into `out` and returns how
+  /// many; `overflow`, if given, gets the frames whose PGN did not fit.
+  /// Frames with an 11-bit identifier have no PGN and are not listed.
+  size_t seen(BridgeDirection dir, SeenPgn* out, size_t max,
+              uint32_t* overflow = nullptr) const;
+  void clear_seen();
+
  private:
   struct Side {
     TwaiReceiver* rx = nullptr;
     TwaiTransmitter* out = nullptr;  // the OTHER side's transmitter
     TwaiReceiver::ListenerId listener = TwaiReceiver::kNoListener;
-    mutable std::mutex lock;  // guards filter
+    mutable std::mutex lock;  // guards filter and seen
     BridgeFilter filter;
+    PgnSeenTable seen;
     std::atomic<uint32_t> forwarded{0};
     std::atomic<uint32_t> filtered{0};
     std::atomic<uint32_t> dropped{0};
