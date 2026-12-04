@@ -745,7 +745,7 @@ static void set_stream_connected(bool up)
 }
 
 /* skLinkStalled: the device is trying (enabled, WiFi up, server and token in
- * hand), the stream has worked at least once this boot, and it has now been
+ * hand, or a token check that gets no reply), the stream has worked at least once this boot, and it has now been
  * down for sk.stall_s. The WiFi state machine cannot see a wedged radio link
  * -- on a co-processor board the disconnect event never crosses the jammed
  * transport, so it keeps reporting CONNECTED while nothing reaches the
@@ -834,7 +834,12 @@ static void ws_task(void *arg)
         /* An open stream stays open through a firmware download; a closed
          * one waits for the download to end, and so does the stall alarm. */
         bool update_running = espos_sk_update_running();
-        check_stall(ready && !update_running, connected, &down_since_ms);
+        /* A dead link usually shows up in the token check first: its GET
+         * gets no reply, the machine goes to ERROR and takes the stream
+         * down, and "ready" stays false for as long as the link is dead.
+         * Still trying, then, or the alarm could never fire (#384). */
+        bool trying = ready || (s.enabled && net_up && espos_sk_link_unanswered());
+        check_stall(trying && !update_running, connected, &down_since_ms);
         if (connected) {
             bool changed = strcmp(srv.host, cur_srv.host) != 0 || srv.port != cur_srv.port ||
                            srv.tls != cur_srv.tls || strcmp(token, cur_token) != 0;

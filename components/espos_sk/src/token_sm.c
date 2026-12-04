@@ -187,6 +187,14 @@ static void enter_error(espos_sk_tok_sm_t *sm, const char *msg)
     notify(sm);
 }
 
+/* Nothing answered the leg, neither the server nor a TLS layer refusing it.
+ * A request that never left this device counts too: like a dead link, a
+ * restart is what clears it, and neither says anything about the token. */
+static bool no_reply(const espos_sk_http_result_t *r)
+{
+    return r->http_status == 0 && !r->cert_error;
+}
+
 /* A leg that got no answer. Said apart from "server unreachable" when the
  * request never left this device: that one is fixed on the device (sockets,
  * memory), and reading it as a network or server problem sends whoever looks
@@ -403,6 +411,17 @@ const espos_sk_tok_status_t *espos_sk_tok_status(const espos_sk_tok_sm_t *sm)
     return &sm->st;
 }
 
+bool espos_sk_tok_unanswered(const espos_sk_tok_status_t *st)
+{
+    switch (st->state) {
+    case ESPOS_SK_TOK_DENIED:
+    case ESPOS_SK_TOK_CERT_ERROR:
+        return false;
+    default:
+        return st->no_reply;
+    }
+}
+
 const char *espos_sk_tok_token(const espos_sk_tok_sm_t *sm)
 {
     return (sm->st.state == ESPOS_SK_TOK_APPROVED) ? sm->store.token : "";
@@ -422,6 +441,7 @@ void espos_sk_tok_event(espos_sk_tok_sm_t *sm, espos_sk_tok_event_t ev, const vo
     case ESPOS_SK_EV_STOP:
         sm->started = false;
         sm->st.busy = false;
+        sm->st.no_reply = false;
         sm->reeval = false;
         cancel(sm);
         sm->st.state = ESPOS_SK_TOK_NO_SERVER;
@@ -503,6 +523,7 @@ void espos_sk_tok_event(espos_sk_tok_sm_t *sm, espos_sk_tok_event_t ev, const vo
         }
         sm->st.busy = false;
         sm->st.last_http_status = r->http_status;
+        sm->st.no_reply = no_reply(r);
         if (r->local_error) {
             sm->st.local_error_count++;
         }
@@ -642,6 +663,7 @@ void espos_sk_tok_event(espos_sk_tok_sm_t *sm, espos_sk_tok_event_t ev, const vo
         }
         sm->st.busy = false;
         sm->st.last_http_status = r->http_status;
+        sm->st.no_reply = no_reply(r);
         if (r->local_error) {
             sm->st.local_error_count++;
         }
@@ -742,6 +764,7 @@ void espos_sk_tok_event(espos_sk_tok_sm_t *sm, espos_sk_tok_event_t ev, const vo
         }
         sm->st.busy = false;
         sm->st.last_http_status = r->http_status;
+        sm->st.no_reply = no_reply(r);
         if (r->local_error) {
             sm->st.local_error_count++;
         }
@@ -896,6 +919,7 @@ void espos_sk_tok_event(espos_sk_tok_sm_t *sm, espos_sk_tok_event_t ev, const vo
 
     case ESPOS_SK_EV_UNAUTHORIZED:
         if (sm->st.state == ESPOS_SK_TOK_APPROVED && !sm->st.busy) {
+            sm->st.no_reply = false;
             if (handle_unauthorized(sm)) {
                 do_request(sm);
             }
@@ -909,6 +933,7 @@ void espos_sk_tok_event(espos_sk_tok_sm_t *sm, espos_sk_tok_event_t ev, const vo
         if (sm->st.state == ESPOS_SK_TOK_APPROVED || sm->st.state == ESPOS_SK_TOK_OPEN ||
             sm->st.state == ESPOS_SK_TOK_VERIFYING) {
             sm->st.busy = false;
+            sm->st.no_reply = false;
             enter_cert_error(sm, (const char *)arg);
         }
         return;

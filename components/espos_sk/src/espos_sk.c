@@ -1399,6 +1399,17 @@ bool espos_sk_stream_allowed(void)
     return ok;
 }
 
+bool espos_sk_link_unanswered(void)
+{
+    if (!s.lock) {
+        return false;
+    }
+    lock();
+    bool silent = espos_sk_tok_unanswered(&s.snap);
+    unlock();
+    return silent;
+}
+
 /* -------------------------------------------------------- lifecycle */
 
 static void on_config_change(const char *ns, const char *key, void *arg)

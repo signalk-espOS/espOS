@@ -948,6 +948,54 @@ TEST_CASE("a check with no reply and no live stream is still an error", "[sk_tok
     TEST_ASSERT_NOT_NULL(strstr(ST()->last_error, "HTTP 503"));
 }
 
+/* A dead link (a loose cable, a wedged co-processor) reaches the token check
+ * before the stream's stall timer: ERROR closes the stream, and skLinkStalled
+ * must still count that as trying, through every retry in between. */
+TEST_CASE("a server that stops answering stays unanswered through the retries", "[sk_tok]")
+{
+    approved_on_a();
+    TEST_ASSERT_FALSE(espos_sk_tok_unanswered(ST()));
+    F.live = false;
+    tick(60000);
+    verify_result(0, NULL);
+    TEST_ASSERT_EQUAL(ESPOS_SK_TOK_ERROR, ST()->state);
+    TEST_ASSERT_TRUE(espos_sk_tok_unanswered(ST()));
+    tick(F.timer_due - F.now);                                                     /* retry in flight */
+    TEST_ASSERT_EQUAL(ESPOS_SK_TOK_VERIFYING, ST()->state);
+    TEST_ASSERT_TRUE(espos_sk_tok_unanswered(ST()));
+    verify_result_local("no free socket");                                         /* nor is this an answer */
+    TEST_ASSERT_TRUE(espos_sk_tok_unanswered(ST()));
+    tick(F.timer_due - F.now);
+    verify_result(503, NULL);                                                      /* someone answered */
+    TEST_ASSERT_EQUAL(ESPOS_SK_TOK_ERROR, ST()->state);
+    TEST_ASSERT_FALSE(espos_sk_tok_unanswered(ST()));
+    tick(F.timer_due - F.now);
+    verify_result(0, NULL);
+    TEST_ASSERT_TRUE(espos_sk_tok_unanswered(ST()));
+    tick(F.timer_due - F.now);
+    verify_result(200, "urn:mrn:signalk:uuid:aaaa");
+    TEST_ASSERT_EQUAL(ESPOS_SK_TOK_APPROVED, ST()->state);
+    TEST_ASSERT_FALSE(espos_sk_tok_unanswered(ST()));
+}
+
+TEST_CASE("a refusal after silence is not a dead link", "[sk_tok]")
+{
+    approved_on_a();
+    tick(60000);
+    verify_result(0, NULL);
+    TEST_ASSERT_TRUE(espos_sk_tok_unanswered(ST()));
+    tick(F.timer_due - F.now);
+    verify_result(401, NULL);                                                      /* plaintext: second opinion */
+    TEST_ASSERT_FALSE(espos_sk_tok_unanswered(ST()));
+    tick(F.timer_due - F.now);
+    TEST_ASSERT_EQUAL(ESPOS_SK_TOK_VERIFYING, ST()->state);
+    espos_sk_http_result_t r = { .http_status = 0, .cert_error = true };
+    espos_sk_tok_event(&SM, ESPOS_SK_EV_VERIFY_RESULT, &r);
+    TEST_ASSERT_FALSE(espos_sk_tok_unanswered(ST()));
+    espos_sk_tok_event(&SM, ESPOS_SK_EV_STOP, NULL);
+    TEST_ASSERT_FALSE(espos_sk_tok_unanswered(ST()));
+}
+
 TEST_CASE("a plaintext 401, then a re-check without a socket: token kept, second opinion still owed", "[sk_tok]")
 {
     approved_on_a();

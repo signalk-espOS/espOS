@@ -195,6 +195,10 @@ typedef struct {
     uint32_t request_count, approve_count, deny_count, unauthorized_count, cert_error_count;
     bool busy;                    /* an HTTP action is in flight */
     uint32_t local_error_count;   /* legs that failed on this device (local_error) */
+    /* The last leg got no answer at all (http_status 0, no certificate
+     * verdict). Kept through the retries in between, which pass through
+     * VERIFYING or IDLE, and cleared by the first answer of any kind. */
+    bool no_reply;
 } espos_sk_tok_status_t;
 
 typedef struct espos_sk_tok_sm {
@@ -226,6 +230,12 @@ void espos_sk_tok_init(espos_sk_tok_sm_t *sm, const espos_sk_tok_port_t *port, v
                        const espos_sk_tok_cfg_t *cfg, const espos_sk_tok_store_t *store);
 void espos_sk_tok_event(espos_sk_tok_sm_t *sm, espos_sk_tok_event_t ev, const void *arg);
 const espos_sk_tok_status_t *espos_sk_tok_status(const espos_sk_tok_sm_t *sm);
+/* True while the machine is retrying a server that has stopped answering, as
+ * opposed to one that answered no (DENIED, a refused certificate, an HTTP
+ * error). The stream is down either way; only this case is the dead link that
+ * skLinkStalled exists to catch, since the token check usually notices it
+ * before the stream's own stall timer can run out. */
+bool espos_sk_tok_unanswered(const espos_sk_tok_status_t *st);
 /* Current token ("" if none/unusable). Valid to read on the machine's task. */
 const char *espos_sk_tok_token(const espos_sk_tok_sm_t *sm);
 const char *espos_sk_tok_state_str(espos_sk_tok_state_t s);

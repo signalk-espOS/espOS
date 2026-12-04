@@ -311,6 +311,9 @@ void espos_sk_ws_meta_round(void);
 /* JSON snippet for the status document. */
 char *espos_sk_ws_status_json(void);
 bool espos_sk_stream_allowed(void);
+/* The token machine is retrying a server that no longer answers
+ * (espos_sk_tok_unanswered()). Any task. */
+bool espos_sk_link_unanswered(void);
 /* Connected, and the server sent something within the last minute. Feeds the
  * token machine's stream_live port. Any task. */
 bool espos_sk_ws_live(void);

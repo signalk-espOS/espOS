@@ -209,7 +209,17 @@ between the two chips can jam. Every call into the radio then times out, and
 WiFi keeps saying "connected", because the disconnect never gets across the
 jammed link. The Signal K stream is real traffic over that same link and
 drops within seconds, so "connected, but no stream for minutes" is the
-reliable sign, and a restart is the fix. The 300 s limit is generous so that
+reliable sign, and a restart is the fix.
+
+The token check usually sees a dead link first: its request gets no reply,
+the token state goes to `error` with "server unreachable", and that closes the
+stream before the stall timer has run. That still counts as trying, so the
+timer keeps running through the retries. An answer of any kind stops it: a
+refused token, a refused certificate or an HTTP error is not a dead link, and
+a restart wouldn't change it. Since the stream must have worked earlier in the
+boot, a server that stays off costs at most one restart until it is back.
+
+The 300 s limit is generous so that
 restarting the Signal K server doesn't restart every device on the boat. If
 your server is often down for longer than that, raise `sk.stall_s`.
 
