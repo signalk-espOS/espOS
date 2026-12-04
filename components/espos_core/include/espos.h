@@ -117,8 +117,11 @@ const char *espos_board(void);
  * A binding generated from the headers records the value it was built
  * against and compares it with espos_abi_version() at run time.
  */
-#define ESPOS_ABI_VERSION 12
+#define ESPOS_ABI_VERSION 13
 /* History, so that a binding pinned to an older value can tell what moved:
+ *   13 espos_sk_tok_status_t gained no_reply (appended, sizeof), so that a
+ *      token check that gets no answer keeps the skLinkStalled timer
+ *      running -- espOS #384.
  *   12 espos_sk_http_opts_t gained urgent (espOS #361) and still_wanted +
  *      still_wanted_arg (all appended, sizeof), so that an autopilot's
  *      Standby skips the slot queue and a command it made stale is
