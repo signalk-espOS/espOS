@@ -6,12 +6,22 @@
 // espos_project_ui_partition(), which lives in espos_httpd because the bundle
 // ships inside that component -- a registry consumer gets it with the
 // component and never sees this repo.
+//
+// CI rebuilds the bundle and diffs it against the committed one, so the
+// output must depend on the input only, on any OS. node:zlib writes no file
+// name and a zero mtime, but it puts the build machine's OS into gzip header
+// byte 9 (0x0a on Windows, 0x03 on Linux and macOS): that byte is set to 0x03
+// (Unix) on every platform.
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 
-const src = new URL("../dist/", import.meta.url).pathname;
-const dst = new URL("../../components/espos_httpd/ui-dist/", import.meta.url).pathname;
+// fileURLToPath, not .pathname: on Windows .pathname is "/D:/...", which
+// node:fs reads as D:\D:\..., and an escaped character such as a space in
+// the checkout path would name a directory that does not exist.
+const src = fileURLToPath(new URL("../dist/", import.meta.url));
+const dst = fileURLToPath(new URL("../../components/espos_httpd/ui-dist/", import.meta.url));
 
 async function walk(dir: string): Promise<string[]> {
   const out: string[] = [];
@@ -29,6 +39,7 @@ for (const file of await walk(src)) {
   const rel = path.relative(src, file);
   const data = await fs.readFile(file);
   const gz = gzipSync(data, { level: 9 });
+  gz[9] = 0x03; // gzip header OS field (RFC 1952): Unix
   const target = path.join(dst, rel + ".gz");
   await fs.mkdir(path.dirname(target), { recursive: true });
   await fs.writeFile(target, gz);

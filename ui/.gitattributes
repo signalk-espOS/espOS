@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: 2026 Marcel Verpaalen
+# SPDX-License-Identifier: Apache-2.0
+# The UI sources keep LF on every OS. With core.autocrlf (the Git for Windows
+# default), index.html would otherwise be checked out with CRLF, Vite copies it
+# into dist/ as is, and the committed ui-dist would no longer match the one CI
+# builds on Linux.
+* text=auto eol=lf
