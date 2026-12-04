@@ -15,6 +15,20 @@ pull request. The `[Unreleased]` block below was written by hand before the
 switch; its entries belong to the next feature release and are folded into
 that section when it is cut.
 
+## 0.37.0 (2026-12-04)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Added
+* feat(n2k): list the PGNs each side of a bridge sees by @dirkwa in https://github.com/signalk-espOS/espOS/pull/388
+### Fixed
+* fix(httpd): keep routine browsing out of the log by @dirkwa in https://github.com/signalk-espOS/espOS/pull/385
+* fix(sk): fire skLinkStalled when token check fails by @dirkwa in https://github.com/signalk-espOS/espOS/pull/389
+
+
+**Full Changelog**: https://github.com/signalk-espOS/espOS/compare/v0.36.0...v0.37.0
+
 ## 0.36.0 (2026-12-03)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
