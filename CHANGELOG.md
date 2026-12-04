@@ -15,6 +15,17 @@ pull request. The `[Unreleased]` block below was written by hand before the
 switch; its entries belong to the next feature release and are folded into
 that section when it is cut.
 
+## 0.37.1 (2026-12-04)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Fixed
+* fix(sk): set the clock only from a moving navigation.datetime, never our own by @marcelrv in https://github.com/signalk-espOS/espOS/pull/390
+
+
+**Full Changelog**: https://github.com/signalk-espOS/espOS/compare/v0.37.0...v0.37.1
+
 ## 0.37.0 (2026-12-04)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
