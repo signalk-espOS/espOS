@@ -241,5 +241,10 @@ page while it decides.
 
 The Flow page does the same against `/flow`, so it appears on a firmware that
 builds `espos_flow` and nowhere else — neither of espOS's own consumers links
-it, and neither shows the tab. Two pages, two components, no firmware
-declaring anything.
+it, and neither shows the tab.
+
+The SignalK page asks `/sk/status`. A firmware without `espos_sk`, such as a
+Zigbee coordinator that talks to Zigbee2MQTT, shows neither the tab nor the
+SignalK card on the Status page. `skInBuild()` in `src/api.ts` asks once per
+page load, and both use its answer. No firmware declares anything for any of
+the three.

@@ -77,6 +77,27 @@ export const put = <T,>(path: string, body: unknown) => call<T>("PUT", path, bod
 export const post = <T,>(path: string, body?: unknown) => call<T>("POST", path, body);
 export const del = <T,>(path: string) => call<T>("DELETE", path);
 
+/** True when an endpoint answers at all — i.e. its component is in the build. */
+export async function endpointExists(path: string): Promise<boolean> {
+  try {
+    await get(path);
+    return true;
+  } catch (e) {
+    // A 404 means the component is absent. Anything else (a 500, a dropped
+    // connection) says nothing about that, and hiding a page because the
+    // device was momentarily busy would be worse than showing a broken one.
+    return !(e instanceof Error && "status" in e && (e as { status: number }).status === 404);
+  }
+}
+
+// Whether the firmware builds espos_sk. Asked once per page load: the nav and
+// the Status page both need the answer, and it changes only with the firmware.
+let skProbe: Promise<boolean> | undefined;
+export function skInBuild(): Promise<boolean> {
+  skProbe ??= endpointExists("/sk/status");
+  return skProbe;
+}
+
 // ---- documents (shapes per docs/rest-api.md; only the fields the UI reads)
 export interface WifiStatus {
   state: "disabled" | "unconfigured" | "connecting" | "obtaining_ip" | "connected" | "backoff";
