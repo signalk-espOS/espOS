@@ -38,6 +38,19 @@ CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
 CONFIG_HTTPD_MAX_URI_LEN=512
 CONFIG_HTTPD_ERR_RESP_NO_DELAY=y
 
+# ---- JSON nesting. cJSON recurses once per array or object level, and the
+# espressif/cjson default of 1000 levels is far more than any task stack
+# holds: a document a few hundred levels deep overflows espos_httpd's stack
+# (CONFIG_ESPOS_HTTPD_STACK_SIZE) before the parser gives up, and every
+# request body, server reply and BLE frame espOS reads goes through cJSON.
+# The deepest document espOS itself reads or writes is under 16 levels (a
+# SignalK delta, the config export, an OTA manifest); 32 leaves room for a
+# firmware's own and stays within a few KB of stack. The same limit caps
+# cJSON_Print. The consumer lint warns above 64; a firmware that needs
+# deeper documents than 32 restates the value in its own defaults and sizes
+# the stack of every task that parses JSON to match.
+CONFIG_CJSON_NESTING_LIMIT=32
+
 # ---- Sockets. One table serves the web server and every connection the
 # device opens itself, and IDF's 10 is less than espOS asks for: espos_httpd
 # up to 7 clients (4 + CONFIG_ESPOS_HTTPD_SSE_MAX_CLIENTS) plus 3 of its own,
