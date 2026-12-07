@@ -245,6 +245,7 @@ it, and neither shows the tab.
 
 The SignalK page asks `/sk/status`. A firmware without `espos_sk`, such as a
 Zigbee coordinator that talks to Zigbee2MQTT, shows neither the tab nor the
-SignalK card on the Status page. `skInBuild()` in `src/api.ts` asks once per
-page load, and both use its answer. No firmware declares anything for any of
-the three.
+SignalK card on the Status page. Both use `skInBuild()` in `src/api.ts`, which
+keeps a yes for the page's lifetime and asks again after a no, so a 404 from a
+device that is still registering its routes does not hide the page until a
+reload. No firmware declares anything for any of the three.

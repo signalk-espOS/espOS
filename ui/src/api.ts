@@ -90,11 +90,17 @@ export async function endpointExists(path: string): Promise<boolean> {
   }
 }
 
-// Whether the firmware builds espos_sk. Asked once per page load: the nav and
-// the Status page both need the answer, and it changes only with the firmware.
+// Whether the firmware builds espos_sk. The nav and the Status page both need
+// the answer, so they share one request. Only a yes is kept for the page's
+// lifetime: espos_core starts the HTTP server before espos_sk registers its
+// routes, and a 404 caught in that window must not hide the page until a
+// reload. A no is asked again by the next caller.
 let skProbe: Promise<boolean> | undefined;
 export function skInBuild(): Promise<boolean> {
-  skProbe ??= endpointExists("/sk/status");
+  skProbe ??= endpointExists("/sk/status").then((yes) => {
+    if (!yes) skProbe = undefined;
+    return yes;
+  });
   return skProbe;
 }
 
