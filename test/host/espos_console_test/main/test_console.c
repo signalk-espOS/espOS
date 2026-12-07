@@ -323,6 +323,7 @@ TEST_CASE("console: config get exports all or one namespace, never with secrets"
     st.export_err = ESP_ERR_NOT_FOUND;
     run("config get nosuch");
     TEST_ASSERT_TRUE(error_code("not_found"));
+    TEST_ASSERT_NOT_NULL(strstr(st.out, "#espos error not_found no such namespace 'nosuch'\n"));
 }
 
 TEST_CASE("console: config set passes the rest of the line verbatim and prints the report", "[console]")

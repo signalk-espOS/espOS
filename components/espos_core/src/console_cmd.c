@@ -294,6 +294,10 @@ static void cmd_config(espos_console_t *c, char *cursor)
             } else {
                 espos_console_reply_error(c, "no_mem", "reply too large for free memory");
             }
+        } else if (err == ESP_ERR_NOT_FOUND && r == 1) {
+            char msg[96];
+            snprintf(msg, sizeof(msg), "no such namespace '%.48s'", ns);
+            espos_console_reply_error(c, "not_found", msg);
         } else {
             reply_err(c, err == ESP_OK ? ESP_FAIL : err);
         }
