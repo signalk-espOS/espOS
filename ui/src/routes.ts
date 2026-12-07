@@ -11,7 +11,8 @@
 // components behind them were in the build.
 //
 // A page can also say whether it belongs on *this* device: `available()` is
-// awaited once at startup, and the tab appears only if it resolves true. That
+// awaited when the app mounts (again, a few times, while a tab is missing),
+// and the tab appears only if it resolves true. That
 // is how the BLE page shows up on a gateway and stays out of the way on a
 // board with no Bluetooth, without the firmware having to declare anything.
 
@@ -74,6 +75,11 @@ function merged(): Route[] {
   for (const r of CORE_ROUTES) byPath.set(r.path, r);
   for (const r of extra) byPath.set(r.path, r);
   return [...byPath.values()].sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+}
+
+/** Every page, gated or not, in display order. */
+export function allRoutes(): Route[] {
+  return merged();
 }
 
 /**

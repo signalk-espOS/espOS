@@ -226,8 +226,11 @@ against the app slot like any code: espOS's own is about 25 KiB.
 
 ### Pages that are not always there
 
-A route may declare `available()`, awaited once at startup; the tab appears
-only if it resolves true. The BLE page uses it:
+A route may declare `available()`, awaited when the app mounts; the tab
+appears only if it resolves true. While a gated tab is missing, the shell asks
+again after 2, 5 and 10 seconds: the HTTP server is up before `espos_sk` and
+`espos_ble` register their routes, so a page loaded right after boot can see a
+404 from a component that is there. The BLE page uses it:
 
 ```ts
 { path: "/ble", title: "BLE", page: BlePage, available: () => endpointExists("/ble/status") }
