@@ -383,7 +383,28 @@ TEST_CASE("console: wifi set refuses bad arguments before writing anything", "[c
     snprintf(longpsk, sizeof(longpsk), "wifi set x %0100d", 0);
     run(longpsk);
     TEST_ASSERT_TRUE(error_code("invalid_arg"));
+    /* The redaction sentinel would mean "keep the old password". */
+    run("wifi set Marina ********");
+    TEST_ASSERT_TRUE(error_code("invalid_arg"));
     TEST_ASSERT_EQUAL(0, st.import_calls);
+}
+
+TEST_CASE("console: config set refuses deep nesting before parsing it", "[console]")
+{
+    fresh(true);
+    char deep[1100] = "config set ";
+    size_t n = strlen(deep);
+    for (int i = 0; i < 1000; i++) {
+        deep[n++] = '[';
+    }
+    deep[n] = '\0';
+    run(deep);
+    TEST_ASSERT_TRUE(error_code("invalid_arg"));
+    TEST_ASSERT_EQUAL(0, st.import_calls);
+    /* Brackets inside strings, and an ordinary document, go through. */
+    run("config set {\"wifi\":{\"ssid0\":\"[[[[[[[[[[[[\\\"{{{{{{{{{{\"}}");
+    TEST_ASSERT_TRUE(ok());
+    TEST_ASSERT_EQUAL(1, st.import_calls);
 }
 
 TEST_CASE("console: a password the descriptor rejects is reported without its value", "[console]")

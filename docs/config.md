@@ -304,7 +304,7 @@ the terminal if you want to see it.
 | `logout` | Locks it again. |
 | `config get [namespace]` | The effective configuration as JSON, all of it or one namespace. Secret values come back as the sentinel, as from `GET /api/v1/config`. |
 | `config set <json>` | Applies a document of the same shape as `PUT /api/v1/config`: `{"ns": {"key": value}}`. The whole document is checked first; if any of it is wrong, nothing is written. `null` resets a key to its default. |
-| `wifi set <ssid> [password]` | Stores network 0 (`wifi.ssid0`, `wifi.psk0`) and turns `wifi.sta_enabled` on. The station picks it up straight away, as it does from the web UI. No password means an open network. |
+| `wifi set <ssid> [password]` | Stores network 0 (`wifi.ssid0`, `wifi.psk0`) and turns `wifi.sta_enabled` on. The station picks it up straight away, as it does from the web UI. No password means an open network. The password `********` is refused: in a config document it means "keep the stored one". |
 | `wifi status` | State, network, IP, RSSI and the last disconnect reason with its text, as in `GET /api/v1/wifi/status`. |
 | `restart` | Reboots, for a change whose report says `"restart_required": true`. |
 
@@ -324,11 +324,11 @@ exactly one line that is either `#espos ok` or
 single-line JSON, or text for `help`. A blank line gets no reply.
 
 ```
-config set {"wifi":{"hostname":"helm"}}
-#espos {"changed":["wifi.hostname"],"restart_required":false}
+config set {"net":{"hostname":"helm"}}
+#espos {"changed":["net.hostname"],"restart_required":true}
 #espos ok
-config set {"wifi":{"hostname":""}}
-#espos {"error":"validation","path":"wifi.hostname","message":"too short"}
+config set {"net":{"hostname":"a-hostname-that-is-far-too-long-for-mdns"}}
+#espos {"error":"validation","path":"net.hostname","message":"longer than 32 bytes"}
 #espos error invalid_arg rejected, nothing written
 wifi status
 #espos {"state":"backoff","ssid":"","ip":"","rssi":0,"reason":15,"reason_text":"4-way handshake timeout (wrong password?)"}
@@ -343,8 +343,9 @@ The error codes are `usage`, `unknown_command`, `auth_required`,
 A script needs nothing more than this (Python, pyserial):
 
 ```python
-import json, serial, time
-port = serial.Serial("/dev/ttyACM0", 115200, timeout=1)
+import json, os, serial, time
+# The device's serial port, e.g. ESPOS_CONSOLE_PORT=/dev/ttyACM0 or COM5
+port = serial.Serial(os.environ["ESPOS_CONSOLE_PORT"], 115200, timeout=1)
 
 def cmd(line, timeout=40):            # covers the 30 s wrong-key delay
     port.write(line.encode() + b"\n")

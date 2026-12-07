@@ -92,6 +92,37 @@ static bool is_blank(char ch)
     return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
 }
 
+/* cJSON recurses once per nesting level and the console task has a few KB
+ * of stack, so a line of a thousand '[' would overflow it. A config
+ * document is namespaces -> keys -> values: three levels. Brackets inside
+ * strings do not count. */
+#define CONFIG_JSON_MAX_DEPTH 8
+
+static bool json_too_deep(const char *s, size_t len)
+{
+    int depth = 0;
+    bool in_str = false;
+    for (size_t i = 0; i < len; i++) {
+        char ch = s[i];
+        if (in_str) {
+            if (ch == '\\' && i + 1 < len) {
+                i++;
+            } else if (ch == '"') {
+                in_str = false;
+            }
+        } else if (ch == '"') {
+            in_str = true;
+        } else if (ch == '{' || ch == '[') {
+            if (++depth > CONFIG_JSON_MAX_DEPTH) {
+                return true;
+            }
+        } else if (ch == '}' || ch == ']') {
+            depth--;
+        }
+    }
+    return false;
+}
+
 int espos_console_next_token(char **cursor, char **tok)
 {
     char *p = *cursor;
@@ -320,6 +351,10 @@ static void cmd_config(espos_console_t *c, char *cursor)
         if (!authorised(c)) {
             return;
         }
+        if (json_too_deep(cursor, len)) {
+            espos_console_reply_error(c, "invalid_arg", "JSON nested too deeply, nothing written");
+            return;
+        }
         char *report = NULL;
         esp_err_t err = c->ops->config_import(c->ctx, cursor, len, &report);
         if (report) {
@@ -361,6 +396,12 @@ static void wifi_set(espos_console_t *c, char *cursor)
     }
     if (strlen(psk) > 64) {
         espos_console_reply_error(c, "invalid_arg", "psk must be at most 64 bytes");
+        return;
+    }
+    /* ESPOS_CONFIG_SECRET_SENTINEL: the import reads it as "keep the stored
+     * password", so the SSID would change and the old password stay. */
+    if (strcmp(psk, "********") == 0) {
+        espos_console_reply_error(c, "invalid_arg", "'********' is reserved, choose another psk");
         return;
     }
     if (!authorised(c)) {
