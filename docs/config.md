@@ -271,6 +271,143 @@ Secrets go into the same partition; enabling `CONFIG_NVS_ENCRYPTION`
 (automatic with flash encryption) encrypts the whole partition
 transparently — see `docs/security.md`.
 
+## Serial console
+
+Read and change the configuration, and give the device a WiFi network, over
+the USB cable. It is for a device you cannot reach on the network: a wrong
+password, a network that has gone away, a radio setting that keeps it off
+the air. Optional and off by default (`CONFIG_ESPOS_CONSOLE` in menu
+*espOS core*). When it is on, `espos_init()` starts it straight after the
+config store, before any network, so it works even when the network never
+comes up.
+
+```
+# sdkconfig.defaults of your firmware
+CONFIG_ESPOS_CONSOLE=y
+```
+
+It reads the firmware's console port, whichever *Channel for console
+output* selects: USB-Serial-JTAG (the native USB port of the ESP32-S3, C3,
+C5, C6), USB-CDC, or UART0. On the ESP32-S3's default setting the console
+is UART0 and the native USB port only mirrors the output; the console then
+reads both ports, so it answers on whichever cable you have. Any serial
+terminal works (`idf.py monitor`, `screen`, `tio`, PuTTY) at the console's
+baud rate. The device does not echo what you type: turn on local echo in
+the terminal if you want to see it.
+
+### Commands
+
+| Command | Does |
+|---|---|
+| `help` | Lists the commands. |
+| `auth <key>` | Unlocks the console when `httpd.api_key` is set ([below](#the-api-key)). |
+| `logout` | Locks it again. |
+| `config get [namespace]` | The effective configuration as JSON, all of it or one namespace. Secret values come back as the sentinel, as from `GET /api/v1/config`. |
+| `config set <json>` | Applies a document of the same shape as `PUT /api/v1/config`: `{"ns": {"key": value}}`. The whole document is checked first; if any of it is wrong, nothing is written. `null` resets a key to its default. |
+| `wifi set <ssid> [password]` | Stores network 0 (`wifi.ssid0`, `wifi.psk0`) and turns `wifi.sta_enabled` on. The station picks it up straight away, as it does from the web UI. No password means an open network. |
+| `wifi status` | State, network, IP, RSSI and the last disconnect reason with its text, as in `GET /api/v1/wifi/status`. |
+| `restart` | Reboots, for a change whose report says `"restart_required": true`. |
+
+Put an SSID or password with spaces in double quotes; `\"` and `\\` work
+inside quotes:
+
+```
+wifi set "My Boat" "correct horse"
+```
+
+### Replies
+
+Every line the console writes starts with `#espos `, so a script can pick
+its replies out of the log lines around them. Every command ends with
+exactly one line that is either `#espos ok` or
+`#espos error <code> <message>`. Lines before that one are the payload:
+single-line JSON, or text for `help`. A blank line gets no reply.
+
+```
+config set {"wifi":{"hostname":"helm"}}
+#espos {"changed":["wifi.hostname"],"restart_required":false}
+#espos ok
+config set {"wifi":{"hostname":""}}
+#espos {"error":"validation","path":"wifi.hostname","message":"too short"}
+#espos error invalid_arg rejected, nothing written
+wifi status
+#espos {"state":"backoff","ssid":"","ip":"","rssi":0,"reason":15,"reason_text":"4-way handshake timeout (wrong password?)"}
+#espos ok
+```
+
+The error codes are `usage`, `unknown_command`, `auth_required`,
+`auth_failed`, `invalid_arg`, `not_found`, `not_available`, `no_mem`,
+`line_too_long` and `failed`. A line is at most
+`CONFIG_ESPOS_CONSOLE_LINE_MAX` bytes (2048); a longer one is dropped whole.
+
+A script needs nothing more than this (Python, pyserial):
+
+```python
+import json, serial, time
+port = serial.Serial("/dev/ttyACM0", 115200, timeout=1)
+
+def cmd(line, timeout=40):            # covers the 30 s wrong-key delay
+    port.write(line.encode() + b"\n")
+    payload = []
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        text = port.readline().decode(errors="replace").rstrip("\r\n")
+        if not text.startswith("#espos "):
+            continue                      # a log line
+        text = text[len("#espos "):]
+        if text == "ok":
+            return payload
+        if text.startswith("error "):
+            raise RuntimeError(text)
+        payload.append(text)
+    raise TimeoutError(f"no reply to {line.split(' ', 1)[0]!r}")
+
+cmd('wifi set "My Boat" "correct horse"')
+print(json.loads(cmd("wifi status")[0]))
+```
+
+### Secrets
+
+A password typed into `wifi set` or `auth` is never printed back, never
+logged, and the line that held it is wiped as soon as the command has run.
+The `config set` report lists only the names of the keys that changed, and
+a rejected value is reported by its path, not its value. The terminal's own
+scrollback is yours to look after.
+
+### The API key
+
+Physical access is trusted only as far as the REST API trusts the network.
+With `httpd.api_key` empty, the console is open, like the API. With a key
+set, every command except `help`, `auth` and `logout` answers
+`auth_required` until you send `auth <key>`; the console then stays unlocked
+until `logout` or a reboot. A wrong key waits 1 s before answering, then
+2, 4, 8, 16 and 30 s for each further miss, so the cable is no faster for
+guessing than the network.
+
+The reason: a release build with flash encryption keeps someone with the USB
+port out of the settings, and the console should not undo that. On a
+development build the port gives everything away anyway
+([Security](security.md)). If the key is lost, the ways back are the ones in
+[Security → REST authentication](security.md#rest-authentication); the
+console adds none. `CONFIG_ESPOS_CONSOLE_REQUIRE_KEY=n` trusts the cable
+regardless of the key.
+
+### Limits
+
+* It takes over the console's input (`esp_stdio_install_io_driver()`), so a
+  firmware with its own `esp_console` REPL on the same port must not turn
+  it on.
+* Reading the ESP32-S3's native USB port while it is only the secondary
+  output is done by polling its receive FIFO without a driver, which IDF
+  does not document as supported. If it does not answer there, make the
+  native port the primary console (`CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y`).
+* No Improv Serial yet, so ESP Web Tools cannot hand over WiFi credentials
+  after a browser flash. Improv's binary frames would share the port with
+  this line protocol; it is a possible follow-up.
+
+The command core (`components/espos_core/src/console_cmd.c`) is pure C and
+runs on the host in `test/host/espos_console_test`.
+
 ## Testing without hardware
 
 `test/host/espos_config_test` runs the store on the linux target against an

@@ -53,4 +53,59 @@ menu "espOS core"
             Turn this off for an application that starts Ethernet itself,
             for instance only after enabling a board power rail.
 
+    config ESPOS_CONSOLE
+        bool "Serial config console on the console port (config get/set, WiFi provisioning)"
+        default n
+        depends on !ESP_CONSOLE_NONE
+        help
+            espos_init() starts a line-based command console on the
+            firmware's console port: USB-Serial-JTAG, USB-CDC or UART0,
+            whichever "Channel for console output" selects. With the ESP32-S3
+            default (UART0 primary, USB-Serial-JTAG secondary) both ports are
+            read. It reads and writes the configuration the way
+            PUT /api/v1/config does and stores WiFi credentials, so a device
+            that cannot get onto a network can still be fixed over the cable
+            (wrong password, a radio that needs wifi.tx_power lowered).
+
+            Replies are prefixed "#espos " and end with "#espos ok" or
+            "#espos error <code> <message>", so a script can find them among
+            log lines. Passwords and other secret values are never printed.
+
+            It installs the console's blocking input driver: do not enable it
+            in a firmware that runs its own esp_console REPL on that port.
+            About 5 KB of flash (plus the console's UART driver if nothing
+            else links it), one task (two with the secondary port) and a line
+            buffer per port. Details: docs/provisioning.md, "Serial console".
+
+    config ESPOS_CONSOLE_REQUIRE_KEY
+        bool "Require httpd.api_key on the console when one is set"
+        default y
+        depends on ESPOS_CONSOLE
+        help
+            When httpd.api_key is set, every command except help, auth and
+            logout needs "auth <key>" first, until "logout" or a reboot. A
+            wrong key waits 1 s, then 2, 4 ... up to 30 s before answering.
+            With no key set the console is open, like the REST API.
+
+            Turn this off to trust anyone holding the cable regardless of the
+            key: reasonable on a development board, not on a release build
+            with flash encryption, where the cable otherwise would not get
+            anyone at the settings.
+
+    config ESPOS_CONSOLE_LINE_MAX
+        int "Longest command line (bytes)"
+        default 2048
+        range 256 16384
+        depends on ESPOS_CONSOLE
+        help
+            Bounds "config set <json>". Allocated once per port at start.
+            A longer line is discarded and answered with
+            "#espos error line_too_long".
+
+    config ESPOS_CONSOLE_TASK_STACK
+        int "Console task stack (bytes)"
+        default 4096
+        range 3072 16384
+        depends on ESPOS_CONSOLE
+
 endmenu
