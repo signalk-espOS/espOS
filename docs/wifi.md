@@ -60,6 +60,25 @@ A station that keeps trying for `wifi.stall_s` (30 minutes) without associating
 once restarts the device, once per outage, as the `wifiStalled` condition
 ([Health](health.md#why-wifistalled-restarts-once)).
 
+## Connect timeout
+
+`wifi.connect_tmo_s` (60 s) ends an attempt the driver never answers. The
+driver reports almost every failure itself, a wrong password or a network out
+of range among them, so the timeout only decides how long a silent driver
+holds up the next attempt. When it fires, the status says 1002, and the log
+shows the driver's answer to the cancelled attempt, usually
+`disconnected: 36`.
+
+The timeout must leave room for a scan of every channel. A device scans every
+channel when it doesn't know its access point's channel yet: after setup, and
+after every power-on, because it keeps the last access point in memory that
+survives a restart but not a power cut. A network pinned with `bssidN` is
+scanned for on every attempt. An ESP32-C5 scans both bands, and sharing the
+radio with Zigbee slows it down: one such board took about 20 s for the scan
+and joined after 23 s. Up to espOS 0.37 the default was 20 s, so every attempt
+on that board ended before it joined, and the setup page showed 1002. A device
+where someone set the timeout keeps that value.
+
 ## Networks and priority
 
 There are four slots, `ssid0..3`, `psk0..3` and `bssid0..3`, tried in that
@@ -406,6 +425,9 @@ so a device may not get through until the board has joined its network. The
 price is latency: the station wakes for the access point's beacons, so a
 ping can take a few hundred milliseconds. `min` is also IDF's own default
 and what its Zigbee gateway example sets.
+
+Sharing also slows the station's scan of every channel, which a device runs
+until it knows its access point's channel ([Connect timeout](#connect-timeout)).
 
 ## mDNS
 

@@ -177,7 +177,10 @@ static void load_cfg(espos_wifi_cfg_t *c)
     v = 15;
     espos_config_get_i32(ESPOS_CFG_NS_WIFI, ESPOS_CFG_WIFI_DHCP_TMO_S, &v);
     c->dhcp_timeout_ms = (uint32_t)v * 1000;
-    v = 20;
+    /* Room for a scan of every channel, which a device that doesn't know its
+     * access point's channel yet runs first (docs/wifi.md, "Connect
+     * timeout"). The timeout only ends attempts the driver never answers. */
+    v = 60;
     espos_config_get_i32(ESPOS_CFG_NS_WIFI, ESPOS_CFG_WIFI_CONNECT_TMO_S, &v);
     c->connect_timeout_ms = (uint32_t)v * 1000;
     espos_config_get_bool(ESPOS_CFG_NS_WIFI, ESPOS_CFG_WIFI_PORTAL_ENABLED, &c->portal_enabled);

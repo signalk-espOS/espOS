@@ -508,9 +508,9 @@
         },
         "connect_tmo_s": {
           "title": "Connect timeout",
-          "description": "Safety net if the driver never reports a result.",
+          "description": "Safety net if the driver never reports a result. Leave room for a scan of every channel: on an ESP32-C5 that shares its radio with Zigbee it takes about 20 s.",
           "type": "integer",
-          "default": 20,
+          "default": 60,
           "minimum": 5,
           "maximum": 120,
           "x-espos-unit": "s"
