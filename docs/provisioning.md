@@ -14,6 +14,11 @@ espos_prov_start(NULL);   /* advertises as ESPOS_<id>, random PoP, 10 min */
 Credentials arrive on the provisioning task; `espos_prov_start()` returns as
 soon as the device is advertising.
 
+Have a USB cable instead of a phone? The serial console
+(`CONFIG_ESPOS_CONSOLE`) takes `wifi set <ssid> <password>` on the console
+port, with no radio involved. [Configuration → Serial
+console](config.md#serial-console).
+
 ## What it does not do, and why that matters
 
 Espressif's `network_provisioning` manager drives the station itself —

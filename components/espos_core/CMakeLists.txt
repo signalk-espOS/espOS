@@ -30,10 +30,15 @@ if(_espos_wifi)
     list(APPEND reqs espos_wifi)
 endif()
 
+# esp_stdio: the serial config console (src/espos_console.c) puts the console
+# port into blocking mode with esp_stdio_install_io_driver(). Compiled out
+# unless CONFIG_ESPOS_CONSOLE; the command core (src/console_cmd.c) is pure C
+# and host-tested in test/host/espos_console_test.
 idf_component_register(
-    SRCS src/espos_core.c
+    SRCS src/espos_core.c src/espos_console.c src/console_cmd.c
     INCLUDE_DIRS include
-    REQUIRES ${reqs})
+    REQUIRES ${reqs}
+    PRIV_REQUIRES esp_stdio)
 
 # Optional stages: link them only when they are in the build, and tell the
 # source which ones are, so espos_start() can call into them without an

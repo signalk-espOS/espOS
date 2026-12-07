@@ -17,6 +17,7 @@
 
 #include "espos.h"
 #include "espos_cfg_keys.h"
+#include "espos_console.h"
 #include "espos_config.h"
 #include "espos_event.h"
 #include "espos_health.h"
@@ -245,6 +246,15 @@ esp_err_t espos_init(void)
         }
     } else {
         ESP_LOGW(TAG, "health watchdog off (espos_start_opts_t.health_watchdog)");
+    }
+#endif
+#if CONFIG_ESPOS_CONSOLE
+    /* Here rather than with the network: the console is the way in for a
+     * device whose network does not come up, so it must not depend on it.
+     * Not fatal -- a device without its console is still a device. */
+    esp_err_t cerr = espos_console_start();
+    if (cerr != ESP_OK) {
+        ESP_LOGW(TAG, "serial config console unavailable: %s", esp_err_to_name(cerr));
     }
 #endif
     (void)espos_event_post(ESPOS_EVENT_CONFIG_READY, NULL, 0);

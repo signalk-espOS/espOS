@@ -162,6 +162,16 @@ Three places answer most questions before you get here:
     mDNS (older Windows), or it is on another subnet, which mDNS doesn't
     cross. The monitor's `connected to … as <ip>` line has the address.
 
+**The device cannot get online, and you cannot reach it to fix that**
+:   A wrong or changed password, a network that is gone, a radio setting that
+    keeps it off the air: with no network there is no web UI, and the setup
+    network may not help either. A firmware built with
+    `CONFIG_ESPOS_CONSOLE=y` takes commands over the USB cable: `wifi status`
+    says why it fails, `wifi set "<ssid>" "<password>"` gives it a network,
+    and `config set {"ns":{"key":value}}` changes any other setting. With
+    `httpd.api_key` set, send `auth <key>` first.
+    [Configuration → Serial console](config.md#serial-console).
+
 **ESP32-P4: WiFi says `connected` but nothing works, and the log is full of `rpc_core: Timeout waiting for Resp`**
 :   The SDIO link to the C6 radio chip has jammed. The disconnect message
     can't cross a jammed link, so the device still thinks it is connected.
