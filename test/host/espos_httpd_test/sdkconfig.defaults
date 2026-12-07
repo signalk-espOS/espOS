@@ -9,3 +9,6 @@ CONFIG_ESPOS_HTTPD_MAX_BODY=4096
 # that are set and to leave the empty one out (test_02c_system_info_links).
 CONFIG_ESPOS_PROJECT_URL="https://example.org/firmware"
 CONFIG_ESPOS_SUPPORT_URL="https://example.org/firmware/issues"
+# The firmware value from sdkconfig.d/espos.defaults, which this project does
+# not load, so test_16_deep_nesting_is_refused sees the limit a device has.
+CONFIG_CJSON_NESTING_LIMIT=32

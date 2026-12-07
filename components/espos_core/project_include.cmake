@@ -67,6 +67,23 @@ if(DEFINED CONFIG_WS_BUFFER_SIZE AND CONFIG_WS_BUFFER_SIZE LESS 2048)
         "CONFIG_WS_BUFFER_SIZE=2048")
 endif()
 
+# cJSON recurses once per nesting level and the component's default of 1000
+# levels is far beyond any task stack, so a deeply nested request body
+# overflows the HTTP server's stack instead of being refused (espos.defaults).
+# 64 is the ceiling, not the recommendation: espos.defaults sets 32. A warning
+# rather than one of the failures below, so a registry consumer's build keeps
+# going while it adds the line.
+if(DEFINED CONFIG_CJSON_NESTING_LIMIT AND CONFIG_CJSON_NESTING_LIMIT GREATER 64)
+    message(WARNING
+        "espos_core: CONFIG_CJSON_NESTING_LIMIT=${CONFIG_CJSON_NESTING_LIMIT}. cJSON uses stack "
+        "for every level of nesting it parses, and every request body, server reply and BLE "
+        "frame espOS reads goes through it. At this limit a deeply nested document overflows "
+        "the stack of the task parsing it (the HTTP server's among them) and the device "
+        "reboots instead of answering 400. espOS's own documents stay under 16 levels. Add\n"
+        "    CONFIG_CJSON_NESTING_LIMIT=32\n"
+        "${_espos_lint_fix}")
+endif()
+
 # One socket table serves espos_httpd and every connection the device opens
 # itself. At IDF's 10 a browser holding a few connections to the web UI
 # leaves none for the calls to the server (espos.defaults). Two of the

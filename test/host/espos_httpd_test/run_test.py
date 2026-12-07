@@ -618,6 +618,27 @@ class ApiTests(unittest.TestCase):
         drill = [c for c in js["conditions"] if c["key"] == "test.buzzer"]
         self.assertEqual(drill[0]["state"], "normal")
 
+    def test_16_deep_nesting_is_refused(self):
+        # CONFIG_CJSON_NESTING_LIMIT=32 (espos.defaults): a document nested
+        # deeper is malformed, refused before it can grow the parser's stack.
+        def nested(levels):
+            return '{"nope":' + "[" * (levels - 1) + "]" * (levels - 1) + "}"
+
+        st, _, _, js = req("PUT", "/api/v1/config", nested(32))
+        self.assertEqual(st, 400, js)
+        self.assertEqual(js["path"], "nope")  # parsed: the limit itself still fits
+        self.assertIn("unknown namespace", js["message"])
+        for levels in (33, 600):
+            st, _, _, js = req("PUT", "/api/v1/config", nested(levels))
+            self.assertEqual(st, 400, (levels, js))
+            self.assertIn("malformed", js["message"])
+        deep = "[" * 600 + "]" * 600
+        st, _, _, js = req("POST", "/api/v1/health/test", deep)
+        self.assertEqual(st, 400, js)
+        self.assertEqual(js["message"], "not JSON")
+        st, _, _, _ = req("GET", "/api/v1/system/ping")
+        self.assertEqual(st, 200)
+
 
 # ------------------------------------------------------------ authentication
 
