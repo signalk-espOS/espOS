@@ -226,8 +226,11 @@ against the app slot like any code: espOS's own is about 25 KiB.
 
 ### Pages that are not always there
 
-A route may declare `available()`, awaited once at startup; the tab appears
-only if it resolves true. The BLE page uses it:
+A route may declare `available()`, awaited when the app mounts; the tab
+appears only if it resolves true. While a gated tab is missing, the shell asks
+again after 2, 5 and 10 seconds: the HTTP server is up before `espos_sk` and
+`espos_ble` register their routes, so a page loaded right after boot can see a
+404 from a component that is there. The BLE page uses it:
 
 ```ts
 { path: "/ble", title: "BLE", page: BlePage, available: () => endpointExists("/ble/status") }
@@ -241,5 +244,13 @@ page while it decides.
 
 The Flow page does the same against `/flow`, so it appears on a firmware that
 builds `espos_flow` and nowhere else — neither of espOS's own consumers links
-it, and neither shows the tab. Two pages, two components, no firmware
-declaring anything.
+it, and neither shows the tab.
+
+The SignalK page asks `/sk/status`. A firmware without `espos_sk`, such as a
+Zigbee coordinator that talks to Zigbee2MQTT, shows neither the tab nor the
+SignalK card on the Status page. Both use `skInBuild()` in `src/api.ts`, which
+keeps a yes for the page's lifetime and asks again after a no, so a 404 from a
+device that is still registering its routes does not hide the page until a
+reload. The Status card reads its latest answer from `skBuiltStore`, so it
+comes back with the tab when the shell asks again after boot. No firmware
+declares anything for any of the three.

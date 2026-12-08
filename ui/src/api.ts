@@ -77,6 +77,34 @@ export const put = <T,>(path: string, body: unknown) => call<T>("PUT", path, bod
 export const post = <T,>(path: string, body?: unknown) => call<T>("POST", path, body);
 export const del = <T,>(path: string) => call<T>("DELETE", path);
 
+/** True when an endpoint answers at all — i.e. its component is in the build. */
+export async function endpointExists(path: string): Promise<boolean> {
+  try {
+    await get(path);
+    return true;
+  } catch (e) {
+    // A 404 means the component is absent. Anything else (a 500, a dropped
+    // connection) says nothing about that, and hiding a page because the
+    // device was momentarily busy would be worse than showing a broken one.
+    return !(e instanceof Error && "status" in e && (e as { status: number }).status === 404);
+  }
+}
+
+// Whether the firmware builds espos_sk. The nav and the Status page both need
+// the answer, so they share one request. Only a yes is kept for the page's
+// lifetime: espos_core starts the HTTP server before espos_sk registers its
+// routes, and a 404 caught in that window must not hide the page until a
+// reload. A no is asked again by the next caller.
+let skProbe: Promise<boolean> | undefined;
+export function skInBuild(): Promise<boolean> {
+  skProbe ??= endpointExists("/sk/status").then((yes) => {
+    if (!yes) skProbe = undefined;
+    skBuiltStore.set(yes);
+    return yes;
+  });
+  return skProbe;
+}
+
 // ---- documents (shapes per docs/rest-api.md; only the fields the UI reads)
 export interface WifiStatus {
   state: "disabled" | "unconfigured" | "connecting" | "obtaining_ip" | "connected" | "backoff";
@@ -270,6 +298,9 @@ export const skTlsStore = new Store<SkTls>();
 export const logsSeqStore = new Store<number>();
 export const otaStore = new Store<OtaStatus>();
 export const bleStore = new Store<BleStatus>();
+/** The latest answer of skInBuild(); the shell's retries after boot update it,
+ *  so the Status card follows the nav. Undefined until the first answer. */
+export const skBuiltStore = new Store<boolean>();
 export const configChangeStore = new Store<{ ns: string; key: string; n: number }>();
 export const linkStore = new Store<"connecting" | "open" | "lost">();
 /** links from /system/info, fixed at build time. Empty ({}) once read from a

@@ -13,11 +13,15 @@ import { useEffect, useState } from "preact/hooks";
 import { App } from "./app";
 import { authStore, bootstrapAuth, connectEvents, useStore } from "./api";
 import { LoginPage } from "./pages/login";
-import { resolveRoutes, staticRoutes, type Route } from "./routes";
+import { allRoutes, resolveRoutes, staticRoutes, type Route } from "./routes";
 import "./style.css";
 
 export { registerPage, endpointExists } from "./routes";
 export type { Route } from "./routes";
+
+// Delays between further rounds of route probing while a gated page is
+// missing; a firmware that lacks the component pays three extra 404s.
+const RESOLVE_RETRY_MS = [2_000, 5_000, 10_000];
 
 // The app, or the login page, as the device says (docs/security.md). Each
 // time a session begins the app is mounted afresh — a new key on the pages'
@@ -34,7 +38,24 @@ function Root() {
     setSession((n) => n + 1);
     // Paint the pages we already know about, then swap in the full list once
     // the gated ones have answered: a nav that grows, not a blank page.
-    void resolveRoutes().then(setRoutes);
+    // espos_core starts the HTTP server before espos_sk and espos_ble register
+    // their routes, so a page loaded in that window sees a 404 for a component
+    // that is there. While a gated page is missing, ask again a few times.
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const resolve = (attempt: number) => {
+      void resolveRoutes().then((r) => {
+        if (stopped) return;
+        setRoutes(r);
+        const wait = RESOLVE_RETRY_MS[attempt];
+        if (wait !== undefined && r.length < allRoutes().length) timer = setTimeout(() => resolve(attempt + 1), wait);
+      });
+    };
+    resolve(0);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
   }, [live]);
   // Only while the very first /auth/status is in flight, and only briefly:
   // bootstrapAuth() below cannot hang for ever (its fetch is bounded), so

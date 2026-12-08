@@ -11,12 +11,13 @@
 // components behind them were in the build.
 //
 // A page can also say whether it belongs on *this* device: `available()` is
-// awaited once at startup, and the tab appears only if it resolves true. That
+// awaited when the app mounts (again, a few times, while a tab is missing),
+// and the tab appears only if it resolves true. That
 // is how the BLE page shows up on a gateway and stays out of the way on a
 // board with no Bluetooth, without the firmware having to declare anything.
 
 import type { ComponentType } from "preact";
-import { get } from "./api";
+import { endpointExists, skInBuild } from "./api";
 import { StatusPage } from "./pages/status";
 import { WifiPage } from "./pages/wifi";
 import { SignalKPage } from "./pages/signalk";
@@ -36,23 +37,16 @@ export interface Route {
   order?: number;
 }
 
-/** True when an endpoint answers at all — i.e. its component is in the build. */
-export async function endpointExists(path: string): Promise<boolean> {
-  try {
-    await get(path);
-    return true;
-  } catch (e) {
-    // A 404 means the component is absent. Anything else (a 500, a dropped
-    // connection) says nothing about that, and hiding a page because the
-    // device was momentarily busy would be worse than showing a broken one.
-    return !(e instanceof Error && "status" in e && (e as { status: number }).status === 404);
-  }
-}
+// In api.ts beside skInBuild(), which the Status page needs as well;
+// re-exported here because a firmware's pages import it from mount.ts.
+export { endpointExists };
 
 const CORE_ROUTES: Route[] = [
   { path: "/", title: "Status", page: StatusPage, order: 10 },
   { path: "/wifi", title: "WiFi", page: WifiPage, order: 20 },
-  { path: "/signalk", title: "SignalK", page: SignalKPage, order: 30 },
+  // Not on a firmware without espos_sk, such as a Zigbee coordinator, which
+  // talks to Zigbee2MQTT and not to a Signal K server.
+  { path: "/signalk", title: "SignalK", page: SignalKPage, order: 30, available: skInBuild },
   // Only on a firmware that builds espos_flow, which neither of espOS's own
   // consumers does -- the endpoint answering is the test, so no firmware has
   // to declare anything.
@@ -81,6 +75,11 @@ function merged(): Route[] {
   for (const r of CORE_ROUTES) byPath.set(r.path, r);
   for (const r of extra) byPath.set(r.path, r);
   return [...byPath.values()].sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+}
+
+/** Every page, gated or not, in display order. */
+export function allRoutes(): Route[] {
+  return merged();
 }
 
 /**

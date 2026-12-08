@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dirk Wahrheit
 // SPDX-License-Identifier: Apache-2.0
 import { useEffect, useState } from "preact/hooks";
-import { get, post, del, fetchSystemInfo, useStore, wifiStore, skStore, skWsStore, fmtDuration, fmtBytes, errText, type SystemInfo, type Coredump, type AuthStatus } from "../api";
+import { get, post, del, fetchSystemInfo, skInBuild, skBuiltStore, useStore, wifiStore, skStore, skWsStore, fmtDuration, fmtBytes, errText, type SystemInfo, type Coredump, type AuthStatus } from "../api";
 import { Badge, Row, LinksRow, Msg, useAsync, navigate } from "../app";
 
 export function StatusPage() {
@@ -9,6 +9,11 @@ export function StatusPage() {
   const sk = useStore(skStore);
   const ws = useStore(skWsStore) ?? sk?.ws;
   const info = useAsync(() => fetchSystemInfo());
+  // Undefined while asking: the card stays, as before, until the answer is no.
+  // A store, not a one-off read: a no caught while espos_sk was still starting
+  // turns into a yes when the shell probes again.
+  const skBuilt = useStore(skBuiltStore);
+  useEffect(() => { void skInBuild(); }, []);
   const [msg, setMsg] = useState("");
   const [tick, setTick] = useState(0);
   /* Empty deps on purpose: `info` comes from useAsync and is a new object every
@@ -50,7 +55,7 @@ export function StatusPage() {
           )}
         </section>
 
-        <section class="card">
+        {skBuilt !== false && <section class="card">
           <h2>SignalK <Badge kind={tokKind}>{sk?.token.state ?? "…"}</Badge></h2>
           {sk && (
             <>
@@ -67,7 +72,7 @@ export function StatusPage() {
               <div class="row"><a href="/signalk" onClick={(e) => { e.preventDefault(); navigate("/signalk"); }}>SignalK setup →</a></div>
             </>
           )}
-        </section>
+        </section>}
 
         <section class="card">
           <h2>Device {i && <Badge kind={i.reset_reason === "panic" || i.reset_reason.includes("wdt") ? "bad" : "muted"}>{i.reset_reason}</Badge>}</h2>
