@@ -251,4 +251,6 @@ Zigbee coordinator that talks to Zigbee2MQTT, shows neither the tab nor the
 SignalK card on the Status page. Both use `skInBuild()` in `src/api.ts`, which
 keeps a yes for the page's lifetime and asks again after a no, so a 404 from a
 device that is still registering its routes does not hide the page until a
-reload. No firmware declares anything for any of the three.
+reload. The Status card reads its latest answer from `skBuiltStore`, so it
+comes back with the tab when the shell asks again after boot. No firmware
+declares anything for any of the three.

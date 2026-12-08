@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dirk Wahrheit
 // SPDX-License-Identifier: Apache-2.0
 import { useEffect, useState } from "preact/hooks";
-import { get, post, del, fetchSystemInfo, skInBuild, useStore, wifiStore, skStore, skWsStore, fmtDuration, fmtBytes, errText, type SystemInfo, type Coredump, type AuthStatus } from "../api";
+import { get, post, del, fetchSystemInfo, skInBuild, skBuiltStore, useStore, wifiStore, skStore, skWsStore, fmtDuration, fmtBytes, errText, type SystemInfo, type Coredump, type AuthStatus } from "../api";
 import { Badge, Row, LinksRow, Msg, useAsync, navigate } from "../app";
 
 export function StatusPage() {
@@ -10,7 +10,10 @@ export function StatusPage() {
   const ws = useStore(skWsStore) ?? sk?.ws;
   const info = useAsync(() => fetchSystemInfo());
   // Undefined while asking: the card stays, as before, until the answer is no.
-  const skBuilt = useAsync(() => skInBuild()).data;
+  // A store, not a one-off read: a no caught while espos_sk was still starting
+  // turns into a yes when the shell probes again.
+  const skBuilt = useStore(skBuiltStore);
+  useEffect(() => { void skInBuild(); }, []);
   const [msg, setMsg] = useState("");
   const [tick, setTick] = useState(0);
   /* Empty deps on purpose: `info` comes from useAsync and is a new object every

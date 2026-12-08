@@ -99,6 +99,7 @@ let skProbe: Promise<boolean> | undefined;
 export function skInBuild(): Promise<boolean> {
   skProbe ??= endpointExists("/sk/status").then((yes) => {
     if (!yes) skProbe = undefined;
+    skBuiltStore.set(yes);
     return yes;
   });
   return skProbe;
@@ -297,6 +298,9 @@ export const skTlsStore = new Store<SkTls>();
 export const logsSeqStore = new Store<number>();
 export const otaStore = new Store<OtaStatus>();
 export const bleStore = new Store<BleStatus>();
+/** The latest answer of skInBuild(); the shell's retries after boot update it,
+ *  so the Status card follows the nav. Undefined until the first answer. */
+export const skBuiltStore = new Store<boolean>();
 export const configChangeStore = new Store<{ ns: string; key: string; n: number }>();
 export const linkStore = new Store<"connecting" | "open" | "lost">();
 /** links from /system/info, fixed at build time. Empty ({}) once read from a
