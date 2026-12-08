@@ -15,6 +15,21 @@ pull request. The `[Unreleased]` block below was written by hand before the
 switch; its entries belong to the next feature release and are folded into
 that section when it is cut.
 
+## 0.38.0 (2026-12-08)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Added
+* feat(core): serial config console with WiFi provisioning by @marcelrv in https://github.com/signalk-espOS/espOS/pull/397
+### Fixed
+* fix(wifi): raise the default connect timeout to 60 s by @dirkwa in https://github.com/signalk-espOS/espOS/pull/392
+* fix(core): cap cJSON nesting depth by @dirkwa in https://github.com/signalk-espOS/espOS/pull/399
+* fix(ui): hide signal k where the firmware has no espos_sk by @dirkwa in https://github.com/signalk-espOS/espOS/pull/394
+
+
+**Full Changelog**: https://github.com/signalk-espOS/espOS/compare/v0.37.1...v0.38.0
+
 ## 0.37.1 (2026-12-04)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
