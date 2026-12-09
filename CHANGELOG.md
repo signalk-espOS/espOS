@@ -15,6 +15,18 @@ pull request. The `[Unreleased]` block below was written by hand before the
 switch; its entries belong to the next feature release and are folded into
 that section when it is cut.
 
+## 0.39.0 (2026-12-09)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Added
+* feat(config): import what fits, with a preview by @dirkwa in https://github.com/signalk-espOS/espOS/pull/402
+* feat(wifi): add a transmit power limit and stop calling AUTH_EXPIRE a wrong password by @marcelrv in https://github.com/signalk-espOS/espOS/pull/396
+
+
+**Full Changelog**: https://github.com/signalk-espOS/espOS/compare/v0.38.0...v0.39.0
+
 ## 0.38.0 (2026-12-08)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
