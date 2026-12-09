@@ -94,8 +94,7 @@ export function ConfigPage() {
     try {
       const doc = JSON.parse(await f.text()) as unknown;
       if (!doc || typeof doc !== "object" || Array.isArray(doc)) throw new Error("not a configuration file");
-      const raw = (doc as Record<string, unknown>)["_meta"];
-      const meta = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as ConfigFileMeta : null;
+      const meta = fileMeta((doc as Record<string, unknown>)["_meta"]);
       const preview = await put<PutResult>("/config?mode=fit&dry_run=1", doc);
       const info = sysInfo.data ?? await fetchSystemInfo().catch(() => null);
       // A device without the preview applies the document instead of
@@ -182,6 +181,17 @@ export function ConfigPage() {
   );
 }
 
+/** The string members of a file's _meta, which is hand-editable text. */
+function fileMeta(raw: unknown): ConfigFileMeta | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const meta: ConfigFileMeta = {};
+  for (const k of ["app", "version", "idf_version", "schema_etag", "exported"] as const) {
+    const v = (raw as Record<string, unknown>)[k];
+    if (typeof v === "string") meta[k] = v;
+  }
+  return meta;
+}
+
 interface PendingImport { name: string; doc: unknown; meta: ConfigFileMeta | null; info: SystemInfo | null; preview: PutResult }
 
 function ImportPreview({ p, onApply, onCancel }: { p: PendingImport; onApply: () => void; onCancel: () => void }) {
@@ -195,7 +205,7 @@ function ImportPreview({ p, onApply, onCancel }: { p: PendingImport; onApply: ()
   return (
     <section class="card">
       <h2>Import {p.name}</h2>
-      {from && <p class="muted small">Exported from {from}{meta?.exported ? ` on ${new Date(meta.exported).toLocaleString()}` : ""}.</p>}
+      {from && <p class="muted small">Exported from {from}{meta?.exported && !Number.isNaN(Date.parse(meta.exported)) ? ` on ${new Date(meta.exported).toLocaleString()}` : ""}.</p>}
       {other && <div class="msg warn">This device runs {here}. Settings it does not have, or values it does not accept, are skipped and keep their current value.</div>}
       <p>{preview.changed.length ? `${preview.changed.length} setting${preview.changed.length > 1 ? "s" : ""} will change: ${preview.changed.join(", ")}` : "No setting would change."}</p>
       {(skipped.length > 0 || more > 0) && (

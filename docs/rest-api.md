@@ -149,7 +149,7 @@ Query:
 |---------------|--------|
 | `mode=strict` | the default: any problem refuses the whole document |
 | `mode=fit`    | apply every value this firmware accepts; skip unknown namespaces and keys and refused values, and list them under `skipped`. A skipped key keeps its current value. For restoring a file another firmware wrote. |
-| `dry_run=1`   | check and report exactly as the import would, write nothing; the response has `"dry_run": true` and `changed` lists what *would* change |
+| `dry_run=1`   | check and report exactly as the import would, write nothing; the response has `"dry_run": true` and `changed` lists what *would* change. `true` works too; `0` or `false` is the default, a real import |
 
 Any other value of either is `400 bad_request`.
 

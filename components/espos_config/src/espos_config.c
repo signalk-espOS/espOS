@@ -988,9 +988,7 @@ static bool valid_ns_name(const char *n)
         return false;
     }
     size_t len = strlen(n);
-    /* A leading letter, as the generator requires: an import skips the
-     * top-level "_meta" member, so a namespace may not be able to take it. */
-    if (len == 0 || len > ESPOS_CFG_NS_NAME_MAX || n[0] < 'a' || n[0] > 'z') {
+    if (len == 0 || len > ESPOS_CFG_NS_NAME_MAX) {
         return false;
     }
     for (size_t i = 0; i < len; i++) {
@@ -1029,9 +1027,12 @@ static esp_err_t validate_runtime_desc(const espos_cfg_ns_t *ns)
     if (!ns || !ns->name || !ns->title || ns->version == 0) {
         return ESP_ERR_INVALID_ARG;
     }
-    if (!valid_ns_name(ns->name)) {
-        flow_config_alarm("namespace '%s' is not 1..%d chars of [a-z0-9_]",
-                          ns->name ? ns->name : "(null)", ESPOS_CFG_NS_NAME_MAX);
+    /* A namespace also needs a leading letter, as the generator requires:
+     * an import skips the top-level "_meta" member, so no namespace may be
+     * able to take that name. Keys keep the looser rule. */
+    if (!valid_ns_name(ns->name) || ns->name[0] < 'a' || ns->name[0] > 'z') {
+        flow_config_alarm("namespace '%s' is not a letter and up to %d more chars of [a-z0-9_]",
+                          ns->name ? ns->name : "(null)", ESPOS_CFG_NS_NAME_MAX - 1);
         return ESP_ERR_INVALID_ARG;
     }
     if (ns->key_count == 0 || !ns->keys) {

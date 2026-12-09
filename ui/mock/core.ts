@@ -650,7 +650,7 @@ export function createMock(opts: MockOptions): Mock {
       let doc: Json; try { doc = JSON.parse(req.body) as Json; } catch { return err(400, "validation", "malformed JSON", { path: "" }); }
       if (!doc || typeof doc !== "object" || Array.isArray(doc)) return err(400, "validation", "expected object of namespaces", { path: "" });
       // ?mode=fit skips what does not fit and lists it; ?dry_run=1 writes
-      // nothing. The device's semantics, minus the 64-entry cap.
+      // nothing. The device's semantics, its 64-entry cap included.
       const mode = url.searchParams.get("mode") ?? "strict";
       const dryRaw = url.searchParams.get("dry_run") ?? "0";
       if (mode !== "strict" && mode !== "fit") return err(400, "bad_request", "mode is strict or fit");
@@ -668,7 +668,11 @@ export function createMock(opts: MockOptions): Mock {
           if (e) problems.push({ path: `${ns}.${k}`, message: e }); else plan.push([ns, k, v]);
         }
       }
-      if (!fit && problems.length) return err(400, "validation", problems[0]!.message, { path: problems[0]!.path, errors: problems });
+      const MAX_PROBLEMS = 64;
+      const listed = problems.slice(0, MAX_PROBLEMS);
+      const more = problems.length - listed.length;
+      if (!fit && problems.length) return err(400, "validation", problems[0]!.message, { path: problems[0]!.path, errors: listed, ...(more ? { errors_more: more } : {}) });
+      const skippedDoc = { skipped: listed, ...(more ? { skipped_more: more } : {}) };
       const before = effective();
       const saved = JSON.stringify(stored);
       const changed = [];
@@ -687,13 +691,13 @@ export function createMock(opts: MockOptions): Mock {
       if (dry) {
         for (const n of Object.keys(stored)) delete stored[n];
         Object.assign(stored, JSON.parse(saved) as typeof stored);
-        return json(200, { changed, skipped: problems, restart_required: restart, dry_run: true });
+        return json(200, { changed, ...skippedDoc, restart_required: restart, dry_run: true });
       }
       if (changed.includes("httpd.api_key")) { auth.sessions.clear(); logAndMark(authRequired() ? "I" : "W", "espos_auth", authRequired() ? "API key set: protected endpoints need Bearer or a login" : "no API key set: the REST API is open to the network"); }
       if (changed.some((c) => c.startsWith("wifi."))) wifiEval();
       if (changed.some((c) => c.startsWith("sk."))) skReselect();
       if (changed.some((c) => c.startsWith("sk."))) { if (!cfg("sk")["ws_enabled"]) wsConnect(); else if (sk.token.has_token) wsConnect(); }
-      return json(200, { changed, skipped: problems, restart_required: restart });
+      return json(200, { changed, ...skippedDoc, restart_required: restart });
     }
     // ---- wifi
     if (r === "/wifi/status" && m === "GET") return json(200, wifiStatus());
