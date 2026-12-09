@@ -15,6 +15,17 @@ pull request. The `[Unreleased]` block below was written by hand before the
 switch; its entries belong to the next feature release and are folded into
 that section when it is cut.
 
+## 0.40.0 (2026-12-09)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Added
+* feat(wifi): prefer 5 GHz access points by @dirkwa in https://github.com/signalk-espOS/espOS/pull/404
+
+
+**Full Changelog**: https://github.com/signalk-espOS/espOS/compare/v0.39.0...v0.40.0
+
 ## 0.39.0 (2026-12-09)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
