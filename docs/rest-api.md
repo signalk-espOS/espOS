@@ -177,7 +177,7 @@ refuse the document in every mode).
 
 Other statuses: `413 too_large` (body over `CONFIG_ESPOS_HTTPD_MAX_BODY`,
 default 16 KiB), `408 timeout` (body did not arrive), `503 restarting`,
-`500 write_failed`. Trailing non-whitespace after the JSON document is
+`500 write_failed` (`500 read_failed` for a dry run). Trailing non-whitespace after the JSON document is
 `400 validation` (`"malformed JSON"`).
 
 ### `GET /config/schema` — M1 · protected

@@ -285,6 +285,20 @@ TEST_CASE("import fit mode applies what fits and lists what it skipped", "[json]
     TEST_ASSERT_EQUAL_STRING("ccc", s);
     TEST_ASSERT_FALSE(espos_config_is_set(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_BLOB));
 
+    /* a duplicate whose last value is refused keeps the earlier valid one */
+    doc = "{\"t1\":{\"name\":\"dup\",\"name\":12}}";
+    TEST_ESP_OK(espos_config_import_json_ex(doc, strlen(doc), &fit, &r, NULL));
+    TEST_ESP_OK(espos_config_get_str(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_NAME, s, sizeof(s), NULL));
+    TEST_ASSERT_EQUAL_STRING("dup", s);
+    /* ...and blobs survive the shuffle */
+    doc = "{\"t1\":{\"blob\":\"AQ==\",\"count\":3,\"blob\":\"AAAAAAAAAAAAAAAA\",\"blob\":\"Ag==\"}}";
+    TEST_ESP_OK(espos_config_import_json_ex(doc, strlen(doc), &fit, &r, NULL));
+    uint8_t bb[8];
+    size_t bn = sizeof(bb);
+    TEST_ESP_OK(espos_config_get_blob(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_BLOB, bb, &bn));
+    TEST_ASSERT_EQUAL(1, bn);
+    TEST_ASSERT_EQUAL_UINT8(2, bb[0]);
+
     /* skip_invalid alone still refuses an unknown key */
     const espos_config_import_opts_t inval = { .skip_invalid = true };
     doc = "{\"t1\":{\"mode\":\"off\",\"zzz\":1}}";

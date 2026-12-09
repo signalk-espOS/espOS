@@ -370,6 +370,28 @@ static bool json_has_nul(const char *p, const char *end)
     return false;
 }
 
+/* Duplicate keys in one document: the last one wins (cJSON keeps both), so a
+ * key's earlier plan entry goes once a later one has decoded. Only then: in
+ * skip_invalid mode a later value that fails is skipped, and must not take
+ * the earlier valid one with it. `pending` says plan[*nplan] holds the new
+ * entry, which moves down with the rest. */
+static void drop_earlier(espos_config_plan_entry_t *plan, uint8_t **blobs, size_t *nplan, bool pending,
+                         const espos_cfg_ns_t *nd, const espos_cfg_key_t *kd)
+{
+    size_t total = *nplan + (pending ? 1 : 0);
+    for (size_t i = 0; i < *nplan; i++) {
+        if (plan[i].ns == nd && plan[i].key == kd) {
+            free(blobs[i]);
+            memmove(&plan[i], &plan[i + 1], (total - i - 1) * sizeof(*plan));
+            memmove(&blobs[i], &blobs[i + 1], (total - i - 1) * sizeof(*blobs));
+            blobs[total - 1] = NULL;
+            memset(&plan[total - 1], 0, sizeof(*plan));
+            (*nplan)--;
+            return;
+        }
+    }
+}
+
 esp_err_t espos_config_import_json_ex(const char *json, size_t json_len, const espos_config_import_opts_t *opts,
                                       espos_config_import_result_t *result, char **out_report_json)
 {
@@ -477,19 +499,6 @@ esp_err_t espos_config_import_json_ex(const char *json, size_t json_len, const e
                 PROBLEM(opts->ignore_unknown, nsname, kname, "unknown key");
                 continue;
             }
-            /* Duplicate keys in one document: last one wins (cJSON keeps both). */
-            for (size_t i = 0; i < nplan; i++) {
-                if (plan[i].ns == nd && plan[i].key == kd) {
-                    free(blobs[i]);
-                    blobs[i] = NULL;
-                    memmove(&plan[i], &plan[i + 1], (nplan - i - 1) * sizeof(*plan));
-                    memmove(&blobs[i], &blobs[i + 1], (nplan - i - 1) * sizeof(*blobs));
-                    nplan--;
-                    blobs[nplan] = NULL;
-                    memset(&plan[nplan], 0, sizeof(*plan));
-                    break;
-                }
-            }
             if (kd->flags & ESPOS_CFG_FLAG_READ_ONLY) {
                 /* Left untouched, like a secret echoed back as the sentinel.
                  * Rejecting instead would break the ordinary round trip: an
@@ -502,12 +511,14 @@ esp_err_t espos_config_import_json_ex(const char *json, size_t json_len, const e
             e->key = kd;
             if (cJSON_IsNull(jk)) {
                 e->reset = true;
+                drop_earlier(plan, blobs, &nplan, true, nd, kd);
                 nplan++;
                 continue;
             }
             if ((kd->flags & ESPOS_CFG_FLAG_SECRET) && cJSON_IsString(jk) && jk->valuestring &&
                 strcmp(jk->valuestring, ESPOS_CONFIG_SECRET_SENTINEL) == 0) {
                 memset(e, 0, sizeof(*e));
+                drop_earlier(plan, blobs, &nplan, false, nd, kd);
                 continue; /* redacted value echoed back: leave untouched */
             }
             char msg[80];
@@ -520,6 +531,7 @@ esp_err_t espos_config_import_json_ex(const char *json, size_t json_len, const e
                 PROBLEM(opts->skip_invalid, nsname, kname, msg);
                 continue;
             }
+            drop_earlier(plan, blobs, &nplan, true, nd, kd);
             nplan++;
         }
     }
@@ -549,7 +561,8 @@ esp_err_t espos_config_import_json_ex(const char *json, size_t json_len, const e
 
 out:
     if (err == ESP_ERR_INVALID_ARG && out_report_json && !*out_report_json) {
-        *out_report_json = make_report(false, false, result, NULL, NULL, 0, NULL, errors.n ? &errors : NULL);
+        *out_report_json =
+            make_report(false, false, result, NULL, NULL, 0, NULL, (errors.n || errors.more) ? &errors : NULL);
     }
     if (blobs) {
         for (size_t i = 0; i < leaves; i++) {

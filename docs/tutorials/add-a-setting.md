@@ -97,8 +97,8 @@ without it every write is `415`):
 ```sh
 H='Content-Type: application/json'; D=http://espos-xxxx.local/api/v1
 curl -s "$D/config?ns=light"                                    # {"light":{"multiplier":1,"offset":0,"period_ms":500,"enabled":true}}
-curl -s -X PUT -H "$H" -d '{"light":{"multiplier":2.5}}' $D/config   # {"changed":["light.multiplier"],"restart_required":false}
-curl -s -X PUT -H "$H" -d '{"light":{"period_ms":50}}' $D/config     # 400 {"error":"validation","path":"light.period_ms","message":"out of range [100,60000]"}
+curl -s -X PUT -H "$H" -d '{"light":{"multiplier":2.5}}' $D/config   # {"changed":["light.multiplier"],"skipped":[],"restart_required":false}
+curl -s -X PUT -H "$H" -d '{"light":{"period_ms":50}}' $D/config     # 400 {"error":"validation","path":"light.period_ms","message":"out of range [100,60000]","errors":[...]}
 curl -s -X PUT -H "$H" -d '{"light":{"multiplier":null}}' $D/config  # back to the default
 curl -s "$D/config/schema" | python3 -m json.tool | grep -A3 '"light"'
 ```

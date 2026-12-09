@@ -9,6 +9,9 @@ const SENTINEL = "********";
 
 export function ConfigPage() {
   const schema = useAsync(() => get<ConfigSchema>("/config/schema"));
+  // Read up front: Export has to click its link while the button press still
+  // counts as one, which a request in between can outlast.
+  const sysInfo = useAsync(() => fetchSystemInfo());
   const [cfg, setCfg] = useState<ConfigDoc | null>(null);
   const [edits, setEdits] = useState<ConfigDoc>({});
   const [msg, setMsg] = useState("");
@@ -66,16 +69,17 @@ export function ConfigPage() {
     for (const k of Object.keys(schema.data?.properties[ns]?.properties ?? {})) patch[k] = null;
     try { const r = await put<PutResult>("/config", { [ns]: patch }); setEdits((e) => { const o = { ...e }; delete o[ns]; return o; }); await load(); setOk(`Reset ${r.changed.length} setting(s).`); if (r.restart_required) setRestart(true); } catch (e) { setMsg(errText(e)); }
   }
-  async function exportJson() {
+  function exportJson() {
     if (!cfg) return;
     // Which firmware wrote the file, so an import elsewhere can say why keys
     // do not match. The device skips _meta on import.
-    const info = await fetchSystemInfo().catch(() => null);
+    const info = sysInfo.data;
     const meta: ConfigFileMeta = { exported: new Date().toISOString() };
     if (info) Object.assign(meta, { app: info.app, version: info.version, idf_version: info.idf_version, schema_etag: info.schema_etag });
     const blob = new Blob([JSON.stringify({ _meta: meta, ...cfg }, null, 2)], { type: "application/json" });
     const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "espos-config.json"; a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 0);
+    // Some browsers fetch the blob after click() returns.
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
   }
   // Import is a preview first: the device checks the file as it would import
   // it and says what would change and what it would skip, and nothing is
@@ -92,10 +96,8 @@ export function ConfigPage() {
       if (!doc || typeof doc !== "object" || Array.isArray(doc)) throw new Error("not a configuration file");
       const raw = (doc as Record<string, unknown>)["_meta"];
       const meta = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as ConfigFileMeta : null;
-      const [preview, info] = await Promise.all([
-        put<PutResult>("/config?mode=fit&dry_run=1", doc),
-        fetchSystemInfo().catch(() => null),
-      ]);
+      const preview = await put<PutResult>("/config?mode=fit&dry_run=1", doc);
+      const info = sysInfo.data ?? await fetchSystemInfo().catch(() => null);
       // A device without the preview applies the document instead of
       // checking it, so it has already been imported (or refused) as a whole.
       if (!preview.dry_run) { await load(); setOk(`Imported: ${preview.changed.length} change(s).`); if (preview.restart_required) setRestart(true); return; }
@@ -188,7 +190,8 @@ function ImportPreview({ p, onApply, onCancel }: { p: PendingImport; onApply: ()
   const more = preview.skipped_more ?? 0;
   const from = meta?.app ? `${meta.app}${meta.version ? ` ${meta.version}` : ""}` : "";
   const here = info ? `${info.app} ${info.version}` : "";
-  const other = !!from && !!here && from !== here;
+  // A field the file does not carry is unknown, not a difference.
+  const other = !!info && !!meta && ((!!meta.app && meta.app !== info.app) || (!!meta.version && meta.version !== info.version));
   return (
     <section class="card">
       <h2>Import {p.name}</h2>

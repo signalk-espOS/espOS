@@ -988,7 +988,9 @@ static bool valid_ns_name(const char *n)
         return false;
     }
     size_t len = strlen(n);
-    if (len == 0 || len > ESPOS_CFG_NS_NAME_MAX) {
+    /* A leading letter, as the generator requires: an import skips the
+     * top-level "_meta" member, so a namespace may not be able to take it. */
+    if (len == 0 || len > ESPOS_CFG_NS_NAME_MAX || n[0] < 'a' || n[0] > 'z') {
         return false;
     }
     for (size_t i = 0; i < len; i++) {
@@ -1512,7 +1514,12 @@ esp_err_t espos_config_preview_plan(const espos_config_plan_entry_t *plan, size_
     for (size_t i = 0; i < n; i++) {
         ns_state_t *nss = ns_state_for(plan[i].ns);
         if (!nss || !nss->h) {
-            continue; /* unregistered since validation: the import would skip it too */
+            /* Unregistered since validation: apply fails this entry, so the
+             * preview has to say so too rather than promise it. */
+            if (err == ESP_OK) {
+                err = ESP_ERR_NOT_FOUND;
+            }
+            continue;
         }
         espos_cfg_value_t def;
         const espos_cfg_value_t *v = &plan[i].val;

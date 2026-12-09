@@ -126,7 +126,8 @@ static esp_err_t config_put(httpd_req_t *req)
         err = espos_httpd_send_json(req, "400 Bad Request",
                                     report ? report : "{\"error\":\"validation\",\"path\":\"\",\"message\":\"invalid\"}");
     } else {
-        err = espos_httpd_send_error(req, "500 Internal Server Error", "write_failed", esp_err_to_name(err));
+        err = espos_httpd_send_error(req, "500 Internal Server Error", opts.dry_run ? "read_failed" : "write_failed",
+                                     esp_err_to_name(err));
     }
     free(report);
     return err;

@@ -329,10 +329,10 @@ single-line JSON, or text for `help`. A blank line gets no reply.
 
 ```
 config set {"net":{"hostname":"helm"}}
-#espos {"changed":["net.hostname"],"restart_required":true}
+#espos {"changed":["net.hostname"],"skipped":[],"restart_required":true}
 #espos ok
 config set {"net":{"hostname":"a-hostname-that-is-far-too-long-for-mdns"}}
-#espos {"error":"validation","path":"net.hostname","message":"longer than 32 bytes"}
+#espos {"error":"validation","path":"net.hostname","message":"longer than 32 bytes","errors":[{"path":"net.hostname","message":"longer than 32 bytes"}]}
 #espos error invalid_arg rejected, nothing written
 wifi status
 #espos {"state":"backoff","ssid":"","ip":"","rssi":0,"reason":15,"reason_text":"4-way handshake timeout (wrong password?)"}

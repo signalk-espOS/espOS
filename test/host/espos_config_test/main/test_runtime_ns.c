@@ -181,6 +181,15 @@ TEST_CASE("a duplicate or malformed descriptor fails loudly", "[runtime]")
         .key_count = 1,
     };
     TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, espos_config_register_ns(&bad_chars));
+    /* an import skips a top-level "_meta", so no namespace may be called that */
+    static const espos_cfg_ns_t leading_underscore = {
+        .name = "_meta",
+        .title = "Meta",
+        .version = 1,
+        .keys = s_rate_keys,
+        .key_count = 1,
+    };
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, espos_config_register_ns(&leading_underscore));
     /* structurally broken descriptors */
     static const espos_cfg_ns_t no_keys = { .name = "f_empty", .title = "E", .version = 1 };
     TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, espos_config_register_ns(&no_keys));
