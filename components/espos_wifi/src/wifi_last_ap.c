@@ -16,9 +16,11 @@
 
 #include <string.h>
 
-uint32_t espos_wifi_last_ap_check(const char *ssid, const uint8_t *bssid, uint8_t channel)
+uint32_t espos_wifi_last_ap_check(const char *ssid, const uint8_t *bssid, uint8_t channel,
+                                  uint8_t band_pref)
 {
-    uint32_t h = ESPOS_WIFI_LAST_AP_MAGIC ^ ((uint32_t)channel * 2654435761u);
+    uint32_t h = ESPOS_WIFI_LAST_AP_MAGIC ^ ((uint32_t)channel * 2654435761u) ^
+                 ((uint32_t)band_pref << 24);
     for (size_t i = 0; i < ESPOS_WIFI_LAST_AP_SSID_MAX && ssid[i]; i++) {
         h = (h ^ (uint8_t)ssid[i]) * 16777619u;
     }
@@ -29,7 +31,7 @@ uint32_t espos_wifi_last_ap_check(const char *ssid, const uint8_t *bssid, uint8_
 }
 
 bool espos_wifi_last_ap_usable(const espos_wifi_last_ap_t *rec, const char *ssid,
-                               uint8_t attempts_left, bool operator_pinned)
+                               uint8_t attempts_left, bool operator_pinned, uint8_t band_pref)
 {
     if (!rec || !ssid) {
         return false;
@@ -47,7 +49,12 @@ bool espos_wifi_last_ap_usable(const espos_wifi_last_ap_t *rec, const char *ssid
     }
     /* Uninitialised RTC RAM can hold anything, including a word that happens to
      * equal the magic, so the checksum is not redundant with it. */
-    if (rec->check != espos_wifi_last_ap_check(rec->ssid, rec->bssid, rec->channel)) {
+    if (rec->check != espos_wifi_last_ap_check(rec->ssid, rec->bssid, rec->channel,
+                                               rec->band_pref)) {
+        return false;
+    }
+    /* Chosen under another 5 GHz preference: scan, so the new one decides. */
+    if (rec->band_pref != band_pref) {
         return false;
     }
     if (rec->channel == 0 || rec->channel > 177) {
@@ -61,7 +68,7 @@ bool espos_wifi_last_ap_usable(const espos_wifi_last_ap_t *rec, const char *ssid
 }
 
 void espos_wifi_last_ap_store(espos_wifi_last_ap_t *rec, const char *ssid,
-                              const uint8_t *bssid, uint8_t channel)
+                              const uint8_t *bssid, uint8_t channel, uint8_t band_pref)
 {
     if (!rec || !ssid || !bssid) {
         return;
@@ -70,6 +77,7 @@ void espos_wifi_last_ap_store(espos_wifi_last_ap_t *rec, const char *ssid,
     strncpy(rec->ssid, ssid, sizeof(rec->ssid) - 1);
     memcpy(rec->bssid, bssid, 6);
     rec->channel = channel;
+    rec->band_pref = band_pref;
     rec->magic = ESPOS_WIFI_LAST_AP_MAGIC;
-    rec->check = espos_wifi_last_ap_check(rec->ssid, rec->bssid, rec->channel);
+    rec->check = espos_wifi_last_ap_check(rec->ssid, rec->bssid, rec->channel, rec->band_pref);
 }

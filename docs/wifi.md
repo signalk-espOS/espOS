@@ -99,6 +99,19 @@ them, and PMF is supported. Passwords must be 8 to 63 characters. A shorter
 one isn't valid WPA, so that slot is skipped with a warning. An empty
 password means an open network.
 
+### Two bands
+
+An ESP32-C5 that finds its SSID on both bands joins 5 GHz as long as that
+signal is at most `CONFIG_ESPOS_WIFI_RSSI_5G_ADJUSTMENT` dB weaker than the
+2.4 GHz one: 20 dB by default, twice IDF's value, and 0 to take the stronger
+signal whatever its band. 2.4 GHz is the band Bluetooth, Zigbee and older
+devices crowd. The choice is made when the device scans every channel. A
+reconnect to the last access point skips the scan and keeps its band while
+that access point stays usable ([Connect timeout](#connect-timeout)); a
+firmware with another preference scans again. A network pinned with
+`bssidN` always joins that access point. An access point with a different SSID per
+band is chosen through the network slots instead.
+
 ## Access points that keep a restarted station
 
 A device that restarts without saying goodbye (a power cut, a crash, a flash
@@ -455,18 +468,9 @@ and what its Zigbee gateway example sets.
 Sharing also slows the station's scan of every channel, which a device runs
 until it knows its access point's channel ([Connect timeout](#connect-timeout)).
 
-An ESP32-C5 that finds its SSID on both bands joins 5 GHz as long as that
-signal is at most `CONFIG_ESPOS_WIFI_RSSI_5G_ADJUSTMENT` dB weaker than the
-2.4 GHz one: 20 dB by default, twice IDF's value, and 0 to take the stronger
-signal whatever its band. 2.4 GHz is the band Bluetooth, Zigbee and older
-devices crowd, and on 5 GHz the station's own frames, and the access point's
-to it, stay off the band 802.15.4 uses. The chip still takes turns: Wi-Fi on either band
-and 802.15.4 share one radio, so 802.15.4 still hears only while Wi-Fi
-leaves the radio alone. The choice is made when the device scans every
-channel. A reconnect to the last access point skips the scan and keeps its
-band, and a network pinned with `bssidN` always joins that access point. An
-access point with a different SSID per band is chosen through the network
-slots instead.
+On a C5, an access point on 5 GHz keeps the station's own traffic off the
+band 802.15.4 uses, though the chip still takes turns: Wi-Fi on either band
+and 802.15.4 share one radio ([Two bands](#two-bands)).
 
 ## mDNS
 

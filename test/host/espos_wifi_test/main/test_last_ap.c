@@ -18,14 +18,14 @@ static espos_wifi_last_ap_t good(void)
 {
     espos_wifi_last_ap_t r;
     memset(&r, 0, sizeof(r));
-    espos_wifi_last_ap_store(&r, "MOIN", BSSID_A, 161);
+    espos_wifi_last_ap_store(&r, "MOIN", BSSID_A, 161, 20);
     return r;
 }
 
 TEST_CASE("a stored record is usable for the same SSID", "[last_ap]")
 {
     espos_wifi_last_ap_t r = good();
-    TEST_ASSERT_TRUE(espos_wifi_last_ap_usable(&r, "MOIN", 3, false));
+    TEST_ASSERT_TRUE(espos_wifi_last_ap_usable(&r, "MOIN", 3, false, 20));
     TEST_ASSERT_EQUAL_STRING("MOIN", r.ssid);
     TEST_ASSERT_EQUAL_UINT8(161, r.channel);
     TEST_ASSERT_EQUAL_UINT8_ARRAY(BSSID_A, r.bssid, 6);
@@ -37,7 +37,7 @@ TEST_CASE("an unwritten record is not usable", "[last_ap]")
      * point is that no magic was ever written. */
     espos_wifi_last_ap_t r;
     memset(&r, 0, sizeof(r));
-    TEST_ASSERT_FALSE(espos_wifi_last_ap_usable(&r, "MOIN", 3, false));
+    TEST_ASSERT_FALSE(espos_wifi_last_ap_usable(&r, "MOIN", 3, false, 20));
 }
 
 TEST_CASE("garbage that happens to carry the magic is rejected by the checksum", "[last_ap]")
@@ -48,7 +48,7 @@ TEST_CASE("garbage that happens to carry the magic is rejected by the checksum",
     espos_wifi_last_ap_t r;
     memset(&r, 0xA5, sizeof(r));
     r.magic = ESPOS_WIFI_LAST_AP_MAGIC;
-    TEST_ASSERT_FALSE(espos_wifi_last_ap_usable(&r, "MOIN", 3, false));
+    TEST_ASSERT_FALSE(espos_wifi_last_ap_usable(&r, "MOIN", 3, false, 20));
 }
 
 TEST_CASE("a record for another SSID is not usable", "[last_ap]")
@@ -56,14 +56,14 @@ TEST_CASE("a record for another SSID is not usable", "[last_ap]")
     /* Reconnecting to a different network in the list must not inherit this
      * one's BSSID -- that would pin the wrong AP entirely. */
     espos_wifi_last_ap_t r = good();
-    TEST_ASSERT_FALSE(espos_wifi_last_ap_usable(&r, "OTHER", 3, false));
+    TEST_ASSERT_FALSE(espos_wifi_last_ap_usable(&r, "OTHER", 3, false, 20));
 }
 
 TEST_CASE("an exhausted attempt budget falls back to a full scan", "[last_ap]")
 {
     espos_wifi_last_ap_t r = good();
-    TEST_ASSERT_TRUE(espos_wifi_last_ap_usable(&r, "MOIN", 1, false));
-    TEST_ASSERT_FALSE(espos_wifi_last_ap_usable(&r, "MOIN", 0, false));
+    TEST_ASSERT_TRUE(espos_wifi_last_ap_usable(&r, "MOIN", 1, false, 20));
+    TEST_ASSERT_FALSE(espos_wifi_last_ap_usable(&r, "MOIN", 0, false, 20));
 }
 
 TEST_CASE("an operator-pinned BSSID always wins over the cache", "[last_ap]")
@@ -71,7 +71,7 @@ TEST_CASE("an operator-pinned BSSID always wins over the cache", "[last_ap]")
     /* has_bssid means "only ever this BSSID". The cache must not override a
      * deliberate setting, even when it holds a perfectly good record. */
     espos_wifi_last_ap_t r = good();
-    TEST_ASSERT_FALSE(espos_wifi_last_ap_usable(&r, "MOIN", 3, true));
+    TEST_ASSERT_FALSE(espos_wifi_last_ap_usable(&r, "MOIN", 3, true, 20));
 }
 
 TEST_CASE("channel 0 and out-of-range channels are rejected", "[last_ap]")
@@ -79,13 +79,13 @@ TEST_CASE("channel 0 and out-of-range channels are rejected", "[last_ap]")
     espos_wifi_last_ap_t r = good();
     /* Re-checksummed, so these fail on the range test and not on the checksum:
      * a record can be internally consistent and still name no real channel. */
-    espos_wifi_last_ap_store(&r, "MOIN", BSSID_A, 0);
-    TEST_ASSERT_FALSE(espos_wifi_last_ap_usable(&r, "MOIN", 3, false));
-    espos_wifi_last_ap_store(&r, "MOIN", BSSID_A, 200);
-    TEST_ASSERT_FALSE(espos_wifi_last_ap_usable(&r, "MOIN", 3, false));
+    espos_wifi_last_ap_store(&r, "MOIN", BSSID_A, 0, 20);
+    TEST_ASSERT_FALSE(espos_wifi_last_ap_usable(&r, "MOIN", 3, false, 20));
+    espos_wifi_last_ap_store(&r, "MOIN", BSSID_A, 200, 20);
+    TEST_ASSERT_FALSE(espos_wifi_last_ap_usable(&r, "MOIN", 3, false, 20));
     /* 5 GHz channel 161 is the one the reporter's AP uses; 13 is 2.4 GHz. */
-    espos_wifi_last_ap_store(&r, "MOIN", BSSID_A, 13);
-    TEST_ASSERT_TRUE(espos_wifi_last_ap_usable(&r, "MOIN", 3, false));
+    espos_wifi_last_ap_store(&r, "MOIN", BSSID_A, 13, 20);
+    TEST_ASSERT_TRUE(espos_wifi_last_ap_usable(&r, "MOIN", 3, false, 20));
 }
 
 TEST_CASE("a 32-character SSID round-trips and stays NUL-terminated", "[last_ap]")
@@ -95,14 +95,31 @@ TEST_CASE("a 32-character SSID round-trips and stays NUL-terminated", "[last_ap]
     const char *max = "ABCDEFGHIJKLMNOPQRSTUVWXYZ012345"; /* 32 */
     espos_wifi_last_ap_t r;
     memset(&r, 0, sizeof(r));
-    espos_wifi_last_ap_store(&r, max, BSSID_A, 36);
+    espos_wifi_last_ap_store(&r, max, BSSID_A, 36, 20);
     TEST_ASSERT_EQUAL_size_t(32, strlen(r.ssid));
-    TEST_ASSERT_TRUE(espos_wifi_last_ap_usable(&r, max, 3, false));
+    TEST_ASSERT_TRUE(espos_wifi_last_ap_usable(&r, max, 3, false, 20));
 }
 
 TEST_CASE("a NULL record or SSID is not usable", "[last_ap]")
 {
     espos_wifi_last_ap_t r = good();
-    TEST_ASSERT_FALSE(espos_wifi_last_ap_usable(NULL, "MOIN", 3, false));
-    TEST_ASSERT_FALSE(espos_wifi_last_ap_usable(&r, NULL, 3, false));
+    TEST_ASSERT_FALSE(espos_wifi_last_ap_usable(NULL, "MOIN", 3, false, 20));
+    TEST_ASSERT_FALSE(espos_wifi_last_ap_usable(&r, NULL, 3, false, 20));
+}
+
+TEST_CASE("a record chosen under another 5 GHz preference forces a scan", "[last_ap]")
+{
+    /* The cache survives an OTA; without this a firmware that changes the
+     * preference would keep returning to the band the old one picked. */
+    espos_wifi_last_ap_t r = good();
+    TEST_ASSERT_FALSE(espos_wifi_last_ap_usable(&r, "MOIN", 3, false, 0));
+    TEST_ASSERT_FALSE(espos_wifi_last_ap_usable(&r, "MOIN", 3, false, 10));
+}
+
+TEST_CASE("a record from before the preference was kept is not usable", "[last_ap]")
+{
+    /* The previous layout's magic: its record holds no preference at all. */
+    espos_wifi_last_ap_t r = good();
+    r.magic = 0x57494641u;
+    TEST_ASSERT_FALSE(espos_wifi_last_ap_usable(&r, "MOIN", 3, false, 20));
 }

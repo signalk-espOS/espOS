@@ -138,6 +138,12 @@ static atomic_uint s_fresh_gen;
  * erase budget. */
 static RTC_NOINIT_ATTR espos_wifi_last_ap_t s_last_ap;
 
+#if CONFIG_SOC_WIFI_SUPPORT_5G
+#define BAND_PREF CONFIG_ESPOS_WIFI_RSSI_5G_ADJUSTMENT
+#else
+#define BAND_PREF 0
+#endif
+
 /* wifiStalled's "once per outage" (espos_wifi.c). RTC_NOINIT for the same
  * reason as s_last_ap, and because the health reset record is not enough: it
  * is gone after the next reset of any kind, so a co-processor watchdog restart
@@ -227,7 +233,7 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
          * tops the budget up on every attempt, so the device retries the fast
          * path forever and never falls back to the full scan that might find a
          * usable AP. Associating is not the same as working. */
-        espos_wifi_last_ap_store(&s_last_ap, link.ssid, e->bssid, e->channel);
+        espos_wifi_last_ap_store(&s_last_ap, link.ssid, e->bssid, e->channel, BAND_PREF);
         /* The state machine is not told about this association (wifi_fresh.c). */
         if (espos_wifi_fresh_pending(&s_fresh)) {
             /* The replacement (or, if the echo was lost, the next) association:
@@ -475,7 +481,7 @@ static esp_err_t p_connect(void *ctx, const espos_wifi_net_t *net)
         cfg.sta.bssid_set = true;
         memcpy(cfg.sta.bssid, net->bssid, 6);
     } else if (espos_wifi_last_ap_usable(&s_last_ap, net->ssid, s_fast_attempts_left,
-                                         net->has_bssid)) {
+                                         net->has_bssid, BAND_PREF)) {
         /* Go straight back to the AP we were last associated with on this SSID.
          * Channel AND bssid: the channel is what removes the scan, the bssid is
          * what stops WIFI_FAST_SCAN settling for a different AP in the same ESS
@@ -494,7 +500,7 @@ static esp_err_t p_connect(void *ctx, const espos_wifi_net_t *net)
 #if CONFIG_SOC_WIFI_SUPPORT_5G
     /* IDF documents 10 as the default, but the zeroed config above would
      * hand the driver 0, which never prefers 5 GHz. */
-    cfg.sta.threshold.rssi_5g_adjustment = CONFIG_ESPOS_WIFI_RSSI_5G_ADJUSTMENT;
+    cfg.sta.threshold.rssi_5g_adjustment = BAND_PREF;
 #endif
     /* With a password configured refuse open/WEP networks (WPA-PSK is the
      * floor; WPA2 and WPA3-SAE/H2E are negotiated when the AP offers them). */
