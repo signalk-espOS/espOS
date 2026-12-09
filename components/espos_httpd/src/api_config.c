@@ -49,9 +49,47 @@ static esp_err_t config_get(httpd_req_t *req)
     return err;
 }
 
+/* ?mode=fit applies what this firmware accepts and lists the rest, for a
+ * file another firmware wrote; ?dry_run=1 reports without writing. Returns
+ * false after sending a 400 for a query it cannot read. */
+static bool put_opts(httpd_req_t *req, espos_config_import_opts_t *o)
+{
+    memset(o, 0, sizeof(*o));
+    size_t qlen = httpd_req_get_url_query_len(req);
+    if (qlen == 0) {
+        return true;
+    }
+    char q[64];
+    if (qlen >= sizeof(q) || httpd_req_get_url_query_str(req, q, sizeof(q)) != ESP_OK) {
+        espos_httpd_send_error(req, "400 Bad Request", "bad_request", "query string too long");
+        return false;
+    }
+    char v[8];
+    esp_err_t e = httpd_query_key_value(q, "mode", v, sizeof(v));
+    if (e == ESP_OK && strcmp(v, "fit") == 0) {
+        o->ignore_unknown = true;
+        o->skip_invalid = true;
+    } else if (e != ESP_ERR_NOT_FOUND && !(e == ESP_OK && strcmp(v, "strict") == 0)) {
+        espos_httpd_send_error(req, "400 Bad Request", "bad_request", "mode is strict or fit");
+        return false;
+    }
+    e = httpd_query_key_value(q, "dry_run", v, sizeof(v));
+    if (e == ESP_OK && (strcmp(v, "1") == 0 || strcmp(v, "true") == 0)) {
+        o->dry_run = true;
+    } else if (e != ESP_ERR_NOT_FOUND && !(e == ESP_OK && (strcmp(v, "0") == 0 || strcmp(v, "false") == 0))) {
+        espos_httpd_send_error(req, "400 Bad Request", "bad_request", "dry_run is 1 or 0");
+        return false;
+    }
+    return true;
+}
+
 static esp_err_t config_put(httpd_req_t *req)
 {
     if (!espos_httpd_require_json(req)) {
+        return ESP_OK;
+    }
+    espos_config_import_opts_t opts;
+    if (!put_opts(req, &opts)) {
         return ESP_OK;
     }
     if (espos_httpd_restart_pending()) {
@@ -65,12 +103,24 @@ static esp_err_t config_put(httpd_req_t *req)
     }
     espos_config_import_result_t res;
     char *report = NULL;
-    err = espos_config_import_json(body, len, false, &res, &report);
+    err = espos_config_import_json_ex(body, len, &opts, &res, &report);
     free(body);
     if (err == ESP_OK) {
-        ESP_LOGI(TAG, "config updated: %u key(s) changed%s", (unsigned)res.changed,
-                 res.restart_required ? " (restart required)" : "");
-        err = espos_httpd_send_json(req, NULL, report ? report : "{\"changed\":[],\"restart_required\":false}");
+        if (!opts.dry_run) {
+            ESP_LOGI(TAG, "config updated: %u key(s) changed%s", (unsigned)res.changed,
+                     res.restart_required ? " (restart required)" : "");
+        }
+        if (report) {
+            err = espos_httpd_send_json(req, NULL, report);
+        } else if (opts.dry_run || opts.ignore_unknown || opts.skip_invalid) {
+            /* Out of memory for the report alone. A preview or a list of
+             * skipped keys that reads as empty would be a lie. */
+            err = espos_httpd_send_error(req, "500 Internal Server Error", "no_mem",
+                                         opts.dry_run ? "no memory for the report"
+                                                      : "applied, but no memory for the report");
+        } else {
+            err = espos_httpd_send_json(req, NULL, "{\"changed\":[],\"skipped\":[],\"restart_required\":false}");
+        }
     } else if (err == ESP_ERR_INVALID_ARG) {
         ESP_LOGW(TAG, "config rejected: %s: %s", res.error_path, res.error_msg);
         err = espos_httpd_send_json(req, "400 Bad Request",

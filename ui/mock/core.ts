@@ -21,7 +21,6 @@
 type Scalar = string | number | boolean | null;
 type ConfigDoc = Record<string, Record<string, Scalar>>;
 type Json = Scalar | Json[] | { [key: string]: Json };
-type JsonObject = { [key: string]: Json };
 
 interface SchemaProperty {
   type?: string;
@@ -650,32 +649,51 @@ export function createMock(opts: MockOptions): Mock {
       const bad = needJson(h); if (bad) return bad;
       let doc: Json; try { doc = JSON.parse(req.body) as Json; } catch { return err(400, "validation", "malformed JSON", { path: "" }); }
       if (!doc || typeof doc !== "object" || Array.isArray(doc)) return err(400, "validation", "expected object of namespaces", { path: "" });
+      // ?mode=fit skips what does not fit and lists it; ?dry_run=1 writes
+      // nothing. The device's semantics, minus the 64-entry cap.
+      const mode = url.searchParams.get("mode") ?? "strict";
+      const dryRaw = url.searchParams.get("dry_run") ?? "0";
+      if (mode !== "strict" && mode !== "fit") return err(400, "bad_request", "mode is strict or fit");
+      if (!["0", "1", "false", "true"].includes(dryRaw)) return err(400, "bad_request", "dry_run is 1 or 0");
+      const fit = mode === "fit";
+      const dry = dryRaw === "1" || dryRaw === "true";
+      const problems: { path: string; message: string }[] = [];
+      const plan: [string, string, unknown][] = [];
       for (const [ns, o] of Object.entries(doc)) {
-        if (!schema.properties[ns]) return err(400, "validation", `unknown namespace ${ns}`, { path: ns });
-        if (!o || typeof o !== "object") return err(400, "validation", "expected object", { path: ns });
-        for (const [k, v] of Object.entries(o)) { const e = validate(ns, k, v); if (e) return err(400, "validation", e, { path: `${ns}.${k}` }); }
+        if (ns === "_meta") continue;
+        if (!schema.properties[ns]) { problems.push({ path: ns, message: "unknown namespace" }); continue; }
+        if (!o || typeof o !== "object" || Array.isArray(o)) { problems.push({ path: ns, message: "expected object of keys" }); continue; }
+        for (const [k, v] of Object.entries(o)) {
+          const e = validate(ns, k, v);
+          if (e) problems.push({ path: `${ns}.${k}`, message: e }); else plan.push([ns, k, v]);
+        }
       }
+      if (!fit && problems.length) return err(400, "validation", problems[0]!.message, { path: problems[0]!.path, errors: problems });
       const before = effective();
+      const saved = JSON.stringify(stored);
       const changed = [];
       let restart = false;
-      // The loop above has checked every namespace is an object and every
-      // value passes validate(), which admits scalars only.
-      for (const [ns, o] of Object.entries(doc)) for (const [k, v] of Object.entries(o as JsonObject)) {
+      // Every planned value passed validate(), which admits scalars only.
+      for (const [ns, k, v] of plan) {
         if (isSecret(ns, k) && v === "********") continue;
         const dst = (stored[ns] ??= {});
         if (v === null) delete dst[k]; else dst[k] = v as Scalar;
         if (JSON.stringify(effective()[ns]?.[k]) !== JSON.stringify(before[ns]?.[k])) {
           changed.push(`${ns}.${k}`);
           if (schema.properties[ns]?.properties[k]?.["x-espos-restartRequired"]) restart = true;
-          emit("config", { ns, key: k });
-          logAndMark("I", "espos_config", `changed ${ns}.${k}`);
+          if (!dry) { emit("config", { ns, key: k }); logAndMark("I", "espos_config", `changed ${ns}.${k}`); }
         }
+      }
+      if (dry) {
+        for (const n of Object.keys(stored)) delete stored[n];
+        Object.assign(stored, JSON.parse(saved) as typeof stored);
+        return json(200, { changed, skipped: problems, restart_required: restart, dry_run: true });
       }
       if (changed.includes("httpd.api_key")) { auth.sessions.clear(); logAndMark(authRequired() ? "I" : "W", "espos_auth", authRequired() ? "API key set: protected endpoints need Bearer or a login" : "no API key set: the REST API is open to the network"); }
       if (changed.some((c) => c.startsWith("wifi."))) wifiEval();
       if (changed.some((c) => c.startsWith("sk."))) skReselect();
       if (changed.some((c) => c.startsWith("sk."))) { if (!cfg("sk")["ws_enabled"]) wsConnect(); else if (sk.token.has_token) wsConnect(); }
-      return json(200, { changed, restart_required: restart });
+      return json(200, { changed, skipped: problems, restart_required: restart });
     }
     // ---- wifi
     if (r === "/wifi/status" && m === "GET") return json(200, wifiStatus());

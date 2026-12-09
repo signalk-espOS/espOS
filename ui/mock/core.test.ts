@@ -71,6 +71,37 @@ void test("the development mock still writes", async () => {
   }
 });
 
+void test("an import previews, then applies what fits and lists the rest", async () => {
+  const mock = createMock({ schema });
+  try {
+    const doc = JSON.stringify({ _meta: { app: "other" }, nope: {}, app: { label: "fitted", mode: "off" } });
+    const put = async (q: string) => {
+      const r = await mock.handle({ method: "PUT", path: `/config${q}`, headers: json, body: doc });
+      return { status: r.status, body: JSON.parse(r.body) as { changed: string[]; skipped?: { path: string }[]; dry_run?: boolean; errors?: unknown[] } };
+    };
+    const label = async () => {
+      const r = await mock.handle({ method: "GET", path: "/config?ns=app", headers: {}, body: "" });
+      return (JSON.parse(r.body) as { app: { label: string } }).app.label;
+    };
+    const strict = await put("");
+    assert.equal(strict.status, 400);
+    assert.equal(strict.body.errors?.length, 2);
+    const dry = await put("?mode=fit&dry_run=1");
+    assert.equal(dry.status, 200);
+    assert.equal(dry.body.dry_run, true);
+    assert.deepEqual(dry.body.changed, ["app.label"]);
+    assert.deepEqual(dry.body.skipped?.map((s) => s.path), ["nope", "app.mode"]);
+    assert.equal(await label(), "espOS device");
+    const fit = await put("?mode=fit");
+    assert.deepEqual(fit.body.changed, ["app.label"]);
+    assert.equal(fit.body.dry_run, undefined);
+    assert.equal(await label(), "fitted");
+    assert.equal((await put("?mode=loose")).status, 400);
+  } finally {
+    mock.close();
+  }
+});
+
 void test("a request with a body is authenticated once, before it is read", async () => {
   const mock = createMock({ schema });
   try {

@@ -45,6 +45,12 @@ esp_err_t espos_config_apply_plan(const espos_config_plan_entry_t *plan, size_t 
                                   size_t *changed_idx, size_t *changed_count,
                                   bool *restart_required);
 
+/* What espos_config_apply_plan() would report, writing nothing: the dry run
+ * of an import. Same arguments and lock discipline. */
+esp_err_t espos_config_preview_plan(const espos_config_plan_entry_t *plan, size_t n,
+                                    size_t *changed_idx, size_t *changed_count,
+                                    bool *restart_required);
+
 /* Store lock, for callers that read several keys as one snapshot. */
 void espos_config_lock(void);
 void espos_config_unlock(void);

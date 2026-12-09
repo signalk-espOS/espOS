@@ -122,7 +122,11 @@ default and limits, and the web UI's Config page is built from it.
   value changed. Callbacks run on the caller's task without the store lock.
 * `espos_config_export_json` / `espos_config_import_json` implement the
   document semantics in `docs/rest-api.md`; import validates everything before
-  writing anything.
+  writing anything, and reports every problem rather than only the first.
+  `espos_config_import_json_ex()` takes `espos_config_import_opts_t`:
+  `ignore_unknown` and `skip_invalid` apply what fits and list the rest as
+  skipped (restoring a file written by another firmware), `dry_run` reports
+  without writing. A top-level `_meta` member is always ignored.
 * `espos_config_factory_reset()` erases the partition and re-initialises;
   the caller reboots.
 * `espos_config_register_ns()` / `espos_config_unregister_ns()` add and remove
