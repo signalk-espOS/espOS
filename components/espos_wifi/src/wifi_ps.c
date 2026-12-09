@@ -11,3 +11,16 @@ const char *espos_wifi_ps_effective(const char *configured, bool i154_coex)
     }
     return i154_coex ? "min" : (configured ? configured : "none");
 }
+
+int espos_wifi_tx_power_qdbm(int dbm)
+{
+    if (dbm <= 0) {
+        return 0;
+    }
+    if (dbm < 2) {
+        dbm = 2;
+    } else if (dbm > 20) {
+        dbm = 20;
+    }
+    return dbm * 4;
+}

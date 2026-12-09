@@ -30,6 +30,7 @@
 #include "espos_wifi_priv.h"
 #include "wifi_ps.h"
 #include "wifi_stall.h"
+#include "wifi_txp.h"
 
 static const char *TAG = "espos_wifi";
 
@@ -49,6 +50,7 @@ static struct {
     bool scanning;
     uint32_t scan_done_ms;
     TimerHandle_t cfg_debounce;
+    espos_wifi_txp_t txp;  /* wifi.tx_power on its way to the driver (wifi_txp.c) */
     /* Driver actions requested by the SM are queued under the lock and run
      * after it is released: driver calls may block on the WiFi task (or the
      * hosted RPC task), which itself needs to deliver events into the SM. */
@@ -59,6 +61,7 @@ static struct {
                ACT_PORTAL_START,
                ACT_PORTAL_STOP,
                ACT_FRESH_RECONNECT,
+               ACT_TX_POWER,
                ACT_DEINIT } type;
         espos_wifi_net_t net;
         uint32_t radio_gen;  /* radio_gen when queued */
@@ -249,6 +252,9 @@ static void queue_action(int type, const espos_wifi_net_t *net)
 {
     if (s.action_count == sizeof(s.actions) / sizeof(s.actions[0])) {
         ESP_LOGE(TAG, "action queue full; dropping oldest");
+        if (s.actions[s.action_head].type == ACT_TX_POWER) {
+            espos_wifi_txp_dropped(&s.txp); /* sent again on the stall tick */
+        }
         s.action_head = (s.action_head + 1) % (sizeof(s.actions) / sizeof(s.actions[0]));
         s.action_count--;
     }
@@ -361,11 +367,23 @@ static void stall_timer_cb(TimerHandle_t t)
     }
     lock();
     queue_stall_report_locked();
+    /* A refused or dropped transmit power limit is sent again here: writing
+     * the same value never reaches cfg_debounce_cb, which runs on changes only. */
+    if (s.drv->set_tx_power && espos_wifi_txp_tick(&s.txp)) {
+        queue_action(ACT_TX_POWER, NULL);
+    }
     unlock();
     drain();
 }
 
 /* wifi.stall_s; a non-zero value below the floor is raised to it. */
+static int load_tx_power_dbm(void)
+{
+    int32_t v = 0;
+    espos_config_get_i32(ESPOS_CFG_NS_WIFI, ESPOS_CFG_WIFI_TX_POWER, &v);
+    return (int)v;
+}
+
 static uint32_t load_stall_ms(void)
 {
     int32_t v = 1800;
@@ -514,6 +532,19 @@ static void drain_all(void)
             }
             break;
         }
+        case ACT_TX_POWER: {
+            lock();
+            int dbm = espos_wifi_txp_begin(&s.txp); /* the newest value */
+            unlock();
+            esp_err_t e = s.drv->set_tx_power(dbm);
+            /* A refusal keeps the request as it is (only a configured 0 lifts
+             * the cap) and is retried on the stall tick; the port also tries
+             * again on its own at the next radio start or portal change. */
+            lock();
+            espos_wifi_txp_done(&s.txp, dbm, e == ESP_OK);
+            unlock();
+            break;
+        }
         case ACT_DEINIT: {
             esp_err_t e = s.drv->deinit ? s.drv->deinit() : ESP_OK;
             lock();
@@ -571,8 +602,13 @@ static void cfg_debounce_cb(TimerHandle_t t)
     espos_wifi_cfg_t c;
     load_cfg(&c);
     uint32_t stall_ms = load_stall_ms();
+    int tx_power_dbm = load_tx_power_dbm();
     lock();
     s.stall.ms = stall_ms;
+    /* Applied at once, through the drainer like every other driver call. */
+    if (s.drv->set_tx_power && s.sm_ready && espos_wifi_txp_request(&s.txp, tx_power_dbm)) {
+        queue_action(ACT_TX_POWER, NULL);
+    }
     /* Only what the station connects with: a power-save or portal tweak does
      * not make the old networks any likelier to work. New networks deserve a
      * full allowance, including the one restart. */
@@ -1001,6 +1037,11 @@ esp_err_t espos_wifi_start(void)
             ESP_LOGI(TAG, "power save '%s' runs as '%s': 802.15.4 shares the radio", ps, effective);
         }
         s.drv->set_ps(effective);
+    }
+    espos_wifi_txp_init(&s.txp, load_tx_power_dbm());
+    if (s.drv->set_tx_power) {
+        /* A refusal is retried on the stall tick. */
+        espos_wifi_txp_done(&s.txp, s.txp.dbm, s.drv->set_tx_power(s.txp.dbm) == ESP_OK);
     }
 
     /* The SM sees deferred wrappers: driver calls run after the lock is

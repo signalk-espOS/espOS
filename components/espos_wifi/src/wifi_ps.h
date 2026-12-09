@@ -25,6 +25,12 @@ extern "C" {
  * pass through unchanged. */
 const char *espos_wifi_ps_effective(const char *configured, bool i154_coex);
 
+/* The limit esp_wifi_set_max_tx_power() gets for `dbm` (wifi.tx_power), in
+ * its unit of 0.25 dBm. 0 or less = no limit of ours: returns 0 and the
+ * driver default stands. 1 is raised to 2 dBm, the lowest the driver takes,
+ * and anything over 20 dBm is held to 20. */
+int espos_wifi_tx_power_qdbm(int dbm);
+
 #ifdef __cplusplus
 }
 #endif

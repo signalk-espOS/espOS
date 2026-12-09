@@ -185,6 +185,15 @@ static esp_err_t d_set_ps(const char *mode)
     return ESP_OK;
 }
 
+/* The last wifi.tx_power handed over, for tests. */
+int espos_wifi_sim_tx_power = -1;
+
+static esp_err_t d_set_tx_power(int dbm)
+{
+    espos_wifi_sim_tx_power = dbm;
+    return ESP_OK;
+}
+
 static uint32_t s_stall_latch;
 
 static const espos_wifi_driver_t k_driver = {
@@ -194,6 +203,7 @@ static const espos_wifi_driver_t k_driver = {
     .rssi = d_rssi,
     .scan_start = d_scan_start,
     .set_ps = d_set_ps,
+    .set_tx_power = d_set_tx_power,
     .portal_ip = "192.168.4.1",
     .stall_latch = &s_stall_latch,
 };

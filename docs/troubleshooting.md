@@ -139,7 +139,8 @@ Three places answer most questions before you get here:
 **It never connects; `reason: {code, text}` in `GET /api/v1/wifi/status`**
 :   | Code | Meaning |
     |---|---|
-    | `202`, `2`, `15` | Wrong password. Also seen with a password under 8 characters: WPA needs 8 to 63, so that network is skipped with a warning. |
+    | `202`, `15` | Wrong password. Also seen with a password under 8 characters: WPA needs 8 to 63, so that network is skipped with a warning. |
+    | `2` | Authentication expired: no answer from the access point reached the device (weak signal, antenna, supply, MAC filter; on WPA3 also a wrong password), or it ended a live link. |
     | `201` | The network is out of range, or hidden. |
     | `204` | The handshake timed out: weak signal. |
     | `200` | The beacon was lost: out of range, or the access point went away. |

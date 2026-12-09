@@ -33,7 +33,7 @@ const char *espos_wifi_reason_str(int reason)
     switch (reason) {
     case 0: return "";
     case 1: return "unspecified";
-    case 2: return "wrong password (auth expired)";               /* AUTH_EXPIRE */
+    case 2: return "auth expired: no answer from access point, or it ended the session"; /* AUTH_EXPIRE: our auth timed out, or the AP sent reason 2 */
     case 3: return "left the network";                            /* AUTH_LEAVE */
     case 4: return "association expired";                         /* ASSOC_EXPIRE */
     case 5: return "access point full";                           /* ASSOC_TOOMANY */

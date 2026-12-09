@@ -42,7 +42,7 @@ When a connection fails, the status says why, as `reason: {code, text}`:
 |------|------|
 | 201  | network not in range (`NO_AP_FOUND`) |
 | 202  | wrong password (`AUTH_FAIL`) |
-| 2    | wrong password (auth expired) |
+| 2    | auth expired: no answer from access point, or it ended the session (`AUTH_EXPIRE`) |
 | 15   | wrong password (4-way handshake timeout) |
 | 204  | auth timed out, weak signal? (`HANDSHAKE_TIMEOUT`) |
 | 200  | lost beacon (out of range or AP off?) |
@@ -121,6 +121,32 @@ settings change, says goodbye on its own: ESP-IDF stops WiFi in its shutdown
 handler before `esp_restart()`. The setting is for every restart that can't:
 a power cut, a crash, a reset from the flasher, and on an ESP32-P4 a restart
 by the co-processor link watchdog, whose link to the radio is already dead.
+
+## Transmit power
+
+`wifi.tx_power` caps the transmit power in dBm, for the station and the setup
+access point alike. The default `0` leaves the chip's own maximum (about
+20 dBm). Values from 2 to 20 set a cap; 1 counts as 2, the lowest the driver
+takes. A change applies at once, without a restart, and the log confirms it:
+
+```
+I (918) espos_wifi: transmit power limit 11.00 dBm
+```
+
+Setting it back to `0` lifts the cap again (`transmit power limit lifted,
+now 20.00 dBm`). The cap survives the portal coming up and going down.
+The driver can refuse a value, for example while the radio is starting; the
+log then shows `transmit power limit not set`. It is tried again at the next
+radio start or portal change, and a value refused at start-up or on a
+setting change also on a 10 s tick, for a few attempts. The setting itself
+stays as configured.
+
+A lower cap is mostly a diagnostic. The radio draws its largest current
+peaks while it transmits, and a weak supply or regulator can sag right then:
+receiving still works, so scans and RSSI look fine, but the access point never
+hears the device (`disconnected: 2`, no answer from access point) and phones
+rarely see its setup network. If a cap of 8 to 14 dBm fixes that, look at the
+supply; if nothing changes at any value, look at the board's RF path.
 
 ## Addressing
 

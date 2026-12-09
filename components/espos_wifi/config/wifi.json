@@ -61,6 +61,8 @@
     {"name": "portal_psk", "type": "string", "default": "", "maxLength": 64, "secret": true, "pattern": "^(.{8,63})?$",
      "title": "Access point password", "description": "Empty = open network. 8..63 characters for WPA2."},
     {"name": "ps_mode", "type": "string", "default": "none", "enum": ["none", "min", "max"], "title": "Power save",
-     "description": "WiFi modem power save. 'none' keeps latency lowest. A build with 802.15.4 coexistence (Zigbee, Thread) runs 'none' as 'min'.", "restart_required": true}
+     "description": "WiFi modem power save. 'none' keeps latency lowest. A build with 802.15.4 coexistence (Zigbee, Thread) runs 'none' as 'min'.", "restart_required": true},
+    {"name": "tx_power", "type": "int", "default": 0, "min": 0, "max": 20, "unit": "dBm", "title": "Transmit power limit",
+     "description": "Highest WiFi transmit power, for the station and the setup access point. 0 = the chip's default (its maximum, about 20 dBm); 1 counts as 2, the lowest the driver takes. A lower limit draws smaller current peaks and reaches less far: try 8 to 14 when the device hears the network well but the access point never answers it, or phones rarely see its setup access point, which points at a supply that sags while it transmits."}
   ]
 }

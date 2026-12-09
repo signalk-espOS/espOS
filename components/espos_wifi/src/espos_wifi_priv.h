@@ -22,6 +22,10 @@ typedef struct {
     int8_t (*rssi)(void);                        /* current STA RSSI, 0 if unknown */
     esp_err_t (*scan_start)(void);               /* results via espos_wifi_scan_done() */
     esp_err_t (*set_ps)(const char *mode);       /* "none" | "min" | "max" */
+    /* wifi.tx_power in dBm, 0 = the driver default. The port keeps it and
+     * applies it again whenever the radio restarts or changes mode. NULL =
+     * not supported. */
+    esp_err_t (*set_tx_power)(int dbm);
     const char *portal_ip;                       /* e.g. "192.168.4.1" */
     /* A word that survives every reset but a power-on (RTC_NOINIT on a
      * device): ESPOS_WIFI_STALL_LATCHED while wifiStalled is raised or held off,

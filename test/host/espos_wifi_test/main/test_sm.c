@@ -235,7 +235,7 @@ TEST_CASE("NO_AP_FOUND: backoff with countdown, then retry", "[wifi_sm]")
     TEST_ASSERT_EQUAL(0, ST()->reason);
 }
 
-TEST_CASE("AUTH_FAIL and AUTH_EXPIRE map to 'wrong password'", "[wifi_sm]")
+TEST_CASE("AUTH_FAIL maps to 'wrong password', AUTH_EXPIRE to no answer", "[wifi_sm]")
 {
     espos_wifi_cfg_t c = cfg_with("Boat", NULL);
     reset(&c);
@@ -244,7 +244,7 @@ TEST_CASE("AUTH_FAIL and AUTH_EXPIRE map to 'wrong password'", "[wifi_sm]")
     TEST_ASSERT_EQUAL_STRING("wrong password", espos_wifi_reason_str(ST()->reason));
     tick(1000);
     ev_disconnected(2);
-    TEST_ASSERT_EQUAL_STRING("wrong password (auth expired)", espos_wifi_reason_str(2));
+    TEST_ASSERT_EQUAL_STRING("auth expired: no answer from access point, or it ended the session", espos_wifi_reason_str(2));
     TEST_ASSERT_EQUAL_STRING("auth timed out, weak signal?", espos_wifi_reason_str(204));
     TEST_ASSERT_EQUAL_STRING("unknown reason", espos_wifi_reason_str(9999));
 }
