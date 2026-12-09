@@ -491,6 +491,11 @@ static esp_err_t p_connect(void *ctx, const espos_wifi_net_t *net)
      * strongest -- the behaviour every other build has had. */
     cfg.sta.scan_method = fast ? WIFI_FAST_SCAN : WIFI_ALL_CHANNEL_SCAN;
     cfg.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+#if CONFIG_SOC_WIFI_SUPPORT_5G
+    /* IDF documents 10 as the default, but the zeroed config above would
+     * hand the driver 0, which never prefers 5 GHz. */
+    cfg.sta.threshold.rssi_5g_adjustment = CONFIG_ESPOS_WIFI_RSSI_5G_ADJUSTMENT;
+#endif
     /* With a password configured refuse open/WEP networks (WPA-PSK is the
      * floor; WPA2 and WPA3-SAE/H2E are negotiated when the AP offers them). */
     cfg.sta.threshold.authmode = net->psk[0] ? WIFI_AUTH_WPA_PSK : WIFI_AUTH_OPEN;

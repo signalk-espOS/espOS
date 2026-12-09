@@ -455,6 +455,19 @@ and what its Zigbee gateway example sets.
 Sharing also slows the station's scan of every channel, which a device runs
 until it knows its access point's channel ([Connect timeout](#connect-timeout)).
 
+An ESP32-C5 that finds its SSID on both bands joins 5 GHz as long as that
+signal is at most `CONFIG_ESPOS_WIFI_RSSI_5G_ADJUSTMENT` dB weaker than the
+2.4 GHz one: 10 dB by default (IDF's value), 0 to take the stronger signal
+whatever its band. An application with Zigbee or Thread may set more: on
+5 GHz the station's own frames, and the access point's to it, stay off the
+2.4 GHz band 802.15.4 uses. The chip still takes turns: Wi-Fi on either band
+and 802.15.4 share one radio, so 802.15.4 still hears only while Wi-Fi
+leaves the radio alone. The choice is made when the device scans every
+channel. A reconnect to the last access point skips the scan and keeps its
+band, and a network pinned with `bssidN` always joins that access point. An
+access point with a different SSID per band is chosen through the network
+slots instead.
+
 ## mDNS
 
 The mDNS responder moved to [`espos_net`](net.md#mdns) along with the
