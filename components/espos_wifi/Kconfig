@@ -38,15 +38,15 @@ menu "espOS WiFi"
     config ESPOS_WIFI_RSSI_5G_ADJUSTMENT
         int "Prefer 5 GHz by up to this many dB"
         depends on SOC_WIFI_SUPPORT_5G
-        default 10
+        default 20
         range 0 100
         help
             When one SSID is on both bands, the station joins the 5 GHz
             access point as long as its signal is at most this much weaker
-            than the 2.4 GHz one. 10 is IDF's default. An application with
-            Zigbee or Thread on the same chip may raise it, because every
-            2.4 GHz Wi-Fi frame around it is noise on the 802.15.4 channel;
-            the default cannot tell, since IDF turns the 802.15.4 driver on
-            in every C5 build. 0 takes the stronger signal whatever its band.
+            than the 2.4 GHz one. 20 is twice IDF's default: 2.4 GHz is the
+            band that Bluetooth, Zigbee, Thread and every older device
+            crowd, and on a chip with 802.15.4 each 2.4 GHz Wi-Fi frame is
+            noise on its channel. Lower it where 5 GHz barely reaches the
+            device. 0 takes the stronger signal whatever its band.
 
 endmenu
