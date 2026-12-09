@@ -178,27 +178,104 @@ static void set_error(espos_config_import_result_t *r, const char *ns, const cha
     snprintf(r->error_msg, sizeof(r->error_msg), "%s", msg);
 }
 
-static char *make_report(bool ok, const espos_config_import_result_t *r,
-                         const espos_config_plan_entry_t *plan, const size_t *changed_idx, size_t nchanged)
+typedef struct {
+    char path[40];
+    char msg[80];
+} problem_t;
+
+/* Every problem in a document, not just the first: someone restoring a file
+ * from another firmware needs the whole list to decide what to do about it.
+ * Bounded, because a 16 KiB body can hold thousands of bad keys. */
+typedef struct {
+    problem_t *v;
+    size_t n;
+    size_t cap;
+    size_t more; /* not listed: past the cap, or no memory to list them */
+} problems_t;
+
+static void problem_add(problems_t *p, const char *ns, const char *key, const char *msg)
+{
+    if (p->n >= ESPOS_CONFIG_IMPORT_MAX_PROBLEMS) {
+        p->more++;
+        return;
+    }
+    if (p->n == p->cap) {
+        size_t cap = p->cap ? p->cap * 2 : 8;
+        if (cap > ESPOS_CONFIG_IMPORT_MAX_PROBLEMS) {
+            cap = ESPOS_CONFIG_IMPORT_MAX_PROBLEMS;
+        }
+        problem_t *v = realloc(p->v, cap * sizeof(*v));
+        if (!v) {
+            p->more++;
+            return;
+        }
+        p->v = v;
+        p->cap = cap;
+    }
+    problem_t *e = &p->v[p->n++];
+    if (key) {
+        snprintf(e->path, sizeof(e->path), "%s.%s", ns, key);
+    } else {
+        snprintf(e->path, sizeof(e->path), "%s", ns);
+    }
+    snprintf(e->msg, sizeof(e->msg), "%s", msg);
+}
+
+static bool add_problems(cJSON *root, const char *name, const char *more_name, const problems_t *p)
+{
+    cJSON *arr = cJSON_AddArrayToObject(root, name);
+    if (!arr) {
+        return false;
+    }
+    for (size_t i = 0; i < p->n; i++) {
+        cJSON *o = cJSON_CreateObject();
+        if (!o || !cJSON_AddItemToArray(arr, o)) {
+            cJSON_Delete(o);
+            return false;
+        }
+        if (!cJSON_AddStringToObject(o, "path", p->v[i].path) || !cJSON_AddStringToObject(o, "message", p->v[i].msg)) {
+            return false;
+        }
+    }
+    if (p->more && !cJSON_AddNumberToObject(root, more_name, (double)p->more)) {
+        return false;
+    }
+    return true;
+}
+
+static char *make_report(bool ok, bool dry_run, const espos_config_import_result_t *r,
+                         const espos_config_plan_entry_t *plan, const size_t *changed_idx, size_t nchanged,
+                         const problems_t *skipped, const problems_t *errors)
 {
     cJSON *root = cJSON_CreateObject();
     if (!root) {
         return NULL;
     }
+    bool built = true;
     if (ok) {
         cJSON *arr = cJSON_AddArrayToObject(root, "changed");
-        for (size_t i = 0; arr && i < nchanged; i++) {
+        built = arr != NULL;
+        for (size_t i = 0; built && i < nchanged; i++) {
             char path[40];
             snprintf(path, sizeof(path), "%s.%s", plan[changed_idx[i]].ns->name, plan[changed_idx[i]].key->name);
-            cJSON_AddItemToArray(arr, cJSON_CreateString(path));
+            built = cJSON_AddItemToArray(arr, cJSON_CreateString(path));
         }
-        cJSON_AddBoolToObject(root, "restart_required", r->restart_required);
+        built = built && add_problems(root, "skipped", "skipped_more", skipped) &&
+                cJSON_AddBoolToObject(root, "restart_required", r->restart_required);
+        if (built && dry_run) {
+            built = cJSON_AddBoolToObject(root, "dry_run", true) != NULL;
+        }
     } else {
-        cJSON_AddStringToObject(root, "error", "validation");
-        cJSON_AddStringToObject(root, "path", r->error_path);
-        cJSON_AddStringToObject(root, "message", r->error_msg);
+        built = cJSON_AddStringToObject(root, "error", "validation") &&
+                cJSON_AddStringToObject(root, "path", r->error_path) &&
+                cJSON_AddStringToObject(root, "message", r->error_msg);
+        if (built && errors) {
+            built = add_problems(root, "errors", "errors_more", errors);
+        }
     }
-    char *txt = cJSON_PrintUnformatted(root);
+    /* A report missing part of its list would read as "nothing else was
+     * wrong", so a short one is no report: the caller sends its fallback. */
+    char *txt = built ? cJSON_PrintUnformatted(root) : NULL;
     cJSON_Delete(root);
     return txt;
 }
@@ -293,9 +370,35 @@ static bool json_has_nul(const char *p, const char *end)
     return false;
 }
 
-esp_err_t espos_config_import_json(const char *json, size_t json_len, bool ignore_unknown,
-                                   espos_config_import_result_t *result, char **out_report_json)
+/* Duplicate keys in one document: the last one wins (cJSON keeps both), so a
+ * key's earlier plan entry goes once a later one has decoded. Only then: in
+ * skip_invalid mode a later value that fails is skipped, and must not take
+ * the earlier valid one with it. `pending` says plan[*nplan] holds the new
+ * entry, which moves down with the rest. */
+static void drop_earlier(espos_config_plan_entry_t *plan, uint8_t **blobs, size_t *nplan, bool pending,
+                         const espos_cfg_ns_t *nd, const espos_cfg_key_t *kd)
 {
+    size_t total = *nplan + (pending ? 1 : 0);
+    for (size_t i = 0; i < *nplan; i++) {
+        if (plan[i].ns == nd && plan[i].key == kd) {
+            free(blobs[i]);
+            memmove(&plan[i], &plan[i + 1], (total - i - 1) * sizeof(*plan));
+            memmove(&blobs[i], &blobs[i + 1], (total - i - 1) * sizeof(*blobs));
+            blobs[total - 1] = NULL;
+            memset(&plan[total - 1], 0, sizeof(*plan));
+            (*nplan)--;
+            return;
+        }
+    }
+}
+
+esp_err_t espos_config_import_json_ex(const char *json, size_t json_len, const espos_config_import_opts_t *opts,
+                                      espos_config_import_result_t *result, char **out_report_json)
+{
+    static const espos_config_import_opts_t strict = { 0 };
+    if (!opts) {
+        opts = &strict;
+    }
     espos_config_import_result_t local = { 0 };
     if (!result) {
         result = &local;
@@ -327,7 +430,7 @@ esp_err_t espos_config_import_json(const char *json, size_t json_len, bool ignor
     if (!root) {
         set_error(result, "", NULL, "malformed JSON");
         if (out_report_json) {
-            *out_report_json = make_report(false, result, NULL, NULL, 0);
+            *out_report_json = make_report(false, false, result, NULL, NULL, 0, NULL, NULL);
         }
         return ESP_ERR_INVALID_ARG;
     }
@@ -337,6 +440,8 @@ esp_err_t espos_config_import_json(const char *json, size_t json_len, bool ignor
     size_t *changed_idx = NULL;
     size_t nplan = 0;
     size_t leaves = 0;
+    problems_t skipped = { 0 };
+    problems_t errors = { 0 };
 
     if (!cJSON_IsObject(root)) {
         set_error(result, "", NULL, "expected object of namespaces");
@@ -358,46 +463,41 @@ esp_err_t espos_config_import_json(const char *json, size_t json_len, bool ignor
         goto out;
     }
 
+/* A problem the options let through is listed as skipped; any other refuses
+ * the document, but checking goes on so the report names all of them. */
+#define PROBLEM(skip, ns, key, msg)                    \
+    do {                                               \
+        if (skip) {                                    \
+            problem_add(&skipped, (ns), (key), (msg)); \
+        } else {                                       \
+            if (errors.n == 0 && errors.more == 0) {   \
+                set_error(result, (ns), (key), (msg)); \
+            }                                          \
+            problem_add(&errors, (ns), (key), (msg));  \
+        }                                              \
+    } while (0)
+
     /* Pass 1: validate everything, build the plan. Nothing is written yet. */
     for (cJSON *jns = root->child; jns; jns = jns->next) {
         const char *nsname = jns->string ? jns->string : "";
+        if (strcmp(nsname, "_meta") == 0) {
+            continue;
+        }
         const espos_cfg_ns_t *nd = espos_config_find_ns(nsname);
         if (!nd) {
-            if (ignore_unknown) {
-                continue;
-            }
-            set_error(result, nsname, NULL, "unknown namespace");
-            err = ESP_ERR_INVALID_ARG;
-            goto out;
+            PROBLEM(opts->ignore_unknown, nsname, NULL, "unknown namespace");
+            continue;
         }
         if (!cJSON_IsObject(jns)) {
-            set_error(result, nsname, NULL, "expected object of keys");
-            err = ESP_ERR_INVALID_ARG;
-            goto out;
+            PROBLEM(opts->skip_invalid, nsname, NULL, "expected object of keys");
+            continue;
         }
         for (cJSON *jk = jns->child; jk; jk = jk->next) {
             const char *kname = jk->string ? jk->string : "";
             const espos_cfg_key_t *kd = espos_config_find_key(nd, kname);
             if (!kd) {
-                if (ignore_unknown) {
-                    continue;
-                }
-                set_error(result, nsname, kname, "unknown key");
-                err = ESP_ERR_INVALID_ARG;
-                goto out;
-            }
-            /* Duplicate keys in one document: last one wins (cJSON keeps both). */
-            for (size_t i = 0; i < nplan; i++) {
-                if (plan[i].ns == nd && plan[i].key == kd) {
-                    free(blobs[i]);
-                    blobs[i] = NULL;
-                    memmove(&plan[i], &plan[i + 1], (nplan - i - 1) * sizeof(*plan));
-                    memmove(&blobs[i], &blobs[i + 1], (nplan - i - 1) * sizeof(*blobs));
-                    nplan--;
-                    blobs[nplan] = NULL;
-                    memset(&plan[nplan], 0, sizeof(*plan));
-                    break;
-                }
+                PROBLEM(opts->ignore_unknown, nsname, kname, "unknown key");
+                continue;
             }
             if (kd->flags & ESPOS_CFG_FLAG_READ_ONLY) {
                 /* Left untouched, like a secret echoed back as the sentinel.
@@ -411,41 +511,58 @@ esp_err_t espos_config_import_json(const char *json, size_t json_len, bool ignor
             e->key = kd;
             if (cJSON_IsNull(jk)) {
                 e->reset = true;
+                drop_earlier(plan, blobs, &nplan, true, nd, kd);
                 nplan++;
                 continue;
             }
             if ((kd->flags & ESPOS_CFG_FLAG_SECRET) && cJSON_IsString(jk) && jk->valuestring &&
                 strcmp(jk->valuestring, ESPOS_CONFIG_SECRET_SENTINEL) == 0) {
+                memset(e, 0, sizeof(*e));
+                drop_earlier(plan, blobs, &nplan, false, nd, kd);
                 continue; /* redacted value echoed back: leave untouched */
             }
             char msg[80];
             if (!decode_value(kd, jk, &e->val, &blobs[nplan], msg, sizeof(msg))) {
-                set_error(result, nsname, kname, msg);
-                err = ESP_ERR_INVALID_ARG;
-                goto out;
+                /* A blob that decoded but failed validation left its bytes
+                 * in this slot, which the next key reuses. */
+                free(blobs[nplan]);
+                blobs[nplan] = NULL;
+                memset(e, 0, sizeof(*e));
+                PROBLEM(opts->skip_invalid, nsname, kname, msg);
+                continue;
             }
+            drop_earlier(plan, blobs, &nplan, true, nd, kd);
             nplan++;
         }
     }
+#undef PROBLEM
 
-    /* Pass 2: apply under one lock. */
+    if (errors.n || errors.more) {
+        err = ESP_ERR_INVALID_ARG;
+        goto out;
+    }
+
+    /* Pass 2: apply under one lock, or only work out what would change. */
     {
         size_t nchanged = 0;
         bool restart = false;
-        err = espos_config_apply_plan(plan, nplan, changed_idx, &nchanged, &restart);
+        err = opts->dry_run ? espos_config_preview_plan(plan, nplan, changed_idx, &nchanged, &restart)
+                            : espos_config_apply_plan(plan, nplan, changed_idx, &nchanged, &restart);
         result->changed = nchanged;
         result->restart_required = restart;
         if (err != ESP_OK) {
-            set_error(result, "", NULL, "storage write failed");
-            ESP_LOGE(TAG, "import: partial write failure (%s)", esp_err_to_name(err));
+            set_error(result, "", NULL, opts->dry_run ? "storage read failed" : "storage write failed");
+            ESP_LOGE(TAG, "import: %s (%s)", opts->dry_run ? "dry run failed" : "partial write failure",
+                     esp_err_to_name(err));
         } else if (out_report_json) {
-            *out_report_json = make_report(true, result, plan, changed_idx, nchanged);
+            *out_report_json = make_report(true, opts->dry_run, result, plan, changed_idx, nchanged, &skipped, NULL);
         }
     }
 
 out:
     if (err == ESP_ERR_INVALID_ARG && out_report_json && !*out_report_json) {
-        *out_report_json = make_report(false, result, NULL, NULL, 0);
+        *out_report_json =
+            make_report(false, false, result, NULL, NULL, 0, NULL, (errors.n || errors.more) ? &errors : NULL);
     }
     if (blobs) {
         for (size_t i = 0; i < leaves; i++) {
@@ -455,8 +572,17 @@ out:
     free(blobs);
     free(plan);
     free(changed_idx);
+    free(skipped.v);
+    free(errors.v);
     cJSON_Delete(root);
     return err;
+}
+
+esp_err_t espos_config_import_json(const char *json, size_t json_len, bool ignore_unknown,
+                                   espos_config_import_result_t *result, char **out_report_json)
+{
+    const espos_config_import_opts_t opts = { .ignore_unknown = ignore_unknown };
+    return espos_config_import_json_ex(json, json_len, &opts, result, out_report_json);
 }
 
 /* ------------------------------------------------------------------ schema */

@@ -136,30 +136,48 @@ Body: same shape as `GET`, **partial documents allowed**. Semantics:
 | key absent                       | untouched                                 |
 | secret key set to `"********"`   | untouched                                 |
 | unknown namespace or key         | `400`, nothing written                    |
+| top-level `_meta`                | ignored (the web UI's export puts the firmware it came from there) |
 
 The whole document is validated first; on any validation error **nothing is
 written**. (A storage failure while applying an already-validated document
 is reported as `500 write_failed`; keys before the failing one may have been
 written.)
 
+Query:
+
+| Parameter     | Effect |
+|---------------|--------|
+| `mode=strict` | the default: any problem refuses the whole document |
+| `mode=fit`    | apply every value this firmware accepts; skip unknown namespaces and keys and refused values, and list them under `skipped`. A skipped key keeps its current value. For restoring a file another firmware wrote. |
+| `dry_run=1`   | check and report exactly as the import would, write nothing; the response has `"dry_run": true` and `changed` lists what *would* change. `true` works too; `0` or `false` is the default, a real import |
+
+Any other value of either is `400 bad_request`.
+
 Success `200`:
 ```json
-{"changed": ["app.interval_ms", "httpd.port"], "restart_required": true}
+{"changed": ["app.interval_ms", "httpd.port"], "skipped": [], "restart_required": true}
 ```
 `changed` lists keys whose *effective* value changed (writing the current
 value is not a change). `restart_required` is true if any changed key is
-flagged `restart_required` in its descriptor.
+flagged `restart_required` in its descriptor. `skipped` lists what
+`mode=fit` left out, `{"path": "sk.scheme", "message": "not an allowed value"}`
+per entry; past 64 entries the rest are only counted, in `skipped_more`.
 
 Failure `400`:
 ```json
-{"error": "validation", "path": "app.interval_ms", "message": "out of range [100,60000]"}
+{"error": "validation", "path": "app.interval_ms", "message": "out of range [100,60000]",
+ "errors": [{"path": "app.interval_ms", "message": "out of range [100,60000]"},
+            {"path": "app.nope", "message": "unknown key"}]}
 ```
-`path` is `"<ns>.<key>"`, `"<ns>"`, or `""` for document-level errors
-(`"malformed JSON"`, `"expected object of namespaces"`).
+`errors` lists every problem in the document (64 at most, the rest counted
+in `errors_more`); `path` and `message` repeat the first. `path` is
+`"<ns>.<key>"`, `"<ns>"`, or `""` for document-level errors (`"malformed
+JSON"`, `"expected object of namespaces"`, which have no `errors` list and
+refuse the document in every mode).
 
 Other statuses: `413 too_large` (body over `CONFIG_ESPOS_HTTPD_MAX_BODY`,
 default 16 KiB), `408 timeout` (body did not arrive), `503 restarting`,
-`500 write_failed`. Trailing non-whitespace after the JSON document is
+`500 write_failed` (`500 read_failed` for a dry run). Trailing non-whitespace after the JSON document is
 `400 validation` (`"malformed JSON"`).
 
 ### `GET /config/schema` — M1 · protected

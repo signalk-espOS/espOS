@@ -2,13 +2,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Generic settings editor rendered from the JSON Schema (GET /config/schema).
 import { useEffect, useMemo, useState } from "preact/hooks";
-import { get, put, post, useStore, configChangeStore, errText, randomKey, text, toDisplay, fromDisplay, type ConfigDoc, type ConfigSchema, type JsonSchemaProp, type PutResult } from "../api";
+import { get, put, post, useStore, configChangeStore, errText, fetchSystemInfo, randomKey, text, toDisplay, fromDisplay, type ConfigDoc, type ConfigFileMeta, type ConfigSchema, type JsonSchemaProp, type PutResult, type SystemInfo } from "../api";
 import { Msg, useAsync } from "../app";
 
 const SENTINEL = "********";
 
 export function ConfigPage() {
   const schema = useAsync(() => get<ConfigSchema>("/config/schema"));
+  // Read up front: Export has to click its link while the button press still
+  // counts as one, which a request in between can outlast.
+  const sysInfo = useAsync(() => fetchSystemInfo());
   const [cfg, setCfg] = useState<ConfigDoc | null>(null);
   const [edits, setEdits] = useState<ConfigDoc>({});
   const [msg, setMsg] = useState("");
@@ -17,6 +20,7 @@ export function ConfigPage() {
   const [restart, setRestart] = useState(false);
   const [ns, setNs] = useState<string>(location.hash.slice(1));
   const [group, setGroup] = useState<string>("");
+  const [pending, setPending] = useState<PendingImport | null>(null);
   const remote = useStore(configChangeStore);
 
   const load = () => get<ConfigDoc>("/config").then(setCfg, (e: unknown) => setMsg(errText(e)));
@@ -66,18 +70,49 @@ export function ConfigPage() {
     try { const r = await put<PutResult>("/config", { [ns]: patch }); setEdits((e) => { const o = { ...e }; delete o[ns]; return o; }); await load(); setOk(`Reset ${r.changed.length} setting(s).`); if (r.restart_required) setRestart(true); } catch (e) { setMsg(errText(e)); }
   }
   function exportJson() {
-    const blob = new Blob([JSON.stringify(cfg, null, 2)], { type: "application/json" });
+    if (!cfg) return;
+    // Which firmware wrote the file, so an import elsewhere can say why keys
+    // do not match. The device skips _meta on import.
+    const info = sysInfo.data;
+    const meta: ConfigFileMeta = { exported: new Date().toISOString() };
+    if (info) Object.assign(meta, { app: info.app, version: info.version, idf_version: info.idf_version, schema_etag: info.schema_etag });
+    const blob = new Blob([JSON.stringify({ _meta: meta, ...cfg }, null, 2)], { type: "application/json" });
     const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "espos-config.json"; a.click();
+    // Some browsers fetch the blob after click() returns.
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
   }
+  // Import is a preview first: the device checks the file as it would import
+  // it and says what would change and what it would skip, and nothing is
+  // written until that has been seen. A file from another firmware then
+  // restores what fits instead of being refused for one stale key.
   async function importJson(e: Event) {
-    const f = (e.target as HTMLInputElement).files?.[0];
+    const input = e.target as HTMLInputElement;
+    const f = input.files?.[0];
+    input.value = "";
     if (!f) return;
+    setMsg(""); setOk(""); setErrPath(""); setPending(null);
     try {
-      const doc = JSON.parse(await f.text()) as ConfigDoc;
-      const r = await put<PutResult>("/config", doc);
-      await load(); setOk(`Imported: ${r.changed.length} change(s).`); if (r.restart_required) setRestart(true);
+      const doc = JSON.parse(await f.text()) as unknown;
+      if (!doc || typeof doc !== "object" || Array.isArray(doc)) throw new Error("not a configuration file");
+      const meta = fileMeta((doc as Record<string, unknown>)["_meta"]);
+      const preview = await put<PutResult>("/config?mode=fit&dry_run=1", doc);
+      const info = sysInfo.data ?? await fetchSystemInfo().catch(() => null);
+      // A device without the preview applies the document instead of
+      // checking it, so it has already been imported (or refused) as a whole.
+      if (!preview.dry_run) { await load(); setOk(`Imported: ${preview.changed.length} change(s).`); if (preview.restart_required) setRestart(true); return; }
+      setPending({ name: f.name, doc, meta, info, preview });
     } catch (err) { setMsg(errText(err)); }
-    (e.target as HTMLInputElement).value = "";
+  }
+  async function applyImport() {
+    if (!pending) return;
+    try {
+      const r = await put<PutResult>("/config?mode=fit", pending.doc);
+      setPending(null);
+      await load();
+      const skipped = (r.skipped?.length ?? 0) + (r.skipped_more ?? 0);
+      setOk(`Imported: ${r.changed.length} change(s)${skipped ? `, ${skipped} skipped` : ""}.`);
+      if (r.restart_required) setRestart(true);
+    } catch (err) { setMsg(errText(err)); }
   }
 
   const nsSchema = schema.data?.properties[ns];
@@ -115,6 +150,7 @@ export function ConfigPage() {
       </div>
       <Msg text={msg} />
       <Msg text={ok} kind="ok" />
+      {pending && <ImportPreview p={pending} onApply={() => void applyImport()} onCancel={() => setPending(null)} />}
       {restart && <div class="msg warn row spread"><span>A changed setting takes effect after a reboot.</span><button onClick={reboot}>Reboot now</button></div>}
       {nsSchema && cfg && (
         <section class="card">
@@ -142,6 +178,51 @@ export function ConfigPage() {
         </section>
       )}
     </>
+  );
+}
+
+/** The string members of a file's _meta, which is hand-editable text. */
+function fileMeta(raw: unknown): ConfigFileMeta | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const meta: ConfigFileMeta = {};
+  for (const k of ["app", "version", "idf_version", "schema_etag", "exported"] as const) {
+    const v = (raw as Record<string, unknown>)[k];
+    if (typeof v === "string") meta[k] = v;
+  }
+  return meta;
+}
+
+interface PendingImport { name: string; doc: unknown; meta: ConfigFileMeta | null; info: SystemInfo | null; preview: PutResult }
+
+function ImportPreview({ p, onApply, onCancel }: { p: PendingImport; onApply: () => void; onCancel: () => void }) {
+  const { meta, info, preview } = p;
+  const skipped = preview.skipped ?? [];
+  const more = preview.skipped_more ?? 0;
+  const from = meta?.app ? `${meta.app}${meta.version ? ` ${meta.version}` : ""}` : "";
+  const here = info ? `${info.app} ${info.version}` : "";
+  // A field the file does not carry is unknown, not a difference.
+  const other = !!info && !!meta && ((!!meta.app && meta.app !== info.app) || (!!meta.version && meta.version !== info.version));
+  return (
+    <section class="card">
+      <h2>Import {p.name}</h2>
+      {from && <p class="muted small">Exported from {from}{meta?.exported && !Number.isNaN(Date.parse(meta.exported)) ? ` on ${new Date(meta.exported).toLocaleString()}` : ""}.</p>}
+      {other && <div class="msg warn">This device runs {here}. Settings it does not have, or values it does not accept, are skipped and keep their current value.</div>}
+      <p>{preview.changed.length ? `${preview.changed.length} setting${preview.changed.length > 1 ? "s" : ""} will change: ${preview.changed.join(", ")}` : "No setting would change."}</p>
+      {(skipped.length > 0 || more > 0) && (
+        <>
+          <p>{skipped.length + more} will be skipped:</p>
+          <ul class="small">
+            {skipped.map((s, i) => <li key={i}><span class="mono">{s.path}</span>: {s.message}</li>)}
+            {more > 0 && <li>and {more} more</li>}
+          </ul>
+        </>
+      )}
+      {preview.restart_required && <p class="muted small">A changed setting takes effect after a reboot.</p>}
+      <div class="row">
+        <button class="primary" disabled={!preview.changed.length} onClick={onApply}>Import</button>
+        <button onClick={onCancel}>Cancel</button>
+      </div>
+    </section>
   );
 }
 

@@ -262,6 +262,42 @@ typedef struct {
 esp_err_t espos_config_import_json(const char *json, size_t json_len, bool ignore_unknown,
                                    espos_config_import_result_t *result, char **out_report_json);
 
+/** How espos_config_import_json_ex() treats a document that does not fit. */
+typedef struct {
+    /** Skip namespaces and keys this firmware does not declare instead of
+     *  refusing the document. */
+    bool ignore_unknown;
+    /** Skip a value this firmware refuses (type, enum, range, length) instead
+     *  of refusing the document; the key keeps its current value. */
+    bool skip_invalid;
+    /** Check and report as an import would, but write nothing. `changed`
+     *  lists what the import would change. */
+    bool dry_run;
+} espos_config_import_opts_t;
+
+/** Most problems a report lists; past it, only their number is reported. */
+#define ESPOS_CONFIG_IMPORT_MAX_PROBLEMS 64
+
+/**
+ * espos_config_import_json() with options, for restoring a file written by
+ * another firmware: with ignore_unknown and skip_invalid it applies every
+ * value that fits and lists the rest, so one stale key no longer costs the
+ * whole restore.
+ *
+ * Every problem is collected, not just the first. The report is
+ *   {"changed":[...],"skipped":[{"path":"ns.key","message":"..."}],
+ *    "restart_required":false}
+ * on success, with "skipped_more":N past ESPOS_CONFIG_IMPORT_MAX_PROBLEMS and
+ * "dry_run":true for a dry run. A refused document gives
+ *   {"error":"validation","path":"...","message":"...","errors":[...]}
+ * where path and message repeat the first entry of errors (and result->error_*).
+ * A top-level "_meta" member is ignored in every mode: the web UI writes the
+ * firmware a file came from there, and no namespace name can start with "_".
+ * opts == NULL behaves as espos_config_import_json(..., false, ...).
+ */
+esp_err_t espos_config_import_json_ex(const char *json, size_t json_len, const espos_config_import_opts_t *opts,
+                                      espos_config_import_result_t *result, char **out_report_json);
+
 #ifdef __cplusplus
 }
 #endif

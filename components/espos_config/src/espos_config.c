@@ -523,10 +523,8 @@ static esp_err_t write_locked(ns_state_t *nss, const espos_cfg_key_t *key,
 }
 
 /* Erase one key. Lock held. */
-static esp_err_t reset_locked(ns_state_t *nss, const espos_cfg_key_t *key, bool *changed)
+static espos_cfg_value_t default_value(const espos_cfg_key_t *key)
 {
-    /* Changed iff a stored value differs from the default; equivalently the
-     * effective value != default. Compute by comparing against the default. */
     espos_cfg_value_t def = { .type = key->type };
     switch (key->type) {
     case ESPOS_CFG_TYPE_BOOL: def.v.b = key->def.b; break;
@@ -538,6 +536,14 @@ static esp_err_t reset_locked(ns_state_t *nss, const espos_cfg_key_t *key, bool 
         def.v.blob.len = 0;
         break;
     }
+    return def;
+}
+
+static esp_err_t reset_locked(ns_state_t *nss, const espos_cfg_key_t *key, bool *changed)
+{
+    /* Changed iff a stored value differs from the default; equivalently the
+     * effective value != default. Compute by comparing against the default. */
+    espos_cfg_value_t def = default_value(key);
     bool eq = false;
     esp_err_t err = value_equals_effective(nss->desc, key, &def, &eq);
     if (err != ESP_OK) {
@@ -1021,9 +1027,12 @@ static esp_err_t validate_runtime_desc(const espos_cfg_ns_t *ns)
     if (!ns || !ns->name || !ns->title || ns->version == 0) {
         return ESP_ERR_INVALID_ARG;
     }
-    if (!valid_ns_name(ns->name)) {
-        flow_config_alarm("namespace '%s' is not 1..%d chars of [a-z0-9_]",
-                          ns->name ? ns->name : "(null)", ESPOS_CFG_NS_NAME_MAX);
+    /* A namespace also needs a leading letter, as the generator requires:
+     * an import skips the top-level "_meta" member, so no namespace may be
+     * able to take that name. Keys keep the looser rule. */
+    if (!valid_ns_name(ns->name) || ns->name[0] < 'a' || ns->name[0] > 'z') {
+        flow_config_alarm("namespace '%s' is not a letter and up to %d more chars of [a-z0-9_]",
+                          ns->name ? ns->name : "(null)", ESPOS_CFG_NS_NAME_MAX - 1);
         return ESP_ERR_INVALID_ARG;
     }
     if (ns->key_count == 0 || !ns->keys) {
@@ -1489,6 +1498,52 @@ esp_err_t espos_config_apply_plan(const espos_config_plan_entry_t *plan, size_t 
     for (size_t i = 0; i < nchanged; i++) {
         notify(plan[changed_idx[i]].ns, plan[changed_idx[i]].key);
     }
+    *changed_count = nchanged;
+    *restart_required = restart;
+    return err;
+}
+
+esp_err_t espos_config_preview_plan(const espos_config_plan_entry_t *plan, size_t n,
+                                    size_t *changed_idx, size_t *changed_count,
+                                    bool *restart_required)
+{
+    CHECK_INITED();
+    esp_err_t err = ESP_OK;
+    size_t nchanged = 0;
+    bool restart = false;
+    cfg_lock();
+    for (size_t i = 0; i < n; i++) {
+        ns_state_t *nss = ns_state_for(plan[i].ns);
+        if (!nss || !nss->h) {
+            /* Unregistered since validation: apply fails this entry, so the
+             * preview has to say so too rather than promise it. */
+            if (err == ESP_OK) {
+                err = ESP_ERR_NOT_FOUND;
+            }
+            continue;
+        }
+        espos_cfg_value_t def;
+        const espos_cfg_value_t *v = &plan[i].val;
+        if (plan[i].reset) {
+            def = default_value(plan[i].key);
+            v = &def;
+        }
+        bool eq = false;
+        esp_err_t e = value_equals_effective(nss->desc, plan[i].key, v, &eq);
+        if (e != ESP_OK) {
+            if (err == ESP_OK) {
+                err = e;
+            }
+            continue;
+        }
+        if (!eq) {
+            changed_idx[nchanged++] = i;
+            if (plan[i].key->flags & ESPOS_CFG_FLAG_RESTART_REQUIRED) {
+                restart = true;
+            }
+        }
+    }
+    cfg_unlock();
     *changed_count = nchanged;
     *restart_required = restart;
     return err;

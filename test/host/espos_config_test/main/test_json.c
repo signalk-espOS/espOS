@@ -1,5 +1,6 @@
 /* SPDX-FileCopyrightText: 2026 Dirk Wahrheit */
 /* SPDX-License-Identifier: Apache-2.0 */
+#include <stdio.h>
 #include <stdlib.h>
 #include "cJSON.h"
 #include "test_common.h"
@@ -99,7 +100,7 @@ TEST_CASE("secrets are redacted on export and the sentinel is ignored on import"
     char *rep = NULL;
     TEST_ESP_OK(espos_config_import_json(doc, strlen(doc), false, &r, &rep));
     TEST_ASSERT_EQUAL(1, r.changed);
-    TEST_ASSERT_EQUAL_STRING("{\"changed\":[\"sec.public\"],\"restart_required\":false}", rep);
+    TEST_ASSERT_EQUAL_STRING("{\"changed\":[\"sec.public\"],\"skipped\":[],\"restart_required\":false}", rep);
     free(rep);
     char s[33];
     TEST_ESP_OK(espos_config_get_str(ESPOS_CFG_NS_SEC, ESPOS_CFG_SEC_PASSWORD, s, sizeof(s), NULL));
@@ -231,6 +232,146 @@ TEST_CASE("import rejects invalid documents and writes nothing", "[json]")
     fixture_teardown(m);
 }
 
+TEST_CASE("import reports every problem, not just the first", "[json]")
+{
+    espos_config_mem_t *m = fixture_setup();
+    espos_config_import_result_t r;
+    char *rep = NULL;
+    const char *doc = "{\"zzz\":{\"a\":1},\"t1\":{\"count\":9,\"mode\":\"off\",\"zzz\":1},\"mig\":{\"speed_ms\":-1}}";
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, espos_config_import_json(doc, strlen(doc), false, &r, &rep));
+    /* the first one stays where the old single-error contract put it */
+    TEST_ASSERT_EQUAL_STRING("zzz", r.error_path);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(rep, "\"path\":\"zzz\",\"message\":\"unknown namespace\",\"errors\":["), rep);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(rep, "{\"path\":\"t1.mode\",\"message\":\"not an allowed value\"}"), rep);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(rep, "{\"path\":\"t1.zzz\",\"message\":\"unknown key\"}"), rep);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(rep, "{\"path\":\"mig.speed_ms\""), rep);
+    free(rep);
+    TEST_ASSERT_FALSE(espos_config_is_set(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT));
+    fixture_teardown(m);
+}
+
+TEST_CASE("import fit mode applies what fits and lists what it skipped", "[json]")
+{
+    espos_config_mem_t *m = fixture_setup();
+    change_rec_t rec = { 0 };
+    TEST_ESP_OK(espos_config_subscribe(rec_cb, &rec));
+    TEST_ESP_OK(espos_config_set_str(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_MODE, "ccc"));
+    rec.count = 0;
+    const espos_config_import_opts_t fit = { .ignore_unknown = true, .skip_invalid = true };
+    espos_config_import_result_t r;
+    char *rep = NULL;
+    /* what a file from another firmware looks like: a namespace this one
+     * lacks, a key it lacks, an enum value it lacks, a blob it cannot hold */
+    const char *doc = "{\"_meta\":{\"app\":\"x\"},\"zzz\":{\"a\":1},\"q\":7,"
+                      "\"t1\":{\"count\":9,\"mode\":\"off\",\"zzz\":1,\"blob\":\"AAAAAAAAAAAAAAAA\",\"name\":\"ok\"},"
+                      "\"mig\":5}";
+    TEST_ESP_OK(espos_config_import_json_ex(doc, strlen(doc), &fit, &r, &rep));
+    TEST_ASSERT_EQUAL(2, r.changed);
+    TEST_ASSERT_TRUE(r.restart_required);
+    TEST_ASSERT_EQUAL(2, rec.count);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(rep, "\"changed\":[\"t1.count\",\"t1.name\"]"), rep);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(rep, "{\"path\":\"zzz\",\"message\":\"unknown namespace\"}"), rep);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(rep, "{\"path\":\"q\",\"message\":\"unknown namespace\"}"), rep);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(rep, "{\"path\":\"t1.mode\",\"message\":\"not an allowed value\"}"), rep);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(rep, "{\"path\":\"t1.zzz\",\"message\":\"unknown key\"}"), rep);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(rep, "{\"path\":\"t1.blob\",\"message\":\"longer than 8"), rep);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(rep, "{\"path\":\"mig\",\"message\":\"expected object of keys\"}"), rep);
+    TEST_ASSERT_NULL_MESSAGE(strstr(rep, "_meta"), rep);
+    TEST_ASSERT_NULL_MESSAGE(strstr(rep, "dry_run"), rep);
+    free(rep);
+    /* a skipped value keeps what was there */
+    char s[8];
+    TEST_ESP_OK(espos_config_get_str(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_MODE, s, sizeof(s), NULL));
+    TEST_ASSERT_EQUAL_STRING("ccc", s);
+    TEST_ASSERT_FALSE(espos_config_is_set(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_BLOB));
+
+    /* a duplicate whose last value is refused keeps the earlier valid one */
+    doc = "{\"t1\":{\"name\":\"dup\",\"name\":12}}";
+    TEST_ESP_OK(espos_config_import_json_ex(doc, strlen(doc), &fit, &r, NULL));
+    TEST_ESP_OK(espos_config_get_str(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_NAME, s, sizeof(s), NULL));
+    TEST_ASSERT_EQUAL_STRING("dup", s);
+    /* ...and blobs survive the shuffle */
+    doc = "{\"t1\":{\"blob\":\"AQ==\",\"count\":3,\"blob\":\"AAAAAAAAAAAAAAAA\",\"blob\":\"Ag==\"}}";
+    TEST_ESP_OK(espos_config_import_json_ex(doc, strlen(doc), &fit, &r, NULL));
+    uint8_t bb[8];
+    size_t bn = sizeof(bb);
+    TEST_ESP_OK(espos_config_get_blob(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_BLOB, bb, &bn));
+    TEST_ASSERT_EQUAL(1, bn);
+    TEST_ASSERT_EQUAL_UINT8(2, bb[0]);
+
+    /* skip_invalid alone still refuses an unknown key */
+    const espos_config_import_opts_t inval = { .skip_invalid = true };
+    doc = "{\"t1\":{\"mode\":\"off\",\"zzz\":1}}";
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, espos_config_import_json_ex(doc, strlen(doc), &inval, &r, NULL));
+    TEST_ASSERT_EQUAL_STRING("t1.zzz", r.error_path);
+    /* _meta is ignored in strict mode as well, so an exported file stays importable */
+    doc = "{\"_meta\":{\"app\":\"x\",\"version\":\"1\"}}";
+    TEST_ESP_OK(espos_config_import_json(doc, strlen(doc), false, &r, NULL));
+    fixture_teardown(m);
+}
+
+TEST_CASE("import dry run reports what would change and writes nothing", "[json]")
+{
+    espos_config_mem_t *m = fixture_setup();
+    change_rec_t rec = { 0 };
+    TEST_ESP_OK(espos_config_subscribe(rec_cb, &rec));
+    TEST_ESP_OK(espos_config_set_i32(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_ANY_INT, 5));
+    rec.count = 0;
+    const espos_config_import_opts_t dry = { .ignore_unknown = true, .skip_invalid = true, .dry_run = true };
+    espos_config_import_result_t r;
+    char *rep = NULL;
+    const char *doc = "{\"t1\":{\"count\":9,\"flag\":true,\"any_int\":null,\"mode\":\"off\"}}";
+    TEST_ESP_OK(espos_config_import_json_ex(doc, strlen(doc), &dry, &r, &rep));
+    TEST_ASSERT_EQUAL(2, r.changed); /* flag:true is its current value */
+    TEST_ASSERT_TRUE(r.restart_required);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(rep, "\"changed\":[\"t1.count\",\"t1.any_int\"]"), rep);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(rep, "\"t1.mode\""), rep);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(rep, "\"dry_run\":true"), rep);
+    free(rep);
+    TEST_ASSERT_EQUAL(0, rec.count);
+    TEST_ASSERT_FALSE(espos_config_is_set(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT));
+    TEST_ASSERT_TRUE(espos_config_is_set(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_ANY_INT));
+
+    /* strict dry run refuses exactly what the import would */
+    const espos_config_import_opts_t strict_dry = { .dry_run = true };
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, espos_config_import_json_ex(doc, strlen(doc), &strict_dry, &r, NULL));
+    TEST_ASSERT_EQUAL_STRING("t1.mode", r.error_path);
+
+    /* a write fault does not touch a dry run, which only reads */
+    espos_config_mem_set_write_fault(m, ESP_ERR_NO_MEM);
+    TEST_ESP_OK(espos_config_import_json_ex(doc, strlen(doc), &dry, &r, NULL));
+    espos_config_mem_set_write_fault(m, ESP_OK);
+    fixture_teardown(m);
+}
+
+TEST_CASE("import caps the problem list and counts the rest", "[json]")
+{
+    espos_config_mem_t *m = fixture_setup();
+    /* more unknown namespaces than the report lists */
+    size_t n = ESPOS_CONFIG_IMPORT_MAX_PROBLEMS + 5;
+    char *doc = malloc(n * 12 + 4);
+    TEST_ASSERT_NOT_NULL(doc);
+    char *p = doc;
+    *p++ = '{';
+    for (size_t i = 0; i < n; i++) {
+        p += sprintf(p, "%s\"u%03u\":{}", i ? "," : "", (unsigned)i);
+    }
+    *p++ = '}';
+    *p = '\0';
+    const espos_config_import_opts_t fit = { .ignore_unknown = true, .skip_invalid = true };
+    espos_config_import_result_t r;
+    char *rep = NULL;
+    TEST_ESP_OK(espos_config_import_json_ex(doc, strlen(doc), &fit, &r, &rep));
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(rep, "\"skipped_more\":5"), rep);
+    free(rep);
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, espos_config_import_json(doc, strlen(doc), false, &r, &rep));
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(rep, "\"errors_more\":5"), rep);
+    TEST_ASSERT_EQUAL_STRING("u000", r.error_path);
+    free(rep);
+    free(doc);
+    fixture_teardown(m);
+}
+
 TEST_CASE("import: duplicate keys — last one wins", "[json]")
 {
     espos_config_mem_t *m = fixture_setup();
@@ -273,7 +414,7 @@ TEST_CASE("import: empty and no-op documents", "[json]")
     char *rep = NULL;
     TEST_ESP_OK(espos_config_import_json("{}", 2, false, &r, &rep));
     TEST_ASSERT_EQUAL(0, r.changed);
-    TEST_ASSERT_EQUAL_STRING("{\"changed\":[],\"restart_required\":false}", rep);
+    TEST_ASSERT_EQUAL_STRING("{\"changed\":[],\"skipped\":[],\"restart_required\":false}", rep);
     free(rep);
     TEST_ESP_OK(espos_config_import_json("{\"t1\":{}}", 9, false, &r, NULL));
     TEST_ASSERT_EQUAL(0, r.changed);

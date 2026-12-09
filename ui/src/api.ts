@@ -19,7 +19,8 @@ const ABSOLUTE = /^https?:\/\//i.test(BASE);
 const DEV_KEY_MODE = ABSOLUTE || !!import.meta.env.DEV;
 const KEY_STORAGE = "espos.apiKey";
 
-export interface ApiError { error: string; message: string; path?: string }
+export interface ImportProblem { path: string; message: string }
+export interface ApiError { error: string; message: string; path?: string; errors?: ImportProblem[]; errors_more?: number }
 export class ApiFailure extends Error {
   constructor(public status: number, public body: ApiError | null) {
     super(body?.message ?? `HTTP ${status}`);
@@ -278,7 +279,11 @@ export function fromDisplay(p: JsonSchemaProp, v: unknown): unknown {
   return p.type === "integer" ? Math.round(stored) : stored;
 }
 export interface ConfigSchema { properties: Record<string, JsonSchemaNs> }
-export interface PutResult { changed: string[]; restart_required: boolean }
+/** skipped and dry_run come from PUT /config?mode=fit / ?dry_run=1; a device
+ *  older than those answers without them. */
+export interface PutResult { changed: string[]; restart_required: boolean; skipped?: ImportProblem[]; skipped_more?: number; dry_run?: boolean }
+/** Where an exported file came from. The device ignores it on import. */
+export interface ConfigFileMeta { app?: string; version?: string; idf_version?: string; schema_etag?: string; exported?: string }
 
 // ---- live state over SSE
 type Listener = () => void;
@@ -494,7 +499,11 @@ export function fmtBytes(n: number): string {
   return `${(n / 1024 / 1024).toFixed(2)} MiB`;
 }
 export function errText(e: unknown): string {
-  if (e instanceof ApiFailure) return e.body ? `${e.body.message}${e.body.path ? ` (${e.body.path})` : ""}` : `HTTP ${e.status}`;
+  if (e instanceof ApiFailure) {
+    if (!e.body) return `HTTP ${e.status}`;
+    const others = (e.body.errors?.length ?? 1) - 1 + (e.body.errors_more ?? 0);
+    return `${e.body.message}${e.body.path ? ` (${e.body.path})` : ""}${others > 0 ? `, and ${others} more problem${others > 1 ? "s" : ""}` : ""}`;
+  }
   return e instanceof Error ? e.message : String(e);
 }
 /** A random API key: 20 characters from an alphabet without look-alikes (~114 bits). */

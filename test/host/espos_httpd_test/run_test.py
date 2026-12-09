@@ -374,6 +374,38 @@ class ApiTests(unittest.TestCase):
         _, _, _, js = req("GET", "/api/v1/config?ns=app")
         self.assertNotEqual(js["app"]["label"], "partial")
 
+    def test_05b_config_put_fit_and_dry_run(self):
+        # A file from another firmware: what fits is applied, the rest listed.
+        _, _, _, before = req("GET", "/api/v1/config?ns=app")
+        doc = {"_meta": {"app": "other", "version": "9.9.9"},
+               "nope": {"a": 1},
+               "app": {"label": "fitted", "mode": "off", "nope": 1}}
+        st, _, _, js = req("PUT", "/api/v1/config?mode=fit&dry_run=1", doc)
+        self.assertEqual(st, 200, js)
+        self.assertTrue(js["dry_run"])
+        self.assertEqual(js["changed"], ["app.label"])
+        self.assertEqual(sorted(p["path"] for p in js["skipped"]), ["app.mode", "app.nope", "nope"])
+        _, _, _, after = req("GET", "/api/v1/config?ns=app")
+        self.assertEqual(after, before)  # a dry run writes nothing
+        st, _, _, js = req("PUT", "/api/v1/config?mode=fit", doc)
+        self.assertEqual(st, 200, js)
+        self.assertNotIn("dry_run", js)
+        self.assertEqual(js["changed"], ["app.label"])
+        self.assertEqual(len(js["skipped"]), 3)
+        _, _, _, after = req("GET", "/api/v1/config?ns=app")
+        self.assertEqual(after["app"]["label"], "fitted")
+        self.assertEqual(after["app"]["mode"], before["app"]["mode"])
+        # strict (the default) lists every problem and writes nothing
+        st, _, _, js = req("PUT", "/api/v1/config", {"app": {"label": "x", "mode": "off", "nope": 1}})
+        self.assertEqual(st, 400, js)
+        self.assertEqual(js["path"], "app.mode")
+        self.assertEqual([e["path"] for e in js["errors"]], ["app.mode", "app.nope"])
+        for q in ("mode=loose", "dry_run=maybe", "mode=" + "f" * 80):
+            st, _, _, js = req("PUT", "/api/v1/config?" + q, {})
+            self.assertEqual(st, 400, q)
+            self.assertEqual(js["error"], "bad_request")
+        req("PUT", "/api/v1/config", {"app": {"label": None}})
+
     def test_06_body_too_large(self):
         big = {"app": {"label": "x" * 5000}}
         st, _, _, js = req("PUT", "/api/v1/config", big)
