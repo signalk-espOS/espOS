@@ -134,20 +134,16 @@ def plan(built: list[Partition], variant: list[Partition], table_offset: int,
     app_slots = [p for p in variant if p.type == "app"]
     factory = next((p for p in app_slots if p.subtype == "factory"), None)
     # The shape espos_ota calls safeboot (espos_ota_layout_of): factory and
-    # ONE OTA slot. With two, the app updates itself and factory is unused;
-    # with the build's app in factory, there is no room for a recovery.
+    # ONE OTA slot. With two, the app updates itself and factory is unused.
     ota_slots = [p for p in app_slots if p.subtype.startswith("ota_")]
-    app_in_factory = any(p.type == "app" and p.offset in images and
-                         getattr(by_name.get(p.name), "subtype", None) == "factory"
-                         for p in built)
-    safeboot = factory is not None and len(ota_slots) == 1 and not app_in_factory
+    safeboot = factory is not None and len(ota_slots) == 1
     if safeboot and recovery is None:
         raise VariantError(f"the table keeps a recovery in '{factory.name}' beside one OTA "
                            "slot: pass the recovery image (--recovery; in build-firmware.yml "
                            "name the entry SIZE-safeboot)")
     if recovery is not None and not safeboot:
         raise VariantError("a recovery image was given, but the table is not a safeboot "
-                           "one (a factory slot the app leaves free, and one OTA slot)")
+                           "one (a factory slot and one OTA slot)")
     if safeboot:
         # Updates go only to the OTA slot; factory is the recovery's for good.
         app_slots = ota_slots
@@ -175,10 +171,15 @@ def plan(built: list[Partition], variant: list[Partition], table_offset: int,
             raise VariantError(f"the build flashes an image at {offset:#x}, where its "
                                "own table has no partition")
         new = by_name.get(old.name)
+        if safeboot and old.type == "app":
+            # Wherever the build put it, even in factory (a project built
+            # with the safeboot table itself): the app's slot is the OTA one.
+            new = ota_slots[0]
         if new is None:
             raise VariantError(f"the table has no '{old.name}' partition, which the "
                                "build flashes")
-        if new.type != old.type or new.subtype != old.subtype:
+        if new.type != old.type or (new.subtype != old.subtype and not
+                                    (safeboot and old.type == "app")):
             raise VariantError(f"'{old.name}' is {old.type}/{old.subtype} in the build "
                                f"and {new.type}/{new.subtype} in the table")
         if old.type == "app":

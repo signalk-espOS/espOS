@@ -138,6 +138,13 @@ class PlanTest(unittest.TestCase):
         ])
         self.assertEqual(warnings, [])
 
+    def test_safeboot_build_moves_its_app_out_of_factory(self):
+        # Built with the safeboot table itself, IDF puts the app in factory.
+        placements, _ = variant.plan(SAFEBOOT, SAFEBOOT, 0x8000, {0x40000: 1 * M},
+                                     recovery=1 * M)
+        self.assertEqual(placements, [Placement(variant.RECOVERY, 0x40000),
+                                      Placement(0x40000, 0x190000)])
+
     def test_safeboot_without_a_recovery_is_refused(self):
         # Flashed without it, the board boots an empty factory slot.
         with self.assertRaisesRegex(VariantError, "--recovery"):
