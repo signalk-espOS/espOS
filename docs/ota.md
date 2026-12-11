@@ -139,7 +139,11 @@ safeboot board with a merged image or with esptool, not with `idf.py flash`
 in the app's project: ESP-IDF writes the app to the first app slot, which is
 `factory`, so the app would land where the recovery belongs. With esptool,
 the recovery goes to 0x40000 and the app to 0x190000, after the bootloader,
-the partition table and the app's `storage` image. ESP-IDF's size check
+the partition table and the app's `storage` image. Restoring the app by
+hand after it failed its first boot also needs `otadata` erased
+(`esptool.py erase_region 0x29000 0x2000`), or its old INVALID mark keeps
+the recovery from booting it; NVS, and with it the configuration, stays.
+ESP-IDF's size check
 only warns when the app outgrows `factory`, as it may, and fails only when
 it outgrows `ota_0` too.
 
