@@ -685,6 +685,19 @@ their new partition and writes the flash size into the bootloader header.
 It fails the build when the app does not fit every app slot of a table
 (the OTA image is the same file for every size), when `nvs` would shrink or
 disappear, or when a non-LittleFS data partition changes size.
+
+`4mb-safeboot` names espOS's
+[safeboot table](ota.md#safeboot-4-mb-with-a-recovery), and
+`SIZE-safeboot=CSV` a project table of the same kind: a recovery in
+`factory` and the app in one OTA slot. For such an entry the job also builds
+the recovery from the project's `espos/` submodule (espOS 0.41.0 or later),
+because the app hands it its job and both must come from the same espOS. It
+is signed with the release key and goes into `factory`, the app into the
+OTA slot, as `<name>-<segment>-<tag>-merged-4mb-safeboot.bin`. The app then
+has to fit only the OTA slot; the merge refuses a recovery built for another
+chip or signed with another key, because it would refuse every update.
+The registry does not index these images yet, so for now they are plain
+release assets.
 [Hardware](hardware.md#choosing-a-table-one-per-flash-size-never-one-per-board)
 says which tables to offer.
 

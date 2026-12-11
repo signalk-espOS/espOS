@@ -52,6 +52,26 @@ SMALL = table(
     ("storage", "data", "littlefs", 0x630000, 1792 * K),
 )
 
+SAFEBOOT = table(
+    ("nvs", "data", "nvs", 0x9000, 128 * K),
+    ("otadata", "data", "ota", 0x29000, 8 * K),
+    ("factory", "app", "factory", 0x40000, 1344 * K),
+    ("ota_0", "app", "ota_0", 0x190000, 2112 * K),
+    ("storage", "data", "littlefs", 0x3A0000, 320 * K),
+)
+
+
+def image(chip=13, key=b"k", sig_version=2, signed=True):
+    """An app image as far as check_recovery reads it: the header's chip id
+    and the Secure Boot V2 signature sector at the end."""
+    body = bytearray(b"\xe9\x05\x02\x20" + b"\x00" * (64 * K - 4))
+    body[12:14] = chip.to_bytes(2, "little")
+    sig = bytearray(b"\xff" * 4096)
+    if signed:
+        sig[0:2] = bytes((0xE7, sig_version))
+        sig[36:36 + len(key)] = key
+    return bytes(body + sig)
+
 
 class PlanTest(unittest.TestCase):
     def test_moves_each_image_to_its_partition_by_name(self):
@@ -102,6 +122,48 @@ class PlanTest(unittest.TestCase):
                    for p in SMALL]
         with self.assertRaisesRegex(VariantError, "spiffs"):
             variant.plan(BUILT, changed, 0x8000, {0x560000: 576 * K})
+
+    def test_safeboot_puts_the_recovery_in_factory_and_the_app_in_ota_0(self):
+        # 1.9 MB outgrows factory but not ota_0, the only slot updates use.
+        built = [p for p in BUILT if p.name != "nvs"] + table(("nvs", "data", "nvs", 0x9000, 128 * K))
+        placements, warnings = variant.plan(built, SAFEBOOT, 0x8000,
+                                            {0x15000: 8 * K, 0x60000: 1900 * K},
+                                            recovery=1100 * K)
+        self.assertEqual(placements, [
+            Placement(0x15000, 0x29000),
+            Placement(variant.RECOVERY, 0x40000),
+            Placement(0x60000, 0x190000),
+        ])
+        self.assertEqual(warnings, [])
+
+    def test_safeboot_without_a_recovery_is_refused(self):
+        # Flashed without it, the board boots an empty factory slot.
+        with self.assertRaisesRegex(VariantError, "--recovery"):
+            variant.plan(BUILT, SAFEBOOT, 0x8000, {0x60000: 1 * M})
+
+    def test_recovery_too_big_for_factory_is_refused(self):
+        with self.assertRaisesRegex(VariantError, "recovery is"):
+            variant.plan(BUILT, SAFEBOOT, 0x8000, {0x60000: 1 * M}, recovery=1400 * K)
+
+    def test_recovery_without_a_factory_slot_is_refused(self):
+        with self.assertRaisesRegex(VariantError, "no factory slot"):
+            variant.plan(BUILT, SMALL, 0x8000, {0x60000: 1 * M}, recovery=1 * M)
+
+    def test_recovery_matches_the_app(self):
+        self.assertEqual(variant.check_recovery(image(), image()), [])
+
+    def test_recovery_for_another_chip_is_refused(self):
+        with self.assertRaisesRegex(VariantError, "chip id 0"):
+            variant.check_recovery(image(chip=13), image(chip=0))
+
+    def test_recovery_signed_with_another_key_is_refused(self):
+        # It would refuse every image the app hands it.
+        with self.assertRaisesRegex(VariantError, "another key"):
+            variant.check_recovery(image(key=b"a"), image(key=b"b"))
+
+    def test_keys_that_cannot_be_compared_warn(self):
+        self.assertEqual(len(variant.check_recovery(image(signed=False), image())), 1)
+        self.assertEqual(len(variant.check_recovery(image(sig_version=3), image(sig_version=3))), 1)
 
     def test_parse_csv_reads_sizes_with_units(self):
         parts = variant.parse_csv("# comment\nnvs,data,nvs,0x9000,48K,\nota_0,app,ota_0,0x30000,3M,\n")
@@ -198,14 +260,20 @@ class MergeTest(unittest.TestCase):
         }))
         self.build = build
 
-    def merge(self, csv, size):
+    def merge(self, csv, size, *extra):
         out = self.tmp / f"merged-{size}.bin"
         r = subprocess.run([sys.executable, str(TOOLS / "espos_merge_firmware.py"),
                             "--build-dir", str(self.build), "--chip", "esp32c6",
                             "--out", str(out), "--table", str(csv), "--flash-size", size,
-                            "--gen-esp32part", GEN, "--require", "storage"],
+                            "--gen-esp32part", GEN, "--require", "storage", *extra],
                            capture_output=True, text=True)
         return r, out
+
+    def table_of(self, image):
+        with tempfile.NamedTemporaryFile(suffix=".bin") as t:
+            t.write(image[0x8000:0x9000])
+            t.flush()
+            return {p.name: p for p in variant.read_binary_table(pathlib.Path(GEN), pathlib.Path(t.name))}
 
     def test_4mb_layout(self):
         r, out = self.merge(TABLES / "4mb.csv", "4mb")
@@ -214,10 +282,7 @@ class MergeTest(unittest.TestCase):
         self.assertLessEqual(len(image), 4 * M)
         # Flash size in the bootloader header: 4 MB is 0x2 in the high nibble.
         self.assertEqual(image[3] >> 4, 0x2)
-        with tempfile.NamedTemporaryFile(suffix=".bin") as t:
-            t.write(image[0x8000:0x9000])
-            t.flush()
-            parts = {p.name: p for p in variant.read_binary_table(pathlib.Path(GEN), pathlib.Path(t.name))}
+        parts = self.table_of(image)
         app_at = parts["ota_0"].offset
         self.assertEqual(image[app_at:app_at + len(self.app)], self.app)
         storage = image[parts["storage"].offset:parts["storage"].offset + parts["storage"].size]
@@ -238,6 +303,28 @@ class MergeTest(unittest.TestCase):
         r, _ = self.merge(TABLES / "4mb.csv", "4MB")
         self.assertEqual(r.returncode, 1)
         self.assertIn("could never take an update", r.stderr)
+
+    def test_safeboot_layout(self):
+        self.app = image(key=b"same")
+        (self.build / "app.bin").write_bytes(self.app)
+        rec = bytearray(image(key=b"same"))
+        rec[1024:1040] = b"R" * 16
+        rec = bytes(rec)
+        (self.tmp / "recovery.bin").write_bytes(rec)
+        r, out = self.merge(TABLES / "4mb-safeboot.csv", "4MB",
+                            "--recovery", str(self.tmp / "recovery.bin"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        merged = out.read_bytes()
+        parts = self.table_of(merged)
+        at = parts["factory"].offset
+        self.assertEqual(merged[at:at + len(rec)], rec)
+        at = parts["ota_0"].offset
+        self.assertEqual(merged[at:at + len(self.app)], self.app)
+
+    def test_safeboot_needs_the_recovery(self):
+        r, _ = self.merge(TABLES / "4mb-safeboot.csv", "4MB")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("--recovery", r.stderr)
 
 
 if __name__ == "__main__":

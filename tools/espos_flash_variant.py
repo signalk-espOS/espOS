@@ -16,6 +16,11 @@ The OTA image is identical for every variant, which is the constraint this
 enforces: the app must fit EVERY app slot of every table a device may have
 been flashed with, so a variant whose slots are too small is an error, not a
 smaller image.
+
+A safeboot table (partitions/4mb-safeboot.csv) keeps a recovery app in
+`factory` and the app in its one OTA slot. Updates never land in `factory`,
+so there the app has to fit only the OTA slots, and the recovery, built once
+per chip from espOS, goes into `factory`.
 """
 
 from __future__ import annotations
@@ -32,6 +37,8 @@ BLOCK_SIZE = 4096
 # fails, and the image keeps its own value either way.
 LFS_NAME_MAX = 255
 FLASH_SIZES = ("1MB", "2MB", "4MB", "8MB", "16MB", "32MB", "64MB", "128MB")
+# Placement.old_offset of the recovery image, which is not one of the build's.
+RECOVERY = -1
 
 
 class VariantError(RuntimeError):
@@ -113,16 +120,37 @@ def build_table(gen_esp32part: Path, csv: Path, out: Path, table_offset: int,
 
 
 def plan(built: list[Partition], variant: list[Partition], table_offset: int,
-         images: dict[int, int], max_percent: float = 90.0
-         ) -> tuple[list[Placement], list[str]]:
+         images: dict[int, int], max_percent: float = 90.0,
+         recovery: int | None = None) -> tuple[list[Placement], list[str]]:
     """Where each built image goes in the variant table.
 
     images maps each flashed offset to its file size. Offsets below the
     partition table (the bootloader) stay put; the table itself is the
-    caller's to replace. Returns the placements and warnings."""
+    caller's to replace. recovery is the recovery image's size, for a table
+    that keeps one in `factory`; its placement has old_offset RECOVERY.
+    Returns the placements and warnings."""
     by_offset = {p.offset: p for p in built}
     by_name = {p.name: p for p in variant}
     app_slots = [p for p in variant if p.type == "app"]
+    factory = next((p for p in app_slots if p.subtype == "factory"), None)
+    # The build's own app in factory means a plain factory table, not a
+    # safeboot one: the app is laid out as usual and there is no recovery.
+    app_in_factory = any(p.type == "app" and p.offset in images and
+                         getattr(by_name.get(p.name), "subtype", None) == "factory"
+                         for p in built)
+    safeboot = factory is not None and not app_in_factory
+    if safeboot and recovery is None:
+        raise VariantError(f"the table keeps a recovery in '{factory.name}': pass the "
+                           "recovery image (--recovery)")
+    if recovery is not None and not safeboot:
+        raise VariantError("a recovery image was given, but the table has no factory "
+                           "slot that the build's app leaves free")
+    if safeboot:
+        # Updates go only to the OTA slots; factory is the recovery's for good.
+        app_slots = [p for p in app_slots if p is not factory]
+        if not app_slots:
+            raise VariantError("the table has no OTA slot beside the recovery's "
+                               f"'{factory.name}'")
     # Settings, keys and the Signal K token live in nvs, which the firmware
     # finds by name. A variant may move it, never shrink or drop it: a
     # firmware that fits its settings on one board must fit them on all.
@@ -177,7 +205,48 @@ def plan(built: list[Partition], variant: list[Partition], table_offset: int,
                 f"'{old.name}' is {old.size} bytes in the build and {new.size} in the "
                 f"table; only LittleFS images can be resized, so keep {old.subtype} "
                 "partitions the same size in every table")
+    if safeboot:
+        if recovery > factory.size:
+            raise VariantError(f"the recovery is {recovery} bytes and '{factory.name}' "
+                               f"holds {factory.size}")
+        placements.append(Placement(RECOVERY, factory.offset))
+        placements.sort(key=lambda p: p.new_offset)
     return placements, warnings
+
+
+# The image header's chip id (esp_image_header_t.chip_id, little endian).
+_CHIP_ID_OFFSET = 12
+_IMAGE_MAGIC = 0xE9
+_SIG_BLOCK_MAGIC = 0xE7
+_SIG_SECTOR = 4096
+
+
+def check_recovery(app: bytes, recovery: bytes) -> list[str]:
+    """Refuse a recovery that cannot serve this app: one built for another
+    chip never boots, and one signed with another key refuses every image
+    the app hands it. Returns warnings for what could not be checked."""
+    for what, image in (("app", app), ("recovery", recovery)):
+        if len(image) < _SIG_SECTOR or image[0] != _IMAGE_MAGIC:
+            raise VariantError(f"the {what} is not an ESP-IDF app image")
+    app_chip = int.from_bytes(app[_CHIP_ID_OFFSET:_CHIP_ID_OFFSET + 2], "little")
+    rec_chip = int.from_bytes(recovery[_CHIP_ID_OFFSET:_CHIP_ID_OFFSET + 2], "little")
+    if app_chip != rec_chip:
+        raise VariantError(f"the recovery is built for chip id {rec_chip} and the app "
+                           f"for {app_chip}")
+    # Secure Boot V2 appends a 4 KB signature sector; its first block holds
+    # the signing key. RSA (version 2) is what espOS signs with: the modulus
+    # and exponent follow the 32-byte image digest.
+    app_sig, rec_sig = app[-_SIG_SECTOR:], recovery[-_SIG_SECTOR:]
+    if app_sig[0] != _SIG_BLOCK_MAGIC or rec_sig[0] != _SIG_BLOCK_MAGIC:
+        return ["the app or the recovery carries no signature block, so the "
+                "signing keys were not compared"]
+    if app_sig[1] != 2 or rec_sig[1] != 2:
+        return ["the images are not RSA-signed, so the signing keys were not compared"]
+    key = slice(36, 36 + 384 + 4)
+    if app_sig[key] != rec_sig[key]:
+        raise VariantError("the recovery is signed with another key than the app, "
+                           "so it would refuse every update the app hands it")
+    return []
 
 
 def resize_littlefs(image: bytes, new_size: int) -> bytes:

@@ -134,8 +134,12 @@ handed-over URL is fetched that way: an `https://` URL entered by hand in
 the recovery needs `ota.allow_insecure`, or use `http://`.
 
 A board gets this layout only by a USB flash with the recovery in `factory`
-and the app in `ota_0`. An OTA never changes the partition table. Flash a
-safeboot board with a merged image or with esptool, not with `idf.py flash`
+and the app in `ota_0`. An OTA never changes the partition table. The
+release workflow builds that image: a `flash_tables` entry `4mb-safeboot`
+builds the recovery from the project's `espos/` submodule, signs it with
+the release key and ships `<name>-<tag>-merged-4mb-safeboot.bin`
+([Releasing](releasing.md#one-image-per-flash-size)). Flash a
+safeboot board with that merged image or with esptool, not with `idf.py flash`
 in the app's project: ESP-IDF writes the app to the first app slot, which is
 `factory`, so the app would land where the recovery belongs. With esptool,
 the recovery goes to 0x40000 and the app to 0x190000, after the bootloader,
