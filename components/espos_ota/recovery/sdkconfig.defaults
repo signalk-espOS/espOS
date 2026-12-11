@@ -6,5 +6,9 @@
 # the connection (docs/ota.md, "Safeboot"). It installs only images and never
 # reads a manifest, which is the one thing a certificate would protect.
 # CONFIG_MBEDTLS_CERTIFICATE_BUNDLE is not set
+# Without these, esp-tls refuses an https connection that has no trust
+# anchor, and the recovery could not fetch the release assets apps hand it.
+CONFIG_ESP_TLS_INSECURE=y
+CONFIG_ESP_TLS_SKIP_SERVER_CERT_VERIFY=y
 CONFIG_LOG_DEFAULT_LEVEL_WARN=y
 CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_SILENT=y

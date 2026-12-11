@@ -253,6 +253,10 @@ __attribute__((weak)) esp_err_t espos_ota_server_url_hook(const char *path, char
  * rollback. Without the mark, an app that finds no network in confirm_tmo_s
  * would mark itself invalid, and the recovery would then never boot it. */
 #define HANDOFF_BACK "back"
+/* The URL the recovery last gave up on. The app does not install it again by
+ * itself, or each automatic check would take the device off its app for the
+ * whole retry schedule; an install by hand still does. */
+#define HANDOFF_SKIP "skip"
 
 static bool handoff_load(espos_ota_handoff_t *out)
 {
@@ -364,6 +368,31 @@ static bool take_back_mark(void)
 /* The job leaves NVS before the reboot into the app, or a later fall back to
  * the recovery would install it again. If NVS refuses the erase, an
  * exhausted record still keeps it from running. */
+static void remember_skip(const char *url)
+{
+    nvs_handle_t h;
+    if (nvs_open(HANDOFF_NS, NVS_READWRITE, &h) == ESP_OK) {
+        if (nvs_set_str(h, HANDOFF_SKIP, url) == ESP_OK) {
+            (void)nvs_commit(h);
+        }
+        nvs_close(h);
+    }
+}
+
+static bool is_skipped(const char *url)
+{
+    char skip[ESPOS_OTA_URL_MAX] = "";
+    nvs_handle_t h;
+    if (nvs_open(HANDOFF_NS, NVS_READONLY, &h) == ESP_OK) {
+        size_t len = sizeof(skip);
+        if (nvs_get_str(h, HANDOFF_SKIP, skip, &len) != ESP_OK) {
+            skip[0] = '\0';
+        }
+        nvs_close(h);
+    }
+    return skip[0] && strcmp(skip, url) == 0;
+}
+
 static void job_drop(void)
 {
     esp_err_t err = ESP_FAIL;
@@ -402,6 +431,9 @@ static void safeboot_init(void)
     if (layout != ESPOS_OTA_LAYOUT_RECOVERY) {
         return;
     }
+    /* A mark the app never took (it failed before reading it) must not
+     * confirm whatever this recovery installs next without its network test. */
+    (void)take_back_mark();
     espos_ota_handoff_t job;
     bool have_job = handoff_load(&job);
     char app[32] = "";
@@ -566,6 +598,10 @@ static void do_check(void)
         ESP_LOGI(TAG, "manifest: %s is the newest for %s/%s, running %s", b.version, CONFIG_IDF_TARGET, channel, info.version);
         set_state(ESPOS_OTA_IDLE, NULL);
         return;
+    }
+    if (auto_install && s.layout == ESPOS_OTA_LAYOUT_APP && is_skipped(b.url)) {
+        ESP_LOGW(TAG, "manifest: the recovery gave up on %s; install it by hand to try again", b.version);
+        auto_install = false;
     }
     ESP_LOGI(TAG, "manifest: %s available (running %s)%s", b.version, info.version, auto_install ? ", installing" : "");
     set_state(ESPOS_OTA_AVAILABLE, NULL);
@@ -784,6 +820,7 @@ static void tick_recovery(void)
     } else if (a == ESPOS_OTA_RCV_BOOT_APP) {
         if (s.have_job) {
             ESP_LOGW(TAG, "recovery: giving up on %s, booting the app it would have replaced", s.job.url);
+            remember_skip(s.job.url);
             job_drop();
         } else {
             ESP_LOGW(TAG, "recovery: no update to install, booting the app");

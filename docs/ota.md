@@ -79,8 +79,12 @@ and a small recovery app in the `factory` slot (1344 KB), the idea of
    itself as above. If it does not, the bootloader starts the recovery
    again, not an older app: there is none.
 4. **When an install fails.** The recovery tries again after 30 s, 2 min,
-   10 min and 30 min, five attempts in all (`ESPOS_OTA_HANDOFF_TRIES`), and
-   then waits for an install by hand: the web UI and
+   10 min and 30 min, five attempts in all (`ESPOS_OTA_HANDOFF_TRIES`).
+   Then, if the app in `ota_0` is still intact (the download failed before
+   the slot was erased, as with a missing file or an unreachable server),
+   it boots that app, which will not install the same URL again by itself:
+   only an install by hand retries it. If the slot is no longer intact, the
+   recovery waits for an install by hand: the web UI and
    `POST /api/v1/ota {"url"}` work in the recovery as in the app. A
    successful install clears the job, whichever URL it came from.
 5. **No job.** A recovery with no job and an app in `ota_0` that the

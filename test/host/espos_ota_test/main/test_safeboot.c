@@ -51,9 +51,10 @@ TEST_CASE("handoff: a record from another version or unterminated is no record",
 TEST_CASE("handoff: backoff grows and stops growing", "[safeboot]")
 {
     TEST_ASSERT_EQUAL_UINT32(0, espos_ota_handoff_backoff_s(0));
-    for (uint8_t t = 1; t < 10; t++) {
-        TEST_ASSERT_TRUE(espos_ota_handoff_backoff_s(t) >= espos_ota_handoff_backoff_s(t - 1));
-    }
+    TEST_ASSERT_EQUAL_UINT32(30, espos_ota_handoff_backoff_s(1));
+    TEST_ASSERT_EQUAL_UINT32(120, espos_ota_handoff_backoff_s(2));
+    TEST_ASSERT_EQUAL_UINT32(600, espos_ota_handoff_backoff_s(3));
+    TEST_ASSERT_EQUAL_UINT32(1800, espos_ota_handoff_backoff_s(4));
     TEST_ASSERT_EQUAL_UINT32(espos_ota_handoff_backoff_s(4), espos_ota_handoff_backoff_s(200));
 }
 

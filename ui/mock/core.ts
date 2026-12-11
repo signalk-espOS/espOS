@@ -401,7 +401,7 @@ export function createMock(opts: MockOptions): Mock {
   // ---- OTA
   const ota = {
     state: "idle", last_error: "",
-    running: { version: profile.version, project: profile.app, target: profile.chip, slot: "ota_0", image_state: "valid", pending_verify: false, confirmed: true, other_slot: "ota_1",
+    running: { version: profile.version, project: profile.app, target: profile.chip, slot: "ota_0", layout: "ab", image_state: "valid", pending_verify: false, confirmed: true, other_slot: "ota_1",
       // Empty on a demo device, as after a USB flash: any version there would
       // be read against the one the visitor was shown, as a rollback or a downgrade.
       other_version: readOnly ? "" : "0.4.9", rolled_back: false, built: "Aug 18 2026 12:00:00", idf: "v6.0.2", key_fp: "b3381b48b9cc9941" },

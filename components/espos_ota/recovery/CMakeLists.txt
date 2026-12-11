@@ -24,3 +24,14 @@ espos_project_prologue(NAME "espos-recovery" PARTITIONS "${ESPOS_PARTITIONS_DIR}
                        ${_espos_recovery_key})
 project(espos-recovery)
 espos_project_ui_partition(NAME "espOS recovery")
+
+# IDF's own size check passes while any app slot fits, and ota_0 is the larger
+# one: check the slot the recovery is flashed into.
+idf_build_get_property(_espos_build_dir BUILD_DIR)
+idf_build_get_property(_espos_project_bin PROJECT_BIN)
+partition_table_add_check_size_target(espos_recovery_fits_factory
+    DEPENDS gen_project_binary
+    BINARY_PATH "${_espos_build_dir}/${_espos_project_bin}"
+    PARTITION_TYPE app
+    PARTITION_SUBTYPE factory)
+add_dependencies(app espos_recovery_fits_factory)

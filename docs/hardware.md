@@ -130,9 +130,9 @@ the flash size with it (`espos_project_prologue(PARTITIONS "${ESPOS_PARTITIONS_D
 | Table | Flash | App slots (`ota_0`, `ota_1`) | `storage` (LittleFS: web UI + your files) | Fits |
 |---|---|---|---|---|
 | `components/espos_core/partitions/4mb.csv` (default) | 4 MB | 2 × 1728 KB | 320 KB | the core, Signal K, OTA — the getting-started device |
-| `components/espos_core/partitions/8mb.csv` | 8 MB | 2 × 3 MB | 1728 KB | a native-radio target with Bluedroid: the BLE gateway measures 2.13 MB on an ESP32-C6, which does **not** fit a 1728 KB slot |
+| `components/espos_core/partitions/8mb.csv` | 8 MB | 2 × 3 MB | 1728 KB | a native-radio target with Bluedroid: the BLE gateway measures 1.88 MB on an ESP32-C6 (1.5.1), which does **not** fit a 1728 KB slot |
 | `components/espos_core/partitions/16mb.csv` | 16 MB | 2 × 6656 KB | 1792 KB | LVGL + esp-sr + hosted WiFi/BLE on the P4 panels; 1 MB left for the esp-sr model partition (commented out in the CSV) |
-| `components/espos_core/partitions/4mb-safeboot.csv` | 4 MB | 1 × 2112 KB, plus a 1344 KB recovery in `factory` | 320 KB | a firmware too big for `4mb.csv` on a 4 MB board, such as the BLE gateway on an ESP32-C6 (1.88 MB); updates go through the recovery and there is no older app to go back to ([Safeboot](ota.md#safeboot-4-mb-with-a-recovery)) |
+| `components/espos_core/partitions/4mb-safeboot.csv` | 4 MB | 1 × 2112 KB, plus a 1344 KB recovery in `factory` | 320 KB | a firmware too big for `4mb.csv` on a 4 MB board, such as the BLE gateway on an ESP32-C6 (1.88 MB, 91 % of the slot); updates go through the recovery and there is no older app to go back to ([Safeboot](ota.md#safeboot-4-mb-with-a-recovery)) |
 
 All of them carry `nvs` (128 KB — configuration, WiFi credentials, the Signal K
 token, graph nodes and their curve tables; devices first flashed with
@@ -171,7 +171,8 @@ So:
    reflash moves a device to a bigger table.
 2. Leave a table out where the app would fill more than about 90 % of its
    slots, and declare the smallest size in the registry (`flashMinBytes`).
-   The BLE gateway's 2.1 MB ESP32-C6 image is why it offers no 4 MB image.
+   The BLE gateway's 1.88 MB ESP32-C6 image is why it offers no `4mb.csv`
+   image; `4mb-safeboot.csv` is its way onto a 4 MB board.
 3. Boards with more than 16 MB use the 16 MB table. Flash above 16 MB needs
    32-bit addressing, which ESP-IDF refuses on the first ESP32-P4 revision
    (v0.x) and calls high-risk on the ESP32-C6, and no espOS firmware is near
