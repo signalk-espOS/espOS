@@ -55,11 +55,18 @@ esp_err_t espos_ota_port_fetch(const char *url, bool allow_insecure, size_t max,
 /** The partition table's shape, read once at boot. */
 espos_ota_layout_t espos_ota_port_layout(void);
 
-/** Safeboot: ota_0 holds an image the bootloader has not given up on. */
+/** Safeboot: ota_0 holds a complete, correctly signed image the bootloader
+ *  has not given up on. Reads the whole slot. */
 bool espos_ota_port_app_bootable(void);
 
 /** Safeboot: project name of the image in ota_0, "" if unreadable. */
 void espos_ota_port_app_project(char out[32]);
+
+/** Safeboot: the recovery in factory is complete and signed with a key the
+ *  running app trusts, so it will accept the images the app accepts.
+ *  ESP_ERR_NOT_FOUND without a factory slot, ESP_ERR_INVALID_VERSION when the
+ *  check fails. */
+esp_err_t espos_ota_port_recovery_ok(void);
 
 /** Safeboot: boot the factory (recovery) slot next and restart. Returns only on failure (or on the host). */
 esp_err_t espos_ota_port_boot_recovery(void);

@@ -50,7 +50,10 @@ espos_ota_rcv_action_t espos_ota_recovery_decide(const espos_ota_handoff_t *job,
 {
     if (job) {
         if (job->tries >= ESPOS_OTA_HANDOFF_TRIES) {
-            return ESPOS_OTA_RCV_STAY;
+            /* Given up. Most failures (a 404, a server away for an hour, the
+             * wrong project) end before the slot is erased, so the old app is
+             * often still whole: run it rather than leave the boat without it. */
+            return app_bootable ? ESPOS_OTA_RCV_BOOT_APP : ESPOS_OTA_RCV_STAY;
         }
         return net_up && now_s >= next_try_s ? ESPOS_OTA_RCV_INSTALL : ESPOS_OTA_RCV_WAIT;
     }

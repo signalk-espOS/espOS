@@ -1963,6 +1963,36 @@ class OtaSafebootTests(unittest.TestCase):
         self.assertIsNotNone(js, self.ota())
 
 
+class OtaSafebootForeignRecoveryTests(unittest.TestCase):
+    """An app whose recovery is signed with another key refuses the hand-off
+    and keeps running, rather than leaving a device stuck in a recovery that
+    rejects every image of its project (espOS #406)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.fw = FirmwareServer()
+        cls.fw.image("/fw/espos-0.7.0.bin", version="0.7.0")
+        cls.h = Harness(fresh=True, extra_env={"ESPOS_SIM_OTA_LAYOUT": "safeboot_app", "ESPOS_SIM_OTA_APP": "espos",
+                                               "ESPOS_SIM_OTA_RECOVERY_KEY": "bad", "ESPOS_SIM_WIFI": "connect"})
+        req("PUT", "/api/v1/config", {"wifi": {"ssid0": "Boat", "psk0": "secret12"}})
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.h.stop()
+        cls.fw.stop()
+
+    def ota(self):
+        return req("GET", "/api/v1/ota/status")[3]
+
+    def test_01_handoff_refused(self):
+        st, _, _, js = req("POST", "/api/v1/ota", {"url": self.fw.base + "/fw/espos-0.7.0.bin"})
+        self.assertEqual(st, 202, js)
+        js = wait_for(lambda: (lambda o: o if o["state"] == "failed" else None)(self.ota()), timeout=20)
+        self.assertIsNotNone(js, self.ota())
+        self.assertIn("not signed with this firmware's key", js["last_error"])
+        self.assertEqual(js["running"]["layout"], "safeboot_app")
+
+
 class OtaSignalkSourceTests(unittest.TestCase):
     """ota.manifest_src = signalk with an empty manifest_url checks by itself,
     and a boot check that found no server runs again once one is selected

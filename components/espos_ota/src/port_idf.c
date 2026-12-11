@@ -16,6 +16,7 @@
 #include "esp_https_ota.h"
 #include "esp_log.h"
 #include "esp_ota_ops.h"
+#include "esp_image_format.h"
 #include "esp_partition.h"
 #include "esp_secure_boot.h"
 #include "esp_system.h"
@@ -337,11 +338,21 @@ static const esp_partition_t *app_slot(void)
     return esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, NULL);
 }
 
+/* The whole image, signature included, as esp_ota_set_boot_partition() will
+ * check it: a readable header alone also passes for an image whose download
+ * stopped halfway or whose signature was refused. Reads the full slot, about
+ * a second for 2 MB, so callers ask once and keep the answer. */
+static bool image_ok(const esp_partition_t *p)
+{
+    esp_partition_pos_t pos = { .offset = p->address, .size = p->size };
+    esp_image_metadata_t md;
+    return esp_image_verify(ESP_IMAGE_VERIFY_SILENT, &pos, &md) == ESP_OK;
+}
+
 bool espos_ota_port_app_bootable(void)
 {
     const esp_partition_t *p = app_slot();
-    esp_app_desc_t d;
-    if (!p || esp_ota_get_partition_description(p, &d) != ESP_OK) {
+    if (!p || !image_ok(p)) {
         return false;
     }
     esp_ota_img_states_t st;
@@ -361,6 +372,18 @@ void espos_ota_port_app_project(char out[32])
     if (p && esp_ota_get_partition_description(p, &d) == ESP_OK) {
         snprintf(out, 32, "%s", d.project_name);
     }
+}
+
+esp_err_t espos_ota_port_recovery_ok(void)
+{
+    const esp_partition_t *f = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_FACTORY, NULL);
+    if (!f) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    /* With signed updates this checks the recovery's signature against the
+     * key the running app trusts. A recovery signed with another key would
+     * erase ota_0 and then refuse every image this app's key signed. */
+    return image_ok(f) ? ESP_OK : ESP_ERR_INVALID_VERSION;
 }
 
 esp_err_t espos_ota_port_boot_recovery(void)

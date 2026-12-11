@@ -10,6 +10,7 @@
  *   ESPOS_SIM_OTA_KEY_FP=hex    signing-key fingerprint the sim image reports (16 hex)
  *   ESPOS_SIM_OTA_LAYOUT=name   ab (default), safeboot_app, safeboot_recovery or single
  *   ESPOS_SIM_OTA_APP=name      safeboot: project of the image in ota_0 ("" = none bootable)
+ *   ESPOS_SIM_OTA_RECOVERY_KEY=bad  safeboot: the recovery is signed with another key
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -217,6 +218,12 @@ void espos_ota_port_app_project(char out[32])
 {
     const char *a = getenv("ESPOS_SIM_OTA_APP");
     snprintf(out, 32, "%s", a ? a : "");
+}
+
+esp_err_t espos_ota_port_recovery_ok(void)
+{
+    const char *k = getenv("ESPOS_SIM_OTA_RECOVERY_KEY");
+    return k && strcmp(k, "bad") == 0 ? ESP_ERR_INVALID_VERSION : ESP_OK;
 }
 
 esp_err_t espos_ota_port_boot_recovery(void)

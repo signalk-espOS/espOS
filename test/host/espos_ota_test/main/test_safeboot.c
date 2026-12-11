@@ -73,11 +73,14 @@ TEST_CASE("recovery: a job is never left for an app that can still boot", "[safe
     TEST_ASSERT_NOT_EQUAL(ESPOS_OTA_RCV_BOOT_APP, espos_ota_recovery_decide(&j, true, false, 0, 0));
 }
 
-TEST_CASE("recovery: gives up after the last try and stays for a manual install", "[safeboot]")
+TEST_CASE("recovery: after the last try runs the old app if it is whole, else stays", "[safeboot]")
 {
     espos_ota_handoff_t j = job();
     j.tries = ESPOS_OTA_HANDOFF_TRIES;
-    TEST_ASSERT_EQUAL(ESPOS_OTA_RCV_STAY, espos_ota_recovery_decide(&j, true, true, 99999, 0));
+    /* The attempts failed before the erase (a 404, the wrong project). */
+    TEST_ASSERT_EQUAL(ESPOS_OTA_RCV_BOOT_APP, espos_ota_recovery_decide(&j, true, true, 99999, 0));
+    /* An attempt erased the slot: wait for an install by hand. */
+    TEST_ASSERT_EQUAL(ESPOS_OTA_RCV_STAY, espos_ota_recovery_decide(&j, false, true, 99999, 0));
 }
 
 TEST_CASE("recovery: without a job boots a bootable app, stays otherwise", "[safeboot]")

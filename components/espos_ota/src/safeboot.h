@@ -58,14 +58,14 @@ uint32_t espos_ota_handoff_backoff_s(uint8_t tries);
 typedef enum {
     ESPOS_OTA_RCV_WAIT = 0,     /* nothing to do yet: network down or backing off */
     ESPOS_OTA_RCV_INSTALL,      /* install the handed-off URL now */
-    ESPOS_OTA_RCV_BOOT_APP,     /* no job, and the app in ota_0 can boot */
+    ESPOS_OTA_RCV_BOOT_APP,     /* no job, or one given up on, and the app in ota_0 can boot */
     ESPOS_OTA_RCV_STAY,         /* stay in recovery, serving the API for a manual install */
 } espos_ota_rcv_action_t;
 
 /**
  * What the recovery does next. job is NULL when there is no (valid) record.
- * app_bootable: ota_0 holds an image that is neither invalid nor aborted, so
- * the bootloader did not fall back from it.
+ * app_bootable: ota_0 holds a complete, signed image that is neither invalid
+ * nor aborted, so the bootloader did not fall back from it.
  */
 espos_ota_rcv_action_t espos_ota_recovery_decide(const espos_ota_handoff_t *job, bool app_bootable, bool net_up,
                                                  uint32_t now_s, uint32_t next_try_s);
