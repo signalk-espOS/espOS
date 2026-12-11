@@ -62,6 +62,11 @@ bool espos_ota_port_app_bootable(void);
 /** Safeboot: project name of the image in ota_0, "" if unreadable. */
 void espos_ota_port_app_project(char out[32]);
 
+/* Names the image in ota_0 (16 hex digits of its ELF SHA-256), "" when the
+ * slot holds none. Tells the recovery whether ota_0 still holds the app that
+ * handed over, or an image an interrupted install left there. */
+void espos_ota_port_app_id(char out[17]);
+
 /** Safeboot: the recovery in factory is complete and signed with a key the
  *  running app trusts, so it will accept the images the app accepts.
  *  ESP_ERR_NOT_FOUND without a factory slot, ESP_ERR_INVALID_VERSION when the

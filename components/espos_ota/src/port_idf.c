@@ -374,6 +374,18 @@ void espos_ota_port_app_project(char out[32])
     }
 }
 
+void espos_ota_port_app_id(char out[17])
+{
+    out[0] = '\0';
+    const esp_partition_t *p = app_slot();
+    esp_app_desc_t d;
+    if (p && esp_ota_get_partition_description(p, &d) == ESP_OK) {
+        for (int i = 0; i < 8; i++) {
+            snprintf(out + 2 * i, 3, "%02x", d.app_elf_sha256[i]);
+        }
+    }
+}
+
 esp_err_t espos_ota_port_recovery_ok(void)
 {
     const esp_partition_t *f = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_FACTORY, NULL);

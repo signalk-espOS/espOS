@@ -122,7 +122,9 @@ Measured with IDF 6.1.1: 1.07 MB on an ESP32, 1.19 MB on an ESP32-C6. Most
 of it is WiFi, TLS, the web server and mDNS, so it cannot get much smaller.
 It is built without the certificate bundle (64 KB) and fetches `https://`
 images without checking the server. That is safe for an image, because the
-signature decides whether it is written. The recovery never fetches a
+signature decides whether it is accepted for boot. A rejected image may
+already have overwritten `ota_0` by then, which is why a failed install can
+leave the device in the recovery. The recovery never fetches a
 manifest, which is the one thing a certificate would protect.
 
 A board gets this layout only by a USB flash with the recovery in `factory`

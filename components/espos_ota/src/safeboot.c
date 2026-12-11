@@ -33,7 +33,8 @@ espos_ota_layout_t espos_ota_layout_of(const espos_ota_slots_t *s)
 bool espos_ota_handoff_valid(const espos_ota_handoff_t *h)
 {
     return h && h->version == ESPOS_OTA_HANDOFF_VERSION && memchr(h->url, '\0', sizeof(h->url)) && h->url[0] &&
-           memchr(h->project, '\0', sizeof(h->project)) && memchr(h->build, '\0', sizeof(h->build));
+           memchr(h->project, '\0', sizeof(h->project)) && memchr(h->build, '\0', sizeof(h->build)) &&
+           memchr(h->from, '\0', sizeof(h->from));
 }
 
 uint32_t espos_ota_handoff_backoff_s(uint8_t tries)

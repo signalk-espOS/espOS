@@ -50,6 +50,7 @@ typedef struct {
     bool allow_insecure;
     char project[32];       /* the image must carry this project name */
     char build[ESPOS_OTA_VERSION_MAX]; /* the manifest version it installs, "" for a bare URL */
+    char from[17];          /* the app it replaces (espos_ota_port_app_id), "" if unknown */
     char url[ESPOS_OTA_URL_MAX];
 } espos_ota_handoff_t;
 

@@ -369,14 +369,24 @@ static bool take_back_mark(void)
 /* The job leaves NVS before the reboot into the app, or a later fall back to
  * the recovery would install it again. If NVS refuses the erase, an
  * exhausted record still keeps it from running. */
+/* Not a reason to stay off the app: an unrecorded skip costs a retry
+ * schedule if auto_install is on, staying costs the app. */
 static void remember_skip(const espos_ota_handoff_t *job)
 {
-    nvs_handle_t h;
-    if (nvs_open(HANDOFF_NS, NVS_READWRITE, &h) == ESP_OK) {
-        if (nvs_set_blob(h, HANDOFF_SKIP, job, sizeof(*job)) == ESP_OK) {
-            (void)nvs_commit(h);
+    esp_err_t err = ESP_FAIL;
+    for (int i = 0; i < 3 && err != ESP_OK; i++) {
+        nvs_handle_t h;
+        err = nvs_open(HANDOFF_NS, NVS_READWRITE, &h);
+        if (err == ESP_OK) {
+            err = nvs_set_blob(h, HANDOFF_SKIP, job, sizeof(*job));
+            if (err == ESP_OK) {
+                err = nvs_commit(h);
+            }
+            nvs_close(h);
         }
-        nvs_close(h);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "recovery: cannot record the install given up on (%s)", esp_err_to_name(err));
     }
 }
 
@@ -486,6 +496,7 @@ static void hand_off(const char *url, const char *project, bool insecure)
     espos_ota_handoff_t job = { .version = ESPOS_OTA_HANDOFF_VERSION, .allow_insecure = insecure };
     snprintf(job.project, sizeof(job.project), "%s", project);
     snprintf(job.url, sizeof(job.url), "%s", url);
+    espos_ota_port_app_id(job.from);
     lock();
     if (s.have_avail && strcmp(s.avail.url, url) == 0) {
         snprintf(job.build, sizeof(job.build), "%s", s.avail.version);
@@ -724,6 +735,23 @@ static void do_install(const char *url)
         set_state(ESPOS_OTA_FAILED, "a radio co-processor update is running");
         return;
     }
+    if (from_job) {
+        /* Counted before the download: an attempt cut short by a reset must
+         * still count, or a flaky supply retries without end. */
+        espos_ota_handoff_t job = s.job;
+        job.tries++;
+        if (handoff_store(&job) != ESP_OK) {
+            job.tries = ESPOS_OTA_HANDOFF_TRIES;
+            lock();
+            s.job = job;
+            unlock();
+            set_state(ESPOS_OTA_FAILED, "recovery: cannot record the attempt in NVS");
+            return;
+        }
+        lock();
+        s.job = job;
+        unlock();
+    }
     char err_text[96] = "";
     post_update_event(ESPOS_EVENT_UPDATE_STARTED);
     espos_ota_quiesce_hook();
@@ -733,18 +761,9 @@ static void do_install(const char *url)
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "install failed: %s", err_text);
         if (from_job) {
-            espos_ota_handoff_t job = s.job;
-            job.tries++;
-            /* An attempt NVS cannot count would be retried without end after
-             * the next reset, erasing the slot each time: count it as the last. */
-            if (handoff_store(&job) != ESP_OK) {
-                ESP_LOGE(TAG, "recovery: cannot record the failed attempt, giving up on the job");
-                job.tries = ESPOS_OTA_HANDOFF_TRIES;
-            }
             bool bootable = espos_ota_port_app_bootable();
             lock();
-            s.job = job;
-            s.next_try_at = espos_ota_port_uptime_s() + espos_ota_handoff_backoff_s(job.tries);
+            s.next_try_at = espos_ota_port_uptime_s() + espos_ota_handoff_backoff_s(s.job.tries);
             s.app_bootable = bootable;
             unlock();
         }
@@ -842,14 +861,20 @@ static void tick_recovery(void)
                  (unsigned)ESPOS_OTA_HANDOFF_TRIES);
         do_install(url);
     } else if (a == ESPOS_OTA_RCV_BOOT_APP) {
+        /* Only the app that handed over has proven itself: an image an
+         * interrupted install left whole in ota_0 still has to confirm. */
+        bool same_app = true;
         if (s.have_job) {
+            char id[17];
+            espos_ota_port_app_id(id);
+            same_app = s.job.from[0] && strcmp(id, s.job.from) == 0;
             ESP_LOGW(TAG, "recovery: giving up on %s, booting the app it would have replaced", s.job.url);
             remember_skip(&s.job);
             job_drop();
         } else {
             ESP_LOGW(TAG, "recovery: no update to install, booting the app");
         }
-        if (set_back_mark(true) != ESP_OK) {
+        if (same_app && set_back_mark(true) != ESP_OK) {
             ESP_LOGW(TAG, "recovery: the app will have to confirm itself again");
         }
         if (espos_ota_port_boot_app() != ESP_OK) {
@@ -1088,6 +1113,9 @@ esp_err_t espos_ota_rollback(void)
 {
     /* The other slot of a safeboot app is the recovery: "rolling back" would
      * mark the only app invalid and leave the recovery with nothing to boot. */
+    if (!s.lock) {
+        return ESP_ERR_INVALID_STATE;
+    }
     lock();
     bool safeboot = s.layout == ESPOS_OTA_LAYOUT_APP || s.layout == ESPOS_OTA_LAYOUT_RECOVERY;
     unlock();

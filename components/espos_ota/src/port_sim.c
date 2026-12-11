@@ -220,6 +220,12 @@ void espos_ota_port_app_project(char out[32])
     snprintf(out, 32, "%s", a ? a : "");
 }
 
+void espos_ota_port_app_id(char out[17])
+{
+    const char *a = getenv("ESPOS_SIM_OTA_APP");
+    snprintf(out, 17, "%s", a && a[0] ? "51a0c0ffee51a0c0" : "");
+}
+
 esp_err_t espos_ota_port_recovery_ok(void)
 {
     const char *k = getenv("ESPOS_SIM_OTA_RECOVERY_KEY");
