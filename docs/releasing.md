@@ -692,8 +692,11 @@ disappear, or when a non-LittleFS data partition changes size.
 `factory` and the app in one OTA slot. For such an entry the job also builds
 the recovery from the project's `espos/` submodule (espOS 0.41.0 or later),
 because the app hands it its job and both must come from the same espOS. It
-is signed with the release key and goes into `factory`, the app into the
-OTA slot, as `<name>-<segment>-<tag>-merged-4mb-safeboot.bin`. The app then
+is signed with the release key and built with the build's
+`sdkconfig_defaults` files but not the project's own `sdkconfig.defaults`,
+so whatever the recovery needs to reach the network on a board (Ethernet,
+pins) belongs in such a variant file. It goes into `factory`, the app into
+the OTA slot, as `<name>-<segment>-<tag>-merged-4mb-safeboot.bin`. The app then
 has to fit only the OTA slot; the merge refuses a recovery built for another
 chip or signed with another key, because it would refuse every update.
 The registry does not index these images yet, so for now they are plain
