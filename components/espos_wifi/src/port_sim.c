@@ -8,6 +8,8 @@
  *
  *   connect            (default) associate after 200 ms, IP after 200 ms more
  *   fail:<reason>      disconnect with <reason> 200 ms after each connect
+ *   fail:<reason>:<s>  the same until <s> seconds after the start, then connect
+ *                      (the router back after an outage)
  *   dhcp               associate, never hand out an IP
  *   silent             never answer
  */
@@ -37,9 +39,15 @@ int espos_wifi_sim_disconnect_calls;
 int espos_wifi_sim_portal_starts;
 int espos_wifi_sim_portal_stops;
 
+static uint32_t s_fail_until_ms;   /* 0: for good */
+static uint32_t p_now_ms(void *ctx);
+
 static void script_cb(TimerHandle_t t)
 {
     (void)t;
+    if (strncmp(s_mode, "fail", 4) == 0 && s_fail_until_ms && p_now_ms(NULL) >= s_fail_until_ms) {
+        snprintf(s_mode, sizeof(s_mode), "connect");
+    }
     if (strncmp(s_mode, "fail", 4) == 0) {
         espos_wifi_dispatch(ESPOS_WIFI_EV_STA_DISCONNECTED, &s_fail_reason);
         return;
@@ -148,6 +156,8 @@ static esp_err_t d_init(void)
         snprintf(s_mode, sizeof(s_mode), "%s", m);
         if (strncmp(s_mode, "fail:", 5) == 0) {
             s_fail_reason = atoi(s_mode + 5);
+            const char *until = strchr(s_mode + 5, ':');
+            s_fail_until_ms = until ? (uint32_t)atoi(until + 1) * 1000u : 0;
         }
     }
     if (!s_sm_timer) {

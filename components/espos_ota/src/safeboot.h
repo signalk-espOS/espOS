@@ -80,8 +80,9 @@ espos_ota_rcv_action_t espos_ota_recovery_decide(const espos_ota_handoff_t *job,
 
 /**
  * Whether the recovery boots an app again that the bootloader fell back from.
- * offline_rollbacks counts the app's rollbacks for want of a network since it
- * last confirmed itself (0: it failed otherwise, or never rolled back).
+ * offline_rollbacks is 0 unless the app rolled back for want of a network
+ * since it last confirmed itself; then it is 1 plus the times the recovery
+ * has booted it again since (whatever ended those boots).
  * app_intact: ota_0 holds a complete, correctly signed image, whatever its
  * boot state. Only once the recovery itself is online: the network was away,
  * not broken in the app, and an app whose network is broken gets

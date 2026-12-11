@@ -11,6 +11,7 @@
  *   ESPOS_SIM_OTA_LAYOUT=name   ab (default), safeboot_app, safeboot_recovery or single
  *   ESPOS_SIM_OTA_APP=name      safeboot: project of the image in ota_0 ("" = none bootable)
  *   ESPOS_SIM_OTA_RECOVERY_KEY=bad  safeboot: the recovery is signed with another key
+ *   ESPOS_SIM_OTA_APP_STATE=invalid safeboot: the bootloader gave up on the app in ota_0
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,6 +31,8 @@ static espos_ota_layout_t s_layout = ESPOS_OTA_LAYOUT_AB;
  * recovery it leaves ota_0 without a bootable app, as on a device; failures
  * before the first write (status, project, format) leave it alone. */
 static bool s_app_overwritten;
+/* Safeboot: ota_0 is whole but marked invalid, as after a rollback. */
+static bool s_app_invalid;
 
 static void init(void)
 {
@@ -47,6 +50,8 @@ static void init(void)
     } else if (l && strcmp(l, "single") == 0) {
         s_layout = ESPOS_OTA_LAYOUT_SINGLE;
     }
+    const char *as = getenv("ESPOS_SIM_OTA_APP_STATE");
+    s_app_invalid = as && strcmp(as, "invalid") == 0;
 }
 
 void espos_ota_port_info(espos_ota_port_info_t *out)
@@ -218,8 +223,8 @@ espos_ota_layout_t espos_ota_port_layout(void)
 
 bool espos_ota_port_app_bootable(void)
 {
-    const char *a = getenv("ESPOS_SIM_OTA_APP");
-    return a && *a && !s_app_overwritten;
+    init();
+    return espos_ota_port_app_intact() && !s_app_invalid;
 }
 
 bool espos_ota_port_app_intact(void)
@@ -265,6 +270,12 @@ esp_err_t espos_ota_port_boot_app(void)
     }
     ESP_LOGW(TAG, "sim: booting the app (reboot #%d)", ++s_reboots);
     s_layout = ESPOS_OTA_LAYOUT_APP;
+    if (s_app_invalid) {
+        /* Booted again by hand: it starts over unconfirmed, as on a device. */
+        s_app_invalid = false;
+        s_invalidated = false;
+        s_pending = true;
+    }
     return ESP_OK;
 }
 
@@ -282,6 +293,13 @@ esp_err_t espos_ota_port_mark_invalid_and_reboot(void)
     ESP_LOGW(TAG, "sim: image marked invalid, rolling back (reboot #%d)", ++s_reboots);
     s_invalidated = true;
     s_rolled_back = true;
+    if (s_layout == ESPOS_OTA_LAYOUT_APP) {
+        /* No older app: the bootloader starts the recovery. */
+        s_layout = ESPOS_OTA_LAYOUT_RECOVERY;
+        s_app_invalid = true;
+        s_invalidated = false;
+        s_pending = false;
+    }
     return ESP_OK;
 }
 

@@ -264,7 +264,7 @@ __attribute__((weak)) esp_err_t espos_ota_server_url_hook(const char *path, char
  * (espos_ota_recovery_retry_app). There is no older app on a safeboot table,
  * so such a rollback lands in the recovery, which boots the app again once it
  * is online itself. Cleared when the app confirms. */
-#define HANDOFF_OFFLINE "offl"
+#define HANDOFF_OFFLINE "offl"   /* 1 + the times the recovery booted it again */
 
 static bool handoff_load(espos_ota_handoff_t *out)
 {
@@ -462,6 +462,9 @@ static void job_drop(void)
 
 static void safeboot_init(void)
 {
+    /* A boot of its own on a device; the simulator gets here across its
+     * "reboots" and must not carry the last image's confirmation over. */
+    s.confirmed_this_boot = false;
     espos_ota_layout_t layout = espos_ota_port_layout();
     espos_ota_port_info_t info;
     espos_ota_port_info(&info);
@@ -492,6 +495,7 @@ static void safeboot_init(void)
             ESP_LOGI(TAG, "booted back by the recovery without an update: keeping this image");
             if (espos_ota_port_mark_valid() == ESP_OK) {
                 s.confirmed_this_boot = true;
+                (void)offline_rollbacks_set(0);
             }
         }
         return;
@@ -870,16 +874,19 @@ static void tick_confirm(void)
     }
     if (up >= (uint32_t)s.confirm_tmo_s) {
         ESP_LOGE(TAG, "new image could not reach the network in %u s: rolling back", (unsigned)up);
-        if (s.layout == ESPOS_OTA_LAYOUT_APP) {
-            /* The rollback lands in the recovery, not an older app. Counted
-             * so the recovery boots this app again once the network is back,
-             * and stops after a few tries if the app is what cannot reach it. */
-            uint8_t n = offline_rollbacks_get();
-            (void)offline_rollbacks_set(n < UINT8_MAX ? n + 1 : n);
+        if (s.layout == ESPOS_OTA_LAYOUT_APP && offline_rollbacks_get() == 0) {
+            /* The rollback lands in the recovery, not an older app. Marked so
+             * the recovery boots this app again once the network is back; the
+             * recovery counts those boots, so a retried app that crashes
+             * instead of timing out still runs out of tries. */
+            (void)offline_rollbacks_set(1);
         }
         set_state(ESPOS_OTA_FAILED, "rollback: network not reached in time");
         espos_ota_port_mark_invalid_and_reboot();
         s.confirmed_this_boot = true;   /* sim: do not repeat */
+        if (s.layout == ESPOS_OTA_LAYOUT_APP) {
+            safeboot_init();   /* only the simulator stays up, now in the recovery */
+        }
     }
 }
 
@@ -925,6 +932,13 @@ static void tick_recovery(void)
         /* No back mark: the app has to prove its network itself this time. */
         ESP_LOGW(TAG, "recovery: online again, booting the app that rolled back for want of a network (%u of %u)",
                  (unsigned)s.offline_rollbacks, (unsigned)ESPOS_OTA_OFFLINE_RETRIES);
+        /* Counted before the boot, so whatever the app does next, a crash
+         * included, uses up a try. Not counted, not booted. */
+        if (offline_rollbacks_set(s.offline_rollbacks + 1) != ESP_OK) {
+            ESP_LOGE(TAG, "recovery: cannot count the retry; staying for an install");
+            s.stay = true;
+            return;
+        }
         if (espos_ota_port_boot_app() != ESP_OK) {
             ESP_LOGE(TAG, "recovery: the app in ota_0 does not boot; staying for an install");
             s.stay = true;
