@@ -493,7 +493,9 @@ jobs:
               done < "$layer"
             done
           done
-          for key in CONFIG_NVS_ENCRYPTION CONFIG_SECURE_FLASH_ENC_ENABLED \
+          for key in CONFIG_NVS_ENCRYPTION CONFIG_NVS_SEC_KEY_PROTECT_USING_FLASH_ENC \
+                     CONFIG_NVS_SEC_KEY_PROTECT_USING_HMAC CONFIG_NVS_SEC_HMAC_EFUSE_KEY_ID \
+                     CONFIG_SECURE_FLASH_ENC_ENABLED \
                      CONFIG_SECURE_BOOT CONFIG_SECURE_SIGNED_APPS_RSA_SCHEME \
                      CONFIG_SECURE_SIGNED_APPS_ECDSA_V2_SCHEME; do
             app="$(grep -E "^$key=" sdkconfig || true)"
