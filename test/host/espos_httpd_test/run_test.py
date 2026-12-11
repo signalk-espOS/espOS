@@ -1949,7 +1949,8 @@ class OtaSafebootTests(unittest.TestCase):
         st, _, _, js = req("POST", "/api/v1/ota", {"url": self.fw.base + "/fw/badsig.bin"})
         self.assertEqual(st, 202, js)
         js = wait_for(lambda: (lambda o: o if o["running"]["layout"] == "safeboot_recovery"
-                               and o.get("recovery", {}).get("tries") == 1 else None)(self.ota()), timeout=30)
+                               and o.get("recovery", {}).get("tries") == 1 and o["state"] == "failed"
+                               and "rejected" in (o.get("last_error") or "") else None)(self.ota()), timeout=30)
         self.assertIsNotNone(js, self.ota())
         self.assertEqual(js["state"], "failed")
         self.assertIn("rejected", js["last_error"])

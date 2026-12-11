@@ -172,7 +172,9 @@ So:
 2. Leave a table out where the app would fill more than about 90 % of its
    slots, and declare the smallest size in the registry (`flashMinBytes`).
    The BLE gateway's 1.88 MB ESP32-C6 image is why it offers no `4mb.csv`
-   image; `4mb-safeboot.csv` is its way onto a 4 MB board.
+   image. `4mb-safeboot.csv` can take it, but it is not a `flash_tables`
+   entry yet: the release workflow has no recovery image to merge, so such
+   a board is flashed by hand ([Safeboot](ota.md#safeboot-4-mb-with-a-recovery)).
 3. Boards with more than 16 MB use the 16 MB table. Flash above 16 MB needs
    32-bit addressing, which ESP-IDF refuses on the first ESP32-P4 revision
    (v0.x) and calls high-risk on the ESP32-C6, and no espOS firmware is near

@@ -71,7 +71,10 @@ and a small recovery app in the `factory` slot (1344 KB), the idea of
    `espos_ota_rc`), marks the factory slot for the next boot and restarts.
    The status says `ready` first, as on any install. Nothing is erased yet.
 2. **Installing.** The recovery joins the network with the app's own
-   settings, which are in the same NVS. It then installs the image into
+   settings, which are in the same NVS. It is built for WiFi: a board that
+   reaches the network only over Ethernet needs the recovery built with the
+   same `espos_eth` settings
+   (`-DESPOS_EXTRA_SDKCONFIG_DEFAULTS=<the board's defaults file>`). It then installs the image into
    `ota_0` with the same checks as any update: project name, SHA-256 and
    signature. It does that only for the app's project, never for itself.
    On success it deletes the job and restarts into the app.
@@ -82,8 +85,9 @@ and a small recovery app in the `factory` slot (1344 KB), the idea of
    10 min and 30 min, five attempts in all (`ESPOS_OTA_HANDOFF_TRIES`).
    Then, if the app in `ota_0` is still intact (the download failed before
    the slot was erased, as with a missing file or an unreachable server),
-   it boots that app, which will not install the same URL again by itself:
-   only an install by hand retries it. If the slot is no longer intact, the
+   it boots that app, which will not install the same build again by
+   itself (the same URL and manifest version; a later version at the same
+   URL still installs): only an install by hand retries it. If the slot is no longer intact, the
    recovery waits for an install by hand: the web UI and
    `POST /api/v1/ota {"url"}` work in the recovery as in the app. A
    successful install clears the job, whichever URL it came from. A
@@ -125,7 +129,9 @@ images without checking the server. That is safe for an image, because the
 signature decides whether it is accepted for boot. A rejected image may
 already have overwritten `ota_0` by then, which is why a failed install can
 leave the device in the recovery. The recovery never fetches a
-manifest, which is the one thing a certificate would protect.
+manifest, which is the one thing a certificate would protect. Only the
+handed-over URL is fetched that way: an `https://` URL entered by hand in
+the recovery needs `ota.allow_insecure`, or use `http://`.
 
 A board gets this layout only by a USB flash with the recovery in `factory`
 and the app in `ota_0`. An OTA never changes the partition table. Flash a

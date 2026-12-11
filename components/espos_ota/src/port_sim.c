@@ -26,6 +26,10 @@ static const char *TAG = "espos_ota";
 static bool s_pending = false, s_init = false, s_rolled_back = false, s_invalidated = false;
 static int s_reboots;
 static espos_ota_layout_t s_layout = ESPOS_OTA_LAYOUT_AB;
+/* A rejected signature is found only after the image was written, so in the
+ * recovery it leaves ota_0 without a bootable app, as on a device; failures
+ * before the first write (status, project, format) leave it alone. */
+static bool s_app_overwritten;
 
 static void init(void)
 {
@@ -136,6 +140,9 @@ esp_err_t espos_ota_port_install(const char *url, bool allow_insecure, const cha
             if (strstr(buf, "BADSIG")) {
                 /* consume the rest, then fail like esp_https_ota_finish would */
                 while (esp_http_client_read(c, buf, sizeof(buf)) > 0) {}
+                if (s_layout == ESPOS_OTA_LAYOUT_RECOVERY) {
+                    s_app_overwritten = true;
+                }
                 snprintf(err_text, err_size, "image rejected: bad signature or corrupt (ESP_ERR_OTA_VALIDATE_FAILED)");
                 esp_http_client_close(c);
                 esp_http_client_cleanup(c);
@@ -156,6 +163,7 @@ esp_err_t espos_ota_port_install(const char *url, bool allow_insecure, const cha
         return ESP_ERR_INVALID_SIZE;
     }
     ESP_LOGI(TAG, "sim: image installed (%u bytes), boot partition switched", (unsigned)got);
+    s_app_overwritten = false;
     return ESP_OK;
 }
 
@@ -211,7 +219,7 @@ espos_ota_layout_t espos_ota_port_layout(void)
 bool espos_ota_port_app_bootable(void)
 {
     const char *a = getenv("ESPOS_SIM_OTA_APP");
-    return a && *a;
+    return a && *a && !s_app_overwritten;
 }
 
 void espos_ota_port_app_project(char out[32])

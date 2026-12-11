@@ -760,10 +760,13 @@ static void do_install(const char *url)
     post_update_event(ESPOS_EVENT_UPDATE_FINISHED);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "install failed: %s", err_text);
-        if (from_job) {
+        if (s.layout == ESPOS_OTA_LAYOUT_RECOVERY) {
+            /* Any failed attempt, a manual one too, may have written ota_0. */
             bool bootable = espos_ota_port_app_bootable();
             lock();
-            s.next_try_at = espos_ota_port_uptime_s() + espos_ota_handoff_backoff_s(s.job.tries);
+            if (from_job) {
+                s.next_try_at = espos_ota_port_uptime_s() + espos_ota_handoff_backoff_s(s.job.tries);
+            }
             s.app_bootable = bootable;
             unlock();
         }
@@ -777,7 +780,11 @@ static void do_install(const char *url)
     ESP_LOGW(TAG, "update installed, rebooting");
     vTaskDelay(pdMS_TO_TICKS(1500));    /* let the status/SSE reach the client */
     espos_ota_port_reboot();
-    /* Only the host simulator returns from here. */
+    /* Only the host simulator returns from here; a recovery re-reads ota_0,
+     * as it would after the restart. */
+    if (s.layout == ESPOS_OTA_LAYOUT_RECOVERY) {
+        safeboot_init();
+    }
     set_state(ESPOS_OTA_IDLE, NULL);
 }
 
