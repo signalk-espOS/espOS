@@ -133,24 +133,24 @@ def plan(built: list[Partition], variant: list[Partition], table_offset: int,
     by_name = {p.name: p for p in variant}
     app_slots = [p for p in variant if p.type == "app"]
     factory = next((p for p in app_slots if p.subtype == "factory"), None)
-    # The build's own app in factory means a plain factory table, not a
-    # safeboot one: the app is laid out as usual and there is no recovery.
+    # The shape espos_ota calls safeboot (espos_ota_layout_of): factory and
+    # ONE OTA slot. With two, the app updates itself and factory is unused;
+    # with the build's app in factory, there is no room for a recovery.
+    ota_slots = [p for p in app_slots if p.subtype.startswith("ota_")]
     app_in_factory = any(p.type == "app" and p.offset in images and
                          getattr(by_name.get(p.name), "subtype", None) == "factory"
                          for p in built)
-    safeboot = factory is not None and not app_in_factory
+    safeboot = factory is not None and len(ota_slots) == 1 and not app_in_factory
     if safeboot and recovery is None:
-        raise VariantError(f"the table keeps a recovery in '{factory.name}': pass the "
-                           "recovery image (--recovery)")
+        raise VariantError(f"the table keeps a recovery in '{factory.name}' beside one OTA "
+                           "slot: pass the recovery image (--recovery; in build-firmware.yml "
+                           "name the entry SIZE-safeboot)")
     if recovery is not None and not safeboot:
-        raise VariantError("a recovery image was given, but the table has no factory "
-                           "slot that the build's app leaves free")
+        raise VariantError("a recovery image was given, but the table is not a safeboot "
+                           "one (a factory slot the app leaves free, and one OTA slot)")
     if safeboot:
-        # Updates go only to the OTA slots; factory is the recovery's for good.
-        app_slots = [p for p in app_slots if p is not factory]
-        if not app_slots:
-            raise VariantError("the table has no OTA slot beside the recovery's "
-                               f"'{factory.name}'")
+        # Updates go only to the OTA slot; factory is the recovery's for good.
+        app_slots = ota_slots
     # Settings, keys and the Signal K token live in nvs, which the firmware
     # finds by name. A variant may move it, never shrink or drop it: a
     # firmware that fits its settings on one board must fit them on all.
@@ -214,8 +214,11 @@ def plan(built: list[Partition], variant: list[Partition], table_offset: int,
     return placements, warnings
 
 
-# The image header's chip id (esp_image_header_t.chip_id, little endian).
+# esp_image_header_t, packed and little endian: chip_id, the old one-byte
+# revision, then the minimum and maximum chip revision (major * 100 + minor).
 _CHIP_ID_OFFSET = 12
+_MIN_REV_OFFSET = 15
+_MAX_REV_OFFSET = 17
 _IMAGE_MAGIC = 0xE9
 _SIG_BLOCK_MAGIC = 0xE7
 _SIG_SECTOR = 4096
@@ -228,18 +231,32 @@ def check_recovery(app: bytes, recovery: bytes) -> list[str]:
     for what, image in (("app", app), ("recovery", recovery)):
         if len(image) < _SIG_SECTOR or image[0] != _IMAGE_MAGIC:
             raise VariantError(f"the {what} is not an ESP-IDF app image")
-    app_chip = int.from_bytes(app[_CHIP_ID_OFFSET:_CHIP_ID_OFFSET + 2], "little")
-    rec_chip = int.from_bytes(recovery[_CHIP_ID_OFFSET:_CHIP_ID_OFFSET + 2], "little")
+    def u16(image: bytes, at: int) -> int:
+        return int.from_bytes(image[at:at + 2], "little")
+
+    app_chip, rec_chip = u16(app, _CHIP_ID_OFFSET), u16(recovery, _CHIP_ID_OFFSET)
     if app_chip != rec_chip:
         raise VariantError(f"the recovery is built for chip id {rec_chip} and the app "
                            f"for {app_chip}")
+    # A recovery that refuses silicon the app runs on leaves such a board with
+    # neither once the first update erases the app.
+    if u16(recovery, _MIN_REV_OFFSET) > u16(app, _MIN_REV_OFFSET):
+        raise VariantError(f"the recovery needs chip revision {u16(recovery, _MIN_REV_OFFSET)} "
+                           f"or later, the app runs from {u16(app, _MIN_REV_OFFSET)}")
+    if u16(recovery, _MAX_REV_OFFSET) < u16(app, _MAX_REV_OFFSET):
+        raise VariantError(f"the recovery runs up to chip revision {u16(recovery, _MAX_REV_OFFSET)}, "
+                           f"the app up to {u16(app, _MAX_REV_OFFSET)}")
     # Secure Boot V2 appends a 4 KB signature sector; its first block holds
     # the signing key. RSA (version 2) is what espOS signs with: the modulus
     # and exponent follow the 32-byte image digest.
     app_sig, rec_sig = app[-_SIG_SECTOR:], recovery[-_SIG_SECTOR:]
-    if app_sig[0] != _SIG_BLOCK_MAGIC or rec_sig[0] != _SIG_BLOCK_MAGIC:
-        return ["the app or the recovery carries no signature block, so the "
-                "signing keys were not compared"]
+    app_signed, rec_signed = app_sig[0] == _SIG_BLOCK_MAGIC, rec_sig[0] == _SIG_BLOCK_MAGIC
+    if app_signed != rec_signed:
+        raise VariantError(f"the {'app' if app_signed else 'recovery'} is signed and the "
+                           f"{'recovery' if app_signed else 'app'} is not")
+    if not app_signed:
+        return ["neither the app nor the recovery is signed, so no signing keys "
+                "were compared"]
     if app_sig[1] != 2 or rec_sig[1] != 2:
         return ["the images are not RSA-signed, so the signing keys were not compared"]
     key = slice(36, 36 + 384 + 4)

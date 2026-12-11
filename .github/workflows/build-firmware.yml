@@ -87,7 +87,8 @@ on:
           size, so a table whose app slots it does not fit fails the build.
           "4mb-safeboot" (or SIZE-safeboot=CSV) is a table with a recovery in
           `factory`: the job then also builds espOS's recovery from the
-          project's espos/ submodule, signed with the same key, and merges it.
+          project's espos/ submodule, signed with the same key and given the
+          sdkconfig_defaults files, and merges it.
         type: string
         default: ""
       tag:
@@ -412,11 +413,22 @@ jobs:
       # The recovery of a safeboot table (docs/ota.md, "Safeboot"). From the
       # project's own espOS, not this workflow's: the app hands it its job in
       # NVS, so both have to come from the same espOS. Signed with the app's
-      # key, because the recovery installs only what that key signed.
+      # key, because the recovery installs only what that key signed, and
+      # given the board variant's files, because it needs the board's network.
       - name: locate the recovery
         id: recovery
-        if: contains(inputs.flash_tables, '-safeboot')
+        if: inputs.flash_tables != ''
+        env:
+          TABLES: ${{ inputs.flash_tables }}
+          DEFAULTS: ${{ inputs.sdkconfig_defaults }}
         run: |
+          set -f
+          want=""
+          for entry in $TABLES; do
+            label="${entry%%=*}"
+            [[ "${label,,}" == *-safeboot ]] && want=1
+          done
+          [ -n "$want" ] || exit 0
           dir=espos/components/espos_ota/recovery
           if [ ! -f "$dir/CMakeLists.txt" ]; then
             echo "::error::flash_tables names a safeboot table, but $dir is missing:" \
@@ -424,17 +436,28 @@ jobs:
                  "version 0.41.0 or later"
             exit 1
           fi
+          # Relative, because the build runs in a container that mounts the
+          # workspace elsewhere; the recovery resolves them from its own dir.
+          root="$(realpath --relative-to="$dir" .)"
+          args="-DESPOS_RECOVERY_SIGNING_KEY=$root/secure_boot_signing_key.pem"
+          if [ -n "$DEFAULTS" ]; then
+            # Already checked by the build command step.
+            IFS=';' read -ra files <<< "$DEFAULTS"
+            extra=""
+            for f in "${files[@]}"; do extra="$extra${extra:+;}$root/$f"; done
+            args="$args -DESPOS_EXTRA_SDKCONFIG_DEFAULTS=\"$extra\""
+          fi
           echo "dir=$dir" >> "$GITHUB_OUTPUT"
-          echo "key=$(realpath --relative-to="$dir" secure_boot_signing_key.pem)" >> "$GITHUB_OUTPUT"
+          echo "command=idf.py $args build" >> "$GITHUB_OUTPUT"
 
       - name: build the recovery
-        if: steps.recovery.outcome == 'success'
+        if: steps.recovery.outputs.dir != ''
         uses: espressif/esp-idf-ci-action@v1
         with:
           esp_idf_version: ${{ steps.idf.outputs.version }}
           target: ${{ inputs.target }}
           path: ${{ steps.recovery.outputs.dir }}
-          command: idf.py -DESPOS_RECOVERY_SIGNING_KEY=${{ steps.recovery.outputs.key }} build
+          command: ${{ steps.recovery.outputs.command }}
 
       - name: merge the flash images
         env:

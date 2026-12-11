@@ -103,7 +103,9 @@ def main() -> int:
     # output still lands.
     #
     # Skipping otadata is harmless: all-0xFF means "boot the first OTA slot",
-    # which is what a freshly flashed device should do. Skipping a DATA
+    # which is what a freshly flashed device should do. On a safeboot table
+    # (--recovery) it boots factory instead, whose recovery, with no job,
+    # boots the app (docs/ota.md, "Safeboot"). Skipping a DATA
     # partition often is not, and the trouble is that it still boots -- hence
     # --require, which turns "not produced by this build" into an error for
     # the partitions a project cannot ship without.

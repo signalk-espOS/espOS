@@ -61,11 +61,13 @@ SAFEBOOT = table(
 )
 
 
-def image(chip=13, key=b"k", sig_version=2, signed=True):
+def image(chip=13, key=b"k", sig_version=2, signed=True, min_rev=0, max_rev=199):
     """An app image as far as check_recovery reads it: the header's chip id
-    and the Secure Boot V2 signature sector at the end."""
+    and revisions, and the Secure Boot V2 signature sector at the end."""
     body = bytearray(b"\xe9\x05\x02\x20" + b"\x00" * (64 * K - 4))
     body[12:14] = chip.to_bytes(2, "little")
+    body[15:17] = min_rev.to_bytes(2, "little")
+    body[17:19] = max_rev.to_bytes(2, "little")
     sig = bytearray(b"\xff" * 4096)
     if signed:
         sig[0:2] = bytes((0xE7, sig_version))
@@ -146,7 +148,7 @@ class PlanTest(unittest.TestCase):
             variant.plan(BUILT, SAFEBOOT, 0x8000, {0x60000: 1 * M}, recovery=1400 * K)
 
     def test_recovery_without_a_factory_slot_is_refused(self):
-        with self.assertRaisesRegex(VariantError, "no factory slot"):
+        with self.assertRaisesRegex(VariantError, "not a safeboot"):
             variant.plan(BUILT, SMALL, 0x8000, {0x60000: 1 * M}, recovery=1 * M)
 
     def test_recovery_matches_the_app(self):
@@ -161,9 +163,31 @@ class PlanTest(unittest.TestCase):
         with self.assertRaisesRegex(VariantError, "another key"):
             variant.check_recovery(image(key=b"a"), image(key=b"b"))
 
+    def test_recovery_for_newer_silicon_than_the_app_is_refused(self):
+        # A rev 3 recovery would not boot on the rev 1 boards the app runs on.
+        with self.assertRaisesRegex(VariantError, "revision 300"):
+            variant.check_recovery(image(min_rev=100), image(min_rev=300))
+        with self.assertRaisesRegex(VariantError, "up to chip revision 99"):
+            variant.check_recovery(image(max_rev=199), image(max_rev=99))
+        self.assertEqual(variant.check_recovery(image(min_rev=300), image(min_rev=0)), [])
+
+    def test_one_signed_image_is_refused(self):
+        with self.assertRaisesRegex(VariantError, "app is signed"):
+            variant.check_recovery(image(), image(signed=False))
+        with self.assertRaisesRegex(VariantError, "recovery is signed"):
+            variant.check_recovery(image(signed=False), image())
+
     def test_keys_that_cannot_be_compared_warn(self):
-        self.assertEqual(len(variant.check_recovery(image(signed=False), image())), 1)
+        self.assertEqual(len(variant.check_recovery(image(signed=False), image(signed=False))), 1)
         self.assertEqual(len(variant.check_recovery(image(sig_version=3), image(sig_version=3))), 1)
+
+    def test_factory_beside_two_ota_slots_is_not_safeboot(self):
+        # The app updates itself there; factory stays as it was.
+        ab = SMALL + table(("factory", "app", "factory", 0x730000, 1 * M))
+        placements, _ = variant.plan(BUILT, ab, 0x8000, {0x60000: 1 * M})
+        self.assertEqual(placements, [Placement(0x60000, 0x30000)])
+        with self.assertRaisesRegex(VariantError, "not a safeboot"):
+            variant.plan(BUILT, ab, 0x8000, {0x60000: 1 * M}, recovery=1 * M)
 
     def test_parse_csv_reads_sizes_with_units(self):
         parts = variant.parse_csv("# comment\nnvs,data,nvs,0x9000,48K,\nota_0,app,ota_0,0x30000,3M,\n")
