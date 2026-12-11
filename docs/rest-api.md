@@ -946,7 +946,8 @@ document when the pinned certificate changes).
  "running": {"version": "0.6.1", "project": "espos", "target": "esp32p4", "slot": "ota_1",
              "image_state": "valid", "pending_verify": false, "confirmed": true,
              "other_slot": "ota_0", "other_version": "0.6.0", "rolled_back": false,
-             "built": "Aug 18 2026 14:20:25", "idf": "v6.0.2", "key_fp": "b3381b48b9cc9941"},
+             "built": "Aug 18 2026 14:20:25", "idf": "v6.0.2", "key_fp": "b3381b48b9cc9941",
+             "layout": "ab"},
  "manifest": {"url": "http://…/manifest.json", "channel": "stable", "auto_check": true,
               "auto_install": false, "last_check_s": 120, "next_check_s": 86280},
  "progress": {"received": 0, "total": 0},
@@ -975,6 +976,14 @@ with hardware Secure Boot the eFuse digests decide instead
 check found something. `last_check_s`/`next_check_s` are `null` before the
 first check / when auto-check is off.
 
+`layout` is the partition table's shape: `ab` (two slots), `safeboot_app`
+or `safeboot_recovery` (the app or the recovery of
+[`4mb-safeboot.csv`](ota.md#safeboot-4-mb-with-a-recovery)), `single` (no
+slot to install into: USB only). Only the recovery adds
+`"recovery": {"app": "ble-gateway", "job": "http://…/fw.bin", "tries": 1, "max_tries": 5}`:
+the project it installs, the URL the app handed over (`""` when none), and
+the failed attempts. Its `running` object describes the recovery itself.
+
 ### `POST /ota/check`, `POST /ota`, `POST /ota/confirm`, `POST /ota/rollback` · protected
 
 JSON content type required; `202 {"status": …}`. `POST /ota` with
@@ -983,7 +992,8 @@ build (`404 not_found` if none). `409 busy` while a check or install is
 running; `409 coprocessor_busy` for an install or rollback while a radio
 co-processor update runs (`/system/coprocessor/update`), so a client that
 adopts a running install on `busy` can tell that no install is coming;
-`400 validation` for a non-http(s) URL. Progress and the outcome
+`400 validation` for a non-http(s) URL; `409 no_rollback` for a rollback
+on a safeboot device, whose other slot holds the recovery. Progress and the outcome
 arrive via `GET /ota/status` and the `ota` SSE event.
 
 ## BLE gateway

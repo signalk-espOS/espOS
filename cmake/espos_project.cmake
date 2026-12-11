@@ -65,7 +65,8 @@ include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 #                   never has to be edited to cut a release build.
 # PARTITIONS        partition-table CSV, absolute or relative to the project
 #                   (default: espos_core/partitions/4mb.csv). The bundled
-#                   partitions/<n>mb.csv tables also set the flash size.
+#                   partitions/<n>mb.csv tables (and 4mb-safeboot.csv, the
+#                   recovery layout of docs/ota.md) also set the flash size.
 # COMPONENTS        the OPTIONAL espOS components this firmware uses:
 #                   espos_ble, espos_n2k, espos_voice (implies espos_audio),
 #                   espos_audio, espos_usb_storage. The core set (config, log, event, health,
@@ -347,7 +348,7 @@ function(_espos_sdkconfig_defaults name profile partitions)
     # whatever its own defaults (or espos.defaults' 4 MB) chose.
     get_filename_component(table_dir "${partitions}" DIRECTORY)
     get_filename_component(table_name "${partitions}" NAME)
-    if(table_dir STREQUAL "${ESPOS_PARTITIONS_DIR}" AND table_name MATCHES "^([0-9]+)mb\\.csv$")
+    if(table_dir STREQUAL "${ESPOS_PARTITIONS_DIR}" AND table_name MATCHES "^([0-9]+)mb(-safeboot)?\\.csv$")
         list(APPEND fragment "CONFIG_ESPTOOLPY_FLASHSIZE_${CMAKE_MATCH_1}MB=y\n")
     endif()
     string(CONCAT fragment ${fragment})

@@ -16,6 +16,8 @@
 #include "esp_https_ota.h"
 #include "esp_log.h"
 #include "esp_ota_ops.h"
+#include "esp_image_format.h"
+#include "esp_partition.h"
 #include "esp_secure_boot.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -50,6 +52,11 @@ void espos_ota_port_info(espos_ota_port_info_t *out)
     snprintf(out->time, sizeof(out->time), "%s", d->time);
     const esp_partition_t *run = esp_ota_get_running_partition();
     const esp_partition_t *next = esp_ota_get_next_update_partition(NULL);
+    if (next == run) {
+        /* The safeboot app: its one OTA slot is the one it runs from, and the
+         * slot that takes part in an update is the recovery's. */
+        next = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_FACTORY, NULL);
+    }
     if (run) {
         snprintf(out->slot, sizeof(out->slot), "%s", run->label);
         esp_ota_img_states_t st;
@@ -305,6 +312,119 @@ esp_err_t espos_ota_port_fetch(const char *url, bool allow_insecure, size_t max,
     buf[n] = '\0';
     *out = buf;
     *len = n;
+    return ESP_OK;
+}
+
+espos_ota_layout_t espos_ota_port_layout(void)
+{
+    espos_ota_slots_t sl = { 0 };
+    esp_partition_iterator_t it = esp_partition_find(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_ANY, NULL);
+    for (; it; it = esp_partition_next(it)) {
+        const esp_partition_t *p = esp_partition_get(it);
+        if (p->subtype == ESP_PARTITION_SUBTYPE_APP_FACTORY) {
+            sl.have_factory = true;
+        } else if (p->subtype >= ESP_PARTITION_SUBTYPE_APP_OTA_MIN && p->subtype < ESP_PARTITION_SUBTYPE_APP_OTA_MAX) {
+            sl.ota_slots++;
+        }
+    }
+    esp_partition_iterator_release(it);
+    const esp_partition_t *run = esp_ota_get_running_partition();
+    sl.running_factory = run && run->subtype == ESP_PARTITION_SUBTYPE_APP_FACTORY;
+    return espos_ota_layout_of(&sl);
+}
+
+static const esp_partition_t *app_slot(void)
+{
+    return esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, NULL);
+}
+
+/* The whole image, signature included, as esp_ota_set_boot_partition() will
+ * check it: a readable header alone also passes for an image whose download
+ * stopped halfway or whose signature was refused. Reads the full slot, about
+ * a second for 2 MB, so callers ask once and keep the answer. */
+static bool image_ok(const esp_partition_t *p)
+{
+    esp_partition_pos_t pos = { .offset = p->address, .size = p->size };
+    esp_image_metadata_t md;
+    return esp_image_verify(ESP_IMAGE_VERIFY_SILENT, &pos, &md) == ESP_OK;
+}
+
+bool espos_ota_port_app_bootable(void)
+{
+    const esp_partition_t *p = app_slot();
+    if (!p || !image_ok(p)) {
+        return false;
+    }
+    esp_ota_img_states_t st;
+    if (esp_ota_get_state_partition(p, &st) != ESP_OK) {
+        /* No otadata entry for the slot: an image flashed over USB, which
+         * the bootloader boots without asking. */
+        return true;
+    }
+    return st != ESP_OTA_IMG_INVALID && st != ESP_OTA_IMG_ABORTED;
+}
+
+void espos_ota_port_app_project(char out[32])
+{
+    out[0] = '\0';
+    const esp_partition_t *p = app_slot();
+    esp_app_desc_t d;
+    if (p && esp_ota_get_partition_description(p, &d) == ESP_OK) {
+        snprintf(out, 32, "%s", d.project_name);
+    }
+}
+
+void espos_ota_port_app_id(char out[17])
+{
+    out[0] = '\0';
+    const esp_partition_t *p = app_slot();
+    esp_app_desc_t d;
+    if (p && esp_ota_get_partition_description(p, &d) == ESP_OK) {
+        for (int i = 0; i < 8; i++) {
+            snprintf(out + 2 * i, 3, "%02x", d.app_elf_sha256[i]);
+        }
+    }
+}
+
+esp_err_t espos_ota_port_recovery_ok(void)
+{
+    const esp_partition_t *f = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_FACTORY, NULL);
+    if (!f) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    /* With signed updates this checks the recovery's signature against the
+     * key the running app trusts. A recovery signed with another key would
+     * erase ota_0 and then refuse every image this app's key signed. */
+    return image_ok(f) ? ESP_OK : ESP_ERR_INVALID_VERSION;
+}
+
+esp_err_t espos_ota_port_boot_recovery(void)
+{
+    const esp_partition_t *f = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_FACTORY, NULL);
+    if (!f) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    /* For the factory slot this erases otadata, which is how the bootloader
+     * is told to start factory; nothing in ota_0 is touched yet. */
+    esp_err_t err = esp_ota_set_boot_partition(f);
+    if (err != ESP_OK) {
+        return err;
+    }
+    esp_restart();
+    return ESP_OK;
+}
+
+esp_err_t espos_ota_port_boot_app(void)
+{
+    const esp_partition_t *p = app_slot();
+    if (!p) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    esp_err_t err = esp_ota_set_boot_partition(p);
+    if (err != ESP_OK) {
+        return err;
+    }
+    esp_restart();
     return ESP_OK;
 }
 

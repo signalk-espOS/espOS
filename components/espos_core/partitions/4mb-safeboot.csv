@@ -1,0 +1,25 @@
+# espOS partition table, 4 MB flash, safeboot: one large app slot and a
+# recovery app, for a firmware that outgrows 4mb.csv's two 1728K slots
+# (espOS #406, docs/ota.md "Safeboot").
+#
+# The app runs from ota_0 and cannot write it, so an update hands its URL to
+# the recovery in factory, which installs it and boots it again. The
+# bootloader falls back to factory when ota_0 does not boot, so a broken or
+# half-written image leaves the device in recovery, on the network, waiting
+# for the next install -- not bricked, but without the app until then.
+#
+# factory holds espOS's recovery (components/espos_ota/recovery). Measured
+# 2026-12-11 with IDF 6.1.1: 1.07 MB on an ESP32, 1.19 MB on an ESP32-C6
+# (91% of 1344K). WiFi, TLS, the web server and mDNS are most of it, so it
+# cannot get much smaller. ota_0 gets 2112K against 4mb.csv's 1728K, enough
+# for the BLE gateway on a C6 (1.88 MB, 91%). The data partitions are 4mb.csv's, same sizes in the same
+# order, so nvs and nvs_keys sit where every espOS table puts them.
+# Name,     Type, SubType,  Offset,  Size,   Flags
+nvs,        data, nvs,      ,        128K,
+otadata,    data, ota,      ,        8K,
+phy_init,   data, phy,      ,        4K,
+nvs_keys,   data, nvs_keys, ,        4K,    encrypted
+coredump,   data, coredump, ,        64K,
+factory,    app,  factory,  ,        1344K,
+ota_0,      app,  ota_0,    ,        2112K,
+storage,    data, littlefs, ,        320K,
