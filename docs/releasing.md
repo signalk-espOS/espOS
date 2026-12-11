@@ -698,7 +698,8 @@ so whatever the recovery needs to reach the network on a board (Ethernet
 pins, `CONFIG_ESPOS_WIFI=n`) belongs in such a variant file. When the app
 links `espos_eth`, the recovery is built with it. The job stops when the recovery's
 NVS encryption, flash encryption or signing settings differ from the app's,
-because it reads the app's settings and checks what it installs. It goes into `factory`, the app into
+because it reads the app's settings and checks what it installs, and when its
+partition table offset does, because both must find the same table. It goes into `factory`, the app into
 the OTA slot, as `<name>-<segment>-<tag>-merged-4mb-safeboot.bin`. The app then
 has to fit only the OTA slot; the merge refuses a recovery built for another
 chip or signed with another key, because it would refuse every update.

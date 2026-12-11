@@ -468,7 +468,7 @@ jobs:
       # installs, so it has to agree with the app on how both are protected.
       # A profile or project default that only the app got would build a
       # recovery that cannot read the settings or refuses every image.
-      - name: check the recovery matches the app's security settings
+      - name: check the recovery matches the app's security and table settings
         if: steps.recovery.outputs.dir != ''
         env:
           DIR: ${{ steps.recovery.outputs.dir }}
@@ -497,7 +497,8 @@ jobs:
                      CONFIG_NVS_SEC_KEY_PROTECT_USING_HMAC CONFIG_NVS_SEC_HMAC_EFUSE_KEY_ID \
                      CONFIG_SECURE_FLASH_ENC_ENABLED \
                      CONFIG_SECURE_BOOT CONFIG_SECURE_SIGNED_APPS_RSA_SCHEME \
-                     CONFIG_SECURE_SIGNED_APPS_ECDSA_V2_SCHEME; do
+                     CONFIG_SECURE_SIGNED_APPS_ECDSA_V2_SCHEME \
+                     CONFIG_PARTITION_TABLE_OFFSET; do
             app="$(grep -E "^$key=" sdkconfig || true)"
             rec="$(grep -E "^$key=" "$DIR/sdkconfig" || true)"
             if [ "$app" != "$rec" ]; then
