@@ -43,8 +43,10 @@ menu "espOS WiFi"
             When the access point or the radio drops the station, the device
             keeps its IP address for this long instead of giving it up at
             once. A reconnect within that time leaves its TCP connections
-            open: the Signal K connection, a Zigbee host, a download. Without
-            it every drop, even one of two seconds, ends all of them.
+            open: a Zigbee host, a download, any socket the firmware keeps
+            open through the drop. Without it every drop, even one of two
+            seconds, ends all of them. The Signal K stream is not one of
+            them: espos_sk closes it when the network goes down.
 
             Back on the same network the address stays, and the DHCP client
             asks the server to confirm the lease. On another network, or

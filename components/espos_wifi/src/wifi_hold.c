@@ -27,11 +27,10 @@
 static void end_hold(espos_wifi_hold_t *h)
 {
     h->held = false;
-    h->gen++;
 }
 
 espos_wifi_hold_drop_t espos_wifi_hold_on_drop(espos_wifi_hold_t *h, bool unrequested, bool has_ip,
-                                               const char *ssid, uint32_t hold_s)
+                                               const char *ssid, uint32_t hold_s, int64_t now_ms)
 {
     if (h->held) {
         if (!unrequested) {
@@ -43,13 +42,19 @@ espos_wifi_hold_drop_t espos_wifi_hold_on_drop(espos_wifi_hold_t *h, bool unrequ
             end_hold(h);
             return ESPOS_WIFI_HOLD_ENDED;
         }
+        if (now_ms >= h->deadline_ms) {
+            /* The expiry timer did not get through (a full event queue, say):
+             * a drop past the deadline ends the hold all the same. */
+            end_hold(h);
+            return ESPOS_WIFI_HOLD_EXPIRED;
+        }
         return ESPOS_WIFI_HOLD_CONTINUED;
     }
     if (!unrequested || !has_ip || hold_s == 0) {
         return ESPOS_WIFI_HOLD_NO;
     }
     h->held = true;
-    h->gen++;
+    h->deadline_ms = now_ms + (int64_t)hold_s * 1000;
     strncpy(h->ssid, ssid ? ssid : "", sizeof(h->ssid) - 1);
     h->ssid[sizeof(h->ssid) - 1] = '\0';
     return ESPOS_WIFI_HOLD_STARTED;
@@ -67,13 +72,18 @@ espos_wifi_hold_assoc_t espos_wifi_hold_on_connected(espos_wifi_hold_t *h, const
                                                                         : ESPOS_WIFI_HOLD_RELEASE;
 }
 
-bool espos_wifi_hold_on_expired(espos_wifi_hold_t *h, uint32_t gen)
+int64_t espos_wifi_hold_on_timer(espos_wifi_hold_t *h, int64_t now_ms)
 {
-    if (!h->held || gen != h->gen) {
-        return false;
+    if (!h->held) {
+        return -1;
+    }
+    if (now_ms < h->deadline_ms) {
+        /* A timer of an earlier hold, still in flight when this one started,
+         * or one that fired a little early: this hold has time left. */
+        return h->deadline_ms - now_ms;
     }
     end_hold(h);
-    return true;
+    return 0;
 }
 
 bool espos_wifi_hold_on_stop(espos_wifi_hold_t *h)
