@@ -59,6 +59,10 @@ espos_ota_layout_t espos_ota_port_layout(void);
  *  has not given up on. Reads the whole slot. */
 bool espos_ota_port_app_bootable(void);
 
+/** Safeboot: ota_0 holds a complete, correctly signed image, whether or not
+ *  the bootloader gave up on it. Reads the whole slot. */
+bool espos_ota_port_app_intact(void);
+
 /** Safeboot: project name of the image in ota_0, "" if unreadable. */
 void espos_ota_port_app_project(char out[32]);
 
@@ -69,8 +73,8 @@ void espos_ota_port_app_id(char out[17]);
 
 /** Safeboot: the recovery in factory is complete and signed with a key the
  *  running app trusts, so it will accept the images the app accepts.
- *  ESP_ERR_NOT_FOUND without a factory slot, ESP_ERR_INVALID_VERSION when the
- *  check fails. */
+ *  ESP_ERR_NOT_FOUND without a factory slot or without an app in it,
+ *  ESP_ERR_INVALID_VERSION when the check fails. */
 esp_err_t espos_ota_port_recovery_ok(void);
 
 /** Safeboot: boot the factory (recovery) slot next and restart. Returns only on failure (or on the host). */

@@ -42,6 +42,9 @@ espos_ota_layout_t espos_ota_layout_of(const espos_ota_slots_t *s);
 /* A recovery that cannot reach the network this long with an app that can
  * still run boots it, rather than keep the boat without it. */
 #define ESPOS_OTA_RECOVERY_OFFLINE_S 600
+/* How often the recovery boots an app again that rolled itself back only
+ * because it found no network. */
+#define ESPOS_OTA_OFFLINE_RETRIES 3
 
 /** The install the app hands to the recovery (NVS blob). */
 typedef struct {
@@ -74,3 +77,14 @@ typedef enum {
  */
 espos_ota_rcv_action_t espos_ota_recovery_decide(const espos_ota_handoff_t *job, bool app_bootable, bool net_up,
                                                  uint32_t offline_s, uint32_t now_s, uint32_t next_try_s);
+
+/**
+ * Whether the recovery boots an app again that the bootloader fell back from.
+ * offline_rollbacks counts the app's rollbacks for want of a network since it
+ * last confirmed itself (0: it failed otherwise, or never rolled back).
+ * app_intact: ota_0 holds a complete, correctly signed image, whatever its
+ * boot state. Only once the recovery itself is online: the network was away,
+ * not broken in the app, and an app whose network is broken gets
+ * ESPOS_OTA_OFFLINE_RETRIES tries before the recovery stays.
+ */
+bool espos_ota_recovery_retry_app(uint8_t offline_rollbacks, bool app_intact, bool net_up);

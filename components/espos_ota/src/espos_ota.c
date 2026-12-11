@@ -100,6 +100,8 @@ static struct {
     uint32_t online_at;         /* recovery: last second the network was up, or the boot */
     bool app_bootable;          /* recovery: cached, the check reads the whole slot */
     bool stay;                  /* recovery: booting the app failed, stop trying */
+    uint8_t offline_rollbacks;  /* recovery: the app's rollbacks for want of a network */
+    bool app_intact;            /* recovery: cached like app_bootable */
 } s;
 
 static void lock(void) { xSemaphoreTake(s.lock, portMAX_DELAY); }
@@ -258,6 +260,11 @@ __attribute__((weak)) esp_err_t espos_ota_server_url_hook(const char *path, char
  * itself, or each automatic check would take the device off its app for the
  * whole retry schedule; an install by hand still does. */
 #define HANDOFF_SKIP "skip"
+/* How often in a row the app rolled itself back for want of a network
+ * (espos_ota_recovery_retry_app). There is no older app on a safeboot table,
+ * so such a rollback lands in the recovery, which boots the app again once it
+ * is online itself. Cleared when the app confirms. */
+#define HANDOFF_OFFLINE "offl"
 
 static bool handoff_load(espos_ota_handoff_t *out)
 {
@@ -406,13 +413,43 @@ static bool is_skipped(const char *url, const char *version)
            strcmp(skip.build, version) == 0;
 }
 
+static uint8_t offline_rollbacks_get(void)
+{
+    nvs_handle_t h;
+    uint8_t v = 0;
+    if (nvs_open(HANDOFF_NS, NVS_READONLY, &h) == ESP_OK) {
+        (void)nvs_get_u8(h, HANDOFF_OFFLINE, &v);
+        nvs_close(h);
+    }
+    return v;
+}
+
+static esp_err_t offline_rollbacks_set(uint8_t v)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(HANDOFF_NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = v ? nvs_set_u8(h, HANDOFF_OFFLINE, v) : nvs_erase_key(h, HANDOFF_OFFLINE);
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        err = ESP_OK;
+    }
+    if (err == ESP_OK) {
+        err = nvs_commit(h);
+    }
+    nvs_close(h);
+    return err;
+}
+
 static void job_drop(void)
 {
     esp_err_t err = ESP_FAIL;
     for (int i = 0; i < 3 && err != ESP_OK; i++) {
         err = handoff_store(NULL);
     }
-    if (err != ESP_OK) {
+    /* Without a job there is nothing to mark spent, and s.job is not one. */
+    if (err != ESP_OK && s.have_job) {
         espos_ota_handoff_t spent = s.job;
         spent.tries = ESPOS_OTA_HANDOFF_TRIES;
         err = handoff_store(&spent);
@@ -437,11 +474,21 @@ static void safeboot_init(void)
          * between storing it and switching to the recovery) would be
          * installed the next time the bootloader falls back to the recovery,
          * maybe months later. */
+        bool back = take_back_mark();
         espos_ota_handoff_t stale;
         if (handoff_load(&stale)) {
             (void)handoff_store(NULL);
+            if (back && stale.tries == 0) {
+                /* The recovery booted back without trying it, so it could not
+                 * read the record: it is older than this firmware, and is
+                 * never updated over the air. Said once and not retried, or
+                 * every automatic check would reboot twice for nothing. */
+                ESP_LOGE(TAG, "the recovery did not take the update to %s", stale.url);
+                remember_skip(&stale);
+                set_state(ESPOS_OTA_FAILED, "the recovery is too old for this firmware's updates: update over USB once");
+            }
         }
-        if (take_back_mark() && info.pending_verify) {
+        if (back && info.pending_verify) {
             ESP_LOGI(TAG, "booted back by the recovery without an update: keeping this image");
             if (espos_ota_port_mark_valid() == ESP_OK) {
                 s.confirmed_this_boot = true;
@@ -455,7 +502,7 @@ static void safeboot_init(void)
     /* A mark the app never took (it failed before reading it) must not
      * confirm whatever this recovery installs next without its network test. */
     (void)take_back_mark();
-    espos_ota_handoff_t job;
+    espos_ota_handoff_t job = { 0 };
     bool have_job = handoff_load(&job);
     char app[32] = "";
     if (have_job && job.project[0]) {
@@ -467,7 +514,11 @@ static void safeboot_init(void)
         }
     }
     bool bootable = espos_ota_port_app_bootable();
+    bool intact = bootable || espos_ota_port_app_intact();
+    uint8_t offline = offline_rollbacks_get();
     lock();
+    s.app_intact = intact;
+    s.offline_rollbacks = offline;
     s.job = job;
     s.have_job = have_job;
     snprintf(s.app_project, sizeof(s.app_project), "%s", app);
@@ -717,12 +768,13 @@ static void do_install(const char *url)
     bool from_job = s.layout == ESPOS_OTA_LAYOUT_RECOVERY && s.have_job && strcmp(url, s.job.url) == 0;
     if (from_job) {
         insecure = s.job.allow_insecure;
-#if !CONFIG_MBEDTLS_CERTIFICATE_BUNDLE
+#if !CONFIG_MBEDTLS_CERTIFICATE_BUNDLE && CONFIG_SECURE_SIGNED_ON_UPDATE
         /* The recovery is built without a CA bundle to leave room for the app
          * (recovery/sdkconfig.defaults), yet the app may hand over an https
          * URL. Fetching it unchecked is safe for an image the app chose: the
-         * signature check in the port decides whether it is written. An
-         * https URL typed into the recovery itself gets no such pass. */
+         * signature check in the port decides whether it is written. Without
+         * signed updates nothing would, so then there is no such pass, nor
+         * for an https URL typed into the recovery itself. */
         insecure = true;
 #endif
     }
@@ -809,12 +861,22 @@ static void tick_confirm(void)
         ESP_LOGI(TAG, "new image confirmed (%s), rollback cancelled", connected ? "network up" : "no station configured");
         if (espos_ota_port_mark_valid() == ESP_OK) {
             s.confirmed_this_boot = true;
+            if (s.layout == ESPOS_OTA_LAYOUT_APP) {
+                (void)offline_rollbacks_set(0);
+            }
             publish();
         }
         return;
     }
     if (up >= (uint32_t)s.confirm_tmo_s) {
         ESP_LOGE(TAG, "new image could not reach the network in %u s: rolling back", (unsigned)up);
+        if (s.layout == ESPOS_OTA_LAYOUT_APP) {
+            /* The rollback lands in the recovery, not an older app. Counted
+             * so the recovery boots this app again once the network is back,
+             * and stops after a few tries if the app is what cannot reach it. */
+            uint8_t n = offline_rollbacks_get();
+            (void)offline_rollbacks_set(n < UINT8_MAX ? n + 1 : n);
+        }
         set_state(ESPOS_OTA_FAILED, "rollback: network not reached in time");
         espos_ota_port_mark_invalid_and_reboot();
         s.confirmed_this_boot = true;   /* sim: do not repeat */
@@ -858,6 +920,18 @@ static void tick_recovery(void)
     bool up = espos_net_is_up();
     if (up) {
         s.online_at = now;
+    }
+    if (!s.have_job && !s.app_bootable && espos_ota_recovery_retry_app(s.offline_rollbacks, s.app_intact, up)) {
+        /* No back mark: the app has to prove its network itself this time. */
+        ESP_LOGW(TAG, "recovery: online again, booting the app that rolled back for want of a network (%u of %u)",
+                 (unsigned)s.offline_rollbacks, (unsigned)ESPOS_OTA_OFFLINE_RETRIES);
+        if (espos_ota_port_boot_app() != ESP_OK) {
+            ESP_LOGE(TAG, "recovery: the app in ota_0 does not boot; staying for an install");
+            s.stay = true;
+            return;
+        }
+        safeboot_init();   /* only the simulator stays up across the "reboot" */
+        return;
     }
     espos_ota_rcv_action_t a = espos_ota_recovery_decide(s.have_job ? &s.job : NULL, s.app_bootable, up,
                                                          now - s.online_at, now, s.next_try_at);
@@ -928,6 +1002,9 @@ static void ota_task(void *arg)
             case CMD_CONFIRM:
                 if (espos_ota_port_mark_valid() == ESP_OK) {
                     s.confirmed_this_boot = true;
+                    if (s.layout == ESPOS_OTA_LAYOUT_APP) {
+                        (void)offline_rollbacks_set(0);
+                    }
                 }
                 publish();
                 break;

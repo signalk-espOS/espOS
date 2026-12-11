@@ -222,6 +222,12 @@ bool espos_ota_port_app_bootable(void)
     return a && *a && !s_app_overwritten;
 }
 
+bool espos_ota_port_app_intact(void)
+{
+    const char *a = getenv("ESPOS_SIM_OTA_APP");
+    return a && *a && !s_app_overwritten;
+}
+
 void espos_ota_port_app_project(char out[32])
 {
     const char *a = getenv("ESPOS_SIM_OTA_APP");

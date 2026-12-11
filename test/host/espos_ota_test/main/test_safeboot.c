@@ -103,3 +103,16 @@ TEST_CASE("recovery: without a job boots a bootable app, stays otherwise", "[saf
     /* The bootloader fell back from ota_0: booting it again would fall back again. */
     TEST_ASSERT_EQUAL(ESPOS_OTA_RCV_STAY, espos_ota_recovery_decide(NULL, false, true, 0, 0, 0));
 }
+
+TEST_CASE("recovery: boots an app that rolled back offline again once online, a few times", "[safeboot]")
+{
+    /* The router was off when the new app started. */
+    TEST_ASSERT_FALSE(espos_ota_recovery_retry_app(1, true, false));
+    TEST_ASSERT_TRUE(espos_ota_recovery_retry_app(1, true, true));
+    TEST_ASSERT_TRUE(espos_ota_recovery_retry_app(ESPOS_OTA_OFFLINE_RETRIES, true, true));
+    /* The app's own network is what is broken: stop booting it. */
+    TEST_ASSERT_FALSE(espos_ota_recovery_retry_app(ESPOS_OTA_OFFLINE_RETRIES + 1, true, true));
+    /* It failed some other way, or the slot is no longer whole. */
+    TEST_ASSERT_FALSE(espos_ota_recovery_retry_app(0, true, true));
+    TEST_ASSERT_FALSE(espos_ota_recovery_retry_app(1, false, true));
+}

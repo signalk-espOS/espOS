@@ -69,3 +69,8 @@ espos_ota_rcv_action_t espos_ota_recovery_decide(const espos_ota_handoff_t *job,
      * back again. */
     return app_bootable ? ESPOS_OTA_RCV_BOOT_APP : ESPOS_OTA_RCV_STAY;
 }
+
+bool espos_ota_recovery_retry_app(uint8_t offline_rollbacks, bool app_intact, bool net_up)
+{
+    return offline_rollbacks > 0 && offline_rollbacks <= ESPOS_OTA_OFFLINE_RETRIES && app_intact && net_up;
+}
