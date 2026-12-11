@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
@@ -72,6 +73,7 @@ def image(chip=13, key=b"k", sig_version=2, signed=True, min_rev=0, max_rev=199)
     if signed:
         sig[0:2] = bytes((0xE7, sig_version))
         sig[36:36 + len(key)] = key
+        sig[1196:1200] = zlib.crc32(sig[:1196]).to_bytes(4, "little")
     return bytes(body + sig)
 
 
@@ -189,6 +191,17 @@ class PlanTest(unittest.TestCase):
             variant.check_recovery(image(), image(signed=False))
         with self.assertRaisesRegex(VariantError, "recovery is signed"):
             variant.check_recovery(image(signed=False), image())
+
+    def test_unsigned_sector_starting_with_the_magic_is_not_signed(self):
+        lookalike = bytearray(image(signed=False))
+        lookalike[-4096:-4094] = b"\xe7\x02"
+        self.assertEqual(len(variant.check_recovery(bytes(lookalike), image(signed=False))), 1)
+
+    def test_safeboot_slot_must_be_ota_0(self):
+        ota_1 = [p if p.name != "ota_0" else Partition("ota_1", "app", "ota_1", p.offset, p.size)
+                 for p in SAFEBOOT]
+        with self.assertRaisesRegex(VariantError, "must be ota_0"):
+            variant.plan(BUILT, ota_1, 0x8000, {0x60000: 1 * M}, recovery=1 * M)
 
     def test_keys_that_cannot_be_compared_warn(self):
         self.assertEqual(len(variant.check_recovery(image(signed=False), image(signed=False))), 1)

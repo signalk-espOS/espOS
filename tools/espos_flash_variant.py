@@ -29,6 +29,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -137,6 +138,10 @@ def plan(built: list[Partition], variant: list[Partition], table_offset: int,
     # ONE OTA slot. With two, the app updates itself and factory is unused.
     ota_slots = [p for p in app_slots if p.subtype.startswith("ota_")]
     safeboot = factory is not None and len(ota_slots) == 1
+    if safeboot and ota_slots[0].subtype != "ota_0":
+        # The recovery installs into and boots ota_0 by subtype.
+        raise VariantError(f"the table's one OTA slot '{ota_slots[0].name}' is "
+                           f"{ota_slots[0].subtype}; beside a recovery it must be ota_0")
     if safeboot and recovery is None:
         raise VariantError(f"the table keeps a recovery in '{factory.name}' beside one OTA "
                            "slot: pass the recovery image (--recovery; in build-firmware.yml "
@@ -223,6 +228,20 @@ _MAX_REV_OFFSET = 17
 _IMAGE_MAGIC = 0xE9
 _SIG_BLOCK_MAGIC = 0xE7
 _SIG_SECTOR = 4096
+# ets_secure_boot_sig_block_t (RSA): everything before the CRC-32 is covered.
+_RSA_BLOCK_CRC = 1196
+
+
+def _signed(sector: bytes) -> bool:
+    """Whether a signature sector starts with a signature block: the magic,
+    a known version, and for RSA its CRC-32, so that an unsigned image
+    whose last sector happens to start with 0xE7 is not taken for one."""
+    if sector[0] != _SIG_BLOCK_MAGIC or sector[1] not in (2, 3):
+        return False
+    if sector[1] == 2:
+        crc = int.from_bytes(sector[_RSA_BLOCK_CRC:_RSA_BLOCK_CRC + 4], "little")
+        return zlib.crc32(sector[:_RSA_BLOCK_CRC]) == crc
+    return True
 
 
 def check_recovery(app: bytes, recovery: bytes) -> list[str]:
@@ -256,7 +275,7 @@ def check_recovery(app: bytes, recovery: bytes) -> list[str]:
     # the signing key. RSA (version 2) is what espOS signs with: the modulus
     # and exponent follow the 32-byte image digest.
     app_sig, rec_sig = app[-_SIG_SECTOR:], recovery[-_SIG_SECTOR:]
-    app_signed, rec_signed = app_sig[0] == _SIG_BLOCK_MAGIC, rec_sig[0] == _SIG_BLOCK_MAGIC
+    app_signed, rec_signed = _signed(app_sig), _signed(rec_sig)
     if app_signed != rec_signed:
         raise VariantError(f"the {'app' if app_signed else 'recovery'} is signed and the "
                            f"{'recovery' if app_signed else 'app'} is not")

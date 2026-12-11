@@ -440,6 +440,11 @@ jobs:
           # workspace elsewhere; the recovery resolves them from its own dir.
           root="$(realpath --relative-to="$dir" .)"
           args="-DESPOS_RECOVERY_SIGNING_KEY=$root/secure_boot_signing_key.pem"
+          # The recovery is built for WiFi; an app that reaches the network
+          # over Ethernet needs it there too.
+          if python -c 'import json,sys; sys.exit("espos_eth" not in json.load(open("build/project_description.json")).get("build_components", []))'; then
+            args="$args -DESPOS_RECOVERY_COMPONENTS=espos_eth"
+          fi
           if [ -n "$DEFAULTS" ]; then
             # Already checked by the build command step.
             IFS=';' read -ra files <<< "$DEFAULTS"

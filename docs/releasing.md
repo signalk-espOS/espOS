@@ -694,8 +694,9 @@ the recovery from the project's `espos/` submodule (espOS 0.41.0 or later),
 because the app hands it its job and both must come from the same espOS. It
 is signed with the release key and built with the build's
 `sdkconfig_defaults` files but not the project's own `sdkconfig.defaults`,
-so whatever the recovery needs to reach the network on a board (Ethernet,
-pins) belongs in such a variant file. The job stops when the recovery's
+so whatever the recovery needs to reach the network on a board (Ethernet
+pins, `CONFIG_ESPOS_WIFI=n`) belongs in such a variant file. When the app
+links `espos_eth`, the recovery is built with it. The job stops when the recovery's
 NVS encryption, flash encryption or signing settings differ from the app's,
 because it reads the app's settings and checks what it installs. It goes into `factory`, the app into
 the OTA slot, as `<name>-<segment>-<tag>-merged-4mb-safeboot.bin`. The app then
