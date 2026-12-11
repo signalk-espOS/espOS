@@ -179,7 +179,7 @@ everything above sees the same thing it would with DHCP.
 
 When the access point drops the device for a moment, the device keeps its
 IP address for up to 20 seconds. If it reconnects in that time, its open
-connections carry on: the Signal K connection, a Zigbee host, a download.
+connections carry on: a Zigbee host, a web page's event stream, a download.
 Before, every drop ended all of them, even one of two seconds. ESP-IDF set
 the address to 0.0.0.0 at the drop, and the network stack closes every
 connection on the old address at once.
@@ -195,7 +195,9 @@ connection on the old address at once.
 
 `ESPOS_EVENT_NETWORK_DOWN` and `ESPOS_EVENT_NETWORK_UP` still mark the drop,
 and the status reads `connecting` until the device is back. A socket an
-application leaves open across them survives. The log says what happened:
+application leaves open across them survives. One that closes on
+`NETWORK_DOWN` does not: the Signal K stream (`espos_sk`) closes there and
+connects again after the drop, as before. The log says what happened:
 
 ```
 espos_wifi: keeping 192.168.1.23 for up to 20 s, so connections survive a reconnect
