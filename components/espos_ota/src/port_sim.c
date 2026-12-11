@@ -169,6 +169,7 @@ esp_err_t espos_ota_port_install(const char *url, bool allow_insecure, const cha
     }
     ESP_LOGI(TAG, "sim: image installed (%u bytes), boot partition switched", (unsigned)got);
     s_app_overwritten = false;
+    s_app_invalid = false;   /* a fresh image, not yet judged by the bootloader */
     return ESP_OK;
 }
 
