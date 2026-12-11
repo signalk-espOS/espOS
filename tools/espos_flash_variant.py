@@ -244,7 +244,12 @@ def check_recovery(app: bytes, recovery: bytes) -> list[str]:
     if u16(recovery, _MIN_REV_OFFSET) > u16(app, _MIN_REV_OFFSET):
         raise VariantError(f"the recovery needs chip revision {u16(recovery, _MIN_REV_OFFSET)} "
                            f"or later, the app runs from {u16(app, _MIN_REV_OFFSET)}")
-    if u16(recovery, _MAX_REV_OFFSET) < u16(app, _MAX_REV_OFFSET):
+    # 0 and 0xFFFF mean no upper bound (bootloader_common_check_chip_revision_validity).
+    def max_rev(image: bytes) -> float:
+        rev = u16(image, _MAX_REV_OFFSET)
+        return float("inf") if rev in (0, 0xFFFF) else rev
+
+    if max_rev(recovery) < max_rev(app):
         raise VariantError(f"the recovery runs up to chip revision {u16(recovery, _MAX_REV_OFFSET)}, "
                            f"the app up to {u16(app, _MAX_REV_OFFSET)}")
     # Secure Boot V2 appends a 4 KB signature sector; its first block holds

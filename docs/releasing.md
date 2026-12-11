@@ -695,7 +695,9 @@ because the app hands it its job and both must come from the same espOS. It
 is signed with the release key and built with the build's
 `sdkconfig_defaults` files but not the project's own `sdkconfig.defaults`,
 so whatever the recovery needs to reach the network on a board (Ethernet,
-pins) belongs in such a variant file. It goes into `factory`, the app into
+pins) belongs in such a variant file. The job stops when the recovery's
+NVS encryption, flash encryption or signing settings differ from the app's,
+because it reads the app's settings and checks what it installs. It goes into `factory`, the app into
 the OTA slot, as `<name>-<segment>-<tag>-merged-4mb-safeboot.bin`. The app then
 has to fit only the OTA slot; the merge refuses a recovery built for another
 chip or signed with another key, because it would refuse every update.

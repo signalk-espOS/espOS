@@ -459,6 +459,27 @@ jobs:
           path: ${{ steps.recovery.outputs.dir }}
           command: ${{ steps.recovery.outputs.command }}
 
+      # The recovery reads the app's NVS (WiFi, the job) and checks what it
+      # installs, so it has to agree with the app on how both are protected.
+      # A profile or project default that only the app got would build a
+      # recovery that cannot read the settings or refuses every image.
+      - name: check the recovery matches the app's security settings
+        if: steps.recovery.outputs.dir != ''
+        env:
+          DIR: ${{ steps.recovery.outputs.dir }}
+        run: |
+          for key in CONFIG_NVS_ENCRYPTION CONFIG_SECURE_FLASH_ENC_ENABLED \
+                     CONFIG_SECURE_BOOT CONFIG_SECURE_SIGNED_APPS_RSA_SCHEME \
+                     CONFIG_SECURE_SIGNED_APPS_ECDSA_V2_SCHEME; do
+            app="$(grep -E "^$key=" sdkconfig || true)"
+            rec="$(grep -E "^$key=" "$DIR/sdkconfig" || true)"
+            if [ "$app" != "$rec" ]; then
+              echo "::error::$key is '${app:-unset}' in the app and '${rec:-unset}' in the" \
+                   "recovery: set it in an sdkconfig_defaults file, which both get"
+              exit 1
+            fi
+          done
+
       - name: merge the flash images
         env:
           REQUIRE: ${{ inputs.require }}

@@ -178,6 +178,12 @@ class PlanTest(unittest.TestCase):
             variant.check_recovery(image(max_rev=199), image(max_rev=99))
         self.assertEqual(variant.check_recovery(image(min_rev=300), image(min_rev=0)), [])
 
+    def test_max_revision_zero_has_no_bound(self):
+        for unbounded in (0, 0xFFFF):
+            self.assertEqual(variant.check_recovery(image(max_rev=199), image(max_rev=unbounded)), [])
+            with self.assertRaisesRegex(VariantError, "up to chip revision 199"):
+                variant.check_recovery(image(max_rev=unbounded), image(max_rev=199))
+
     def test_one_signed_image_is_refused(self):
         with self.assertRaisesRegex(VariantError, "app is signed"):
             variant.check_recovery(image(), image(signed=False))
