@@ -467,7 +467,21 @@ jobs:
         if: steps.recovery.outputs.dir != ''
         env:
           DIR: ${{ steps.recovery.outputs.dir }}
+          DEFAULTS: ${{ inputs.sdkconfig_defaults }}
         run: |
+          # A warning, not an error: options of components the recovery
+          # leaves out (Signal K) are dropped on purpose. One it needs to
+          # reach the network is not, so the list is worth reading.
+          IFS=';' read -ra files <<< "$DEFAULTS"
+          for f in "${files[@]}"; do
+            [ -n "$f" ] || continue
+            while IFS= read -r line; do
+              line=${line%$'\r'}
+              [[ "$line" =~ ^CONFIG_[A-Za-z0-9_]+=[^n] ]] || continue
+              grep -qxF -- "$line" "$DIR/sdkconfig" ||
+                echo "::warning::the recovery is built without '$line' from $f"
+            done < "$f"
+          done
           for key in CONFIG_NVS_ENCRYPTION CONFIG_SECURE_FLASH_ENC_ENABLED \
                      CONFIG_SECURE_BOOT CONFIG_SECURE_SIGNED_APPS_RSA_SCHEME \
                      CONFIG_SECURE_SIGNED_APPS_ECDSA_V2_SCHEME; do
