@@ -282,7 +282,11 @@ static bool arm_hold_timer(int64_t ms)
         return false;
     }
     stop_hold_timer();
-    return esp_timer_start_once(s_hold_timer, (uint64_t)ms * 1000) == ESP_OK;
+    esp_err_t err = esp_timer_start_once(s_hold_timer, (uint64_t)ms * 1000);
+    /* ESP_ERR_INVALID_STATE: the callback's own retry armed it in between,
+     * from the timer task on the other core. That counts as armed: whenever
+     * it fires, on_hold_timer re-arms for the time this hold has left. */
+    return err == ESP_OK || err == ESP_ERR_INVALID_STATE;
 }
 
 static void on_hold_timer(void *arg, esp_event_base_t base, int32_t id, void *data)
