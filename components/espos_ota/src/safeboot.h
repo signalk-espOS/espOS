@@ -1,0 +1,71 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Dirk Wahrheit
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Safeboot: a 4 MB layout with one large app slot (ota_0) and a small
+ * recovery app in the factory slot (partitions/4mb-safeboot.csv, docs/ota.md).
+ * The app cannot write its own slot, so an install hands the URL to the
+ * recovery through NVS and reboots into it; the recovery writes ota_0 and
+ * boots it. The decisions are pure and host-tested; flash and NVS are the
+ * port's and espos_ota.c's.
+ */
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "espos_ota_manifest.h"
+
+typedef enum {
+    ESPOS_OTA_LAYOUT_AB = 0,       /* two OTA slots: install into the other one */
+    ESPOS_OTA_LAYOUT_APP,          /* safeboot, running the app in ota_0 */
+    ESPOS_OTA_LAYOUT_RECOVERY,     /* safeboot, running the recovery in factory */
+    ESPOS_OTA_LAYOUT_SINGLE,       /* nowhere to install: USB only */
+} espos_ota_layout_t;
+
+const char *espos_ota_layout_name(espos_ota_layout_t l);
+
+/** What the partition table offers, as the port reads it. */
+typedef struct {
+    int ota_slots;          /* app partitions of subtype ota_N */
+    bool have_factory;
+    bool running_factory;   /* running from the factory slot */
+} espos_ota_slots_t;
+
+espos_ota_layout_t espos_ota_layout_of(const espos_ota_slots_t *s);
+
+/* Bumped whenever the record's layout changes: an app and a recovery from
+ * different espOS releases share it, and a record either side cannot read
+ * must read as no record rather than as a garbled URL. */
+#define ESPOS_OTA_HANDOFF_VERSION 1
+#define ESPOS_OTA_HANDOFF_TRIES   5
+
+/** The install the app hands to the recovery (NVS blob). */
+typedef struct {
+    uint32_t version;
+    uint8_t tries;          /* failed attempts so far */
+    bool allow_insecure;
+    char project[32];       /* the image must carry this project name */
+    char url[ESPOS_OTA_URL_MAX];
+} espos_ota_handoff_t;
+
+/** False for a record of another version, or one that is not NUL-terminated. */
+bool espos_ota_handoff_valid(const espos_ota_handoff_t *h);
+
+/** Seconds to wait before attempt `tries` + 1 after a failure. */
+uint32_t espos_ota_handoff_backoff_s(uint8_t tries);
+
+typedef enum {
+    ESPOS_OTA_RCV_WAIT = 0,     /* nothing to do yet: network down or backing off */
+    ESPOS_OTA_RCV_INSTALL,      /* install the handed-off URL now */
+    ESPOS_OTA_RCV_BOOT_APP,     /* no job, and the app in ota_0 can boot */
+    ESPOS_OTA_RCV_STAY,         /* stay in recovery, serving the API for a manual install */
+} espos_ota_rcv_action_t;
+
+/**
+ * What the recovery does next. job is NULL when there is no (valid) record.
+ * app_bootable: ota_0 holds an image that is neither invalid nor aborted, so
+ * the bootloader did not fall back from it.
+ */
+espos_ota_rcv_action_t espos_ota_recovery_decide(const espos_ota_handoff_t *job, bool app_bootable, bool net_up,
+                                                 uint32_t now_s, uint32_t next_try_s);

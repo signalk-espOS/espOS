@@ -12,6 +12,7 @@
 #include <stdint.h>
 
 #include "esp_err.h"
+#include "safeboot.h"
 
 typedef struct {
     char version[32];
@@ -50,6 +51,21 @@ esp_err_t espos_ota_port_install(const char *url, bool allow_insecure, const cha
 
 /** Fetch a small text resource (manifest). malloc'ed, NUL-terminated. */
 esp_err_t espos_ota_port_fetch(const char *url, bool allow_insecure, size_t max, char **out, size_t *len, int *status);
+
+/** The partition table's shape, read once at boot. */
+espos_ota_layout_t espos_ota_port_layout(void);
+
+/** Safeboot: ota_0 holds an image the bootloader has not given up on. */
+bool espos_ota_port_app_bootable(void);
+
+/** Safeboot: project name of the image in ota_0, "" if unreadable. */
+void espos_ota_port_app_project(char out[32]);
+
+/** Safeboot: boot the factory (recovery) slot next and restart. Returns only on failure (or on the host). */
+esp_err_t espos_ota_port_boot_recovery(void);
+
+/** Safeboot recovery: boot ota_0 next and restart. Returns only on failure (or on the host). */
+esp_err_t espos_ota_port_boot_app(void);
 
 esp_err_t espos_ota_port_mark_valid(void);
 esp_err_t espos_ota_port_mark_invalid_and_reboot(void);

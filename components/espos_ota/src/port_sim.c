@@ -8,6 +8,8 @@
  *   ESPOS_SIM_OTA_PENDING=1     boot as PENDING_VERIFY (rollback armed)
  *   ESPOS_SIM_OTA_PROJECT=name  project name the sim image "is" (default espos)
  *   ESPOS_SIM_OTA_KEY_FP=hex    signing-key fingerprint the sim image reports (16 hex)
+ *   ESPOS_SIM_OTA_LAYOUT=name   ab (default), safeboot_app, safeboot_recovery or single
+ *   ESPOS_SIM_OTA_APP=name      safeboot: project of the image in ota_0 ("" = none bootable)
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,6 +24,7 @@
 static const char *TAG = "espos_ota";
 static bool s_pending = false, s_init = false, s_rolled_back = false, s_invalidated = false;
 static int s_reboots;
+static espos_ota_layout_t s_layout = ESPOS_OTA_LAYOUT_AB;
 
 static void init(void)
 {
@@ -31,6 +34,14 @@ static void init(void)
     s_init = true;
     const char *p = getenv("ESPOS_SIM_OTA_PENDING");
     s_pending = p && *p == '1';
+    const char *l = getenv("ESPOS_SIM_OTA_LAYOUT");
+    if (l && strcmp(l, "safeboot_app") == 0) {
+        s_layout = ESPOS_OTA_LAYOUT_APP;
+    } else if (l && strcmp(l, "safeboot_recovery") == 0) {
+        s_layout = ESPOS_OTA_LAYOUT_RECOVERY;
+    } else if (l && strcmp(l, "single") == 0) {
+        s_layout = ESPOS_OTA_LAYOUT_SINGLE;
+    }
 }
 
 void espos_ota_port_info(espos_ota_port_info_t *out)
@@ -42,8 +53,14 @@ void espos_ota_port_info(espos_ota_port_info_t *out)
     const char *pn = getenv("ESPOS_SIM_OTA_PROJECT");
     snprintf(out->project, sizeof(out->project), "%s", pn && *pn ? pn : "espos");
     snprintf(out->idf, sizeof(out->idf), "sim");
-    snprintf(out->slot, sizeof(out->slot), "ota_0");
-    snprintf(out->other_slot, sizeof(out->other_slot), "ota_1");
+    snprintf(out->slot, sizeof(out->slot), "%s", s_layout == ESPOS_OTA_LAYOUT_RECOVERY ? "factory" : "ota_0");
+    const char *other = "";
+    if (s_layout == ESPOS_OTA_LAYOUT_AB) {
+        other = "ota_1";
+    } else if (s_layout == ESPOS_OTA_LAYOUT_RECOVERY) {
+        other = "ota_0";
+    }
+    snprintf(out->other_slot, sizeof(out->other_slot), "%s", other);
     snprintf(out->state, sizeof(out->state), "%s", s_invalidated ? "invalid" : s_pending ? "pending_verify"
                                                                                          : "valid");
     out->pending_verify = s_pending && !s_invalidated;
@@ -181,6 +198,46 @@ esp_err_t espos_ota_port_fetch(const char *url, bool allow_insecure, size_t max,
     buf[n] = '\0';
     *out = buf;
     *len = n;
+    return ESP_OK;
+}
+
+espos_ota_layout_t espos_ota_port_layout(void)
+{
+    init();
+    return s_layout;
+}
+
+bool espos_ota_port_app_bootable(void)
+{
+    const char *a = getenv("ESPOS_SIM_OTA_APP");
+    return a && *a;
+}
+
+void espos_ota_port_app_project(char out[32])
+{
+    const char *a = getenv("ESPOS_SIM_OTA_APP");
+    snprintf(out, 32, "%s", a ? a : "");
+}
+
+esp_err_t espos_ota_port_boot_recovery(void)
+{
+    init();
+    if (s_layout != ESPOS_OTA_LAYOUT_APP) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    ESP_LOGW(TAG, "sim: booting the recovery (reboot #%d)", ++s_reboots);
+    s_layout = ESPOS_OTA_LAYOUT_RECOVERY;
+    return ESP_OK;
+}
+
+esp_err_t espos_ota_port_boot_app(void)
+{
+    init();
+    if (s_layout != ESPOS_OTA_LAYOUT_RECOVERY) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    ESP_LOGW(TAG, "sim: booting the app (reboot #%d)", ++s_reboots);
+    s_layout = ESPOS_OTA_LAYOUT_APP;
     return ESP_OK;
 }
 

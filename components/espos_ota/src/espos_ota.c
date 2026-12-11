@@ -15,6 +15,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "esp_log.h"
+#include "nvs.h"
 #include "sdkconfig.h"
 
 #include "espos_cfg_keys.h"
@@ -26,6 +27,7 @@
 #include "espos_ota.h"
 #include "espos_ota_manifest.h"
 #include "ota_port.h"
+#include "safeboot.h"
 /* The one WiFi-specific question left here — "is there no station configured
  * at all?" — decides whether a portal-only device confirms a new image
  * after a grace period instead of rolling back. Optional: a build without
@@ -88,6 +90,12 @@ static struct {
      * it found none, so the task can spot a selection whose event was lost. */
     bool checked_signalk;
     char checked_base[168];
+    /* Safeboot (safeboot.h). Set once by the OTA task before anything reads them. */
+    espos_ota_layout_t layout;
+    char app_project[32];       /* recovery: the project ota_0 is for */
+    espos_ota_handoff_t job;    /* recovery: the install handed over by the app */
+    bool have_job;
+    uint32_t next_try_at;
 } s;
 
 static void lock(void) { xSemaphoreTake(s.lock, portMAX_DELAY); }
@@ -231,6 +239,145 @@ __attribute__((weak)) esp_err_t espos_ota_server_url_hook(const char *path, char
     return ESP_ERR_NOT_SUPPORTED;
 }
 
+/* The handoff record lives in its own NVS namespace, not in espos_config:
+ * it is state between two firmwares, never a setting, and must not show up
+ * in a config export or be restored by an import. */
+#define HANDOFF_NS  "espos_ota_rc"
+#define HANDOFF_JOB "job"
+#define HANDOFF_APP "app"
+
+static bool handoff_load(espos_ota_handoff_t *out)
+{
+    nvs_handle_t h;
+    if (nvs_open(HANDOFF_NS, NVS_READONLY, &h) != ESP_OK) {
+        return false;
+    }
+    size_t len = sizeof(*out);
+    esp_err_t err = nvs_get_blob(h, HANDOFF_JOB, out, &len);
+    nvs_close(h);
+    return err == ESP_OK && len == sizeof(*out) && espos_ota_handoff_valid(out);
+}
+
+static esp_err_t handoff_store(const espos_ota_handoff_t *job)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(HANDOFF_NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = job ? nvs_set_blob(h, HANDOFF_JOB, job, sizeof(*job)) : nvs_erase_key(h, HANDOFF_JOB);
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        err = ESP_OK;
+    }
+    if (err == ESP_OK) {
+        err = nvs_commit(h);
+    }
+    nvs_close(h);
+    return err;
+}
+
+/* The app records its project so a recovery that has no job (the app fell
+ * back to it, or the record was lost) still knows which images belong in
+ * ota_0. Written only when it changes: this runs on every boot. */
+static void remember_app_project(const char *project)
+{
+    nvs_handle_t h;
+    if (nvs_open(HANDOFF_NS, NVS_READWRITE, &h) != ESP_OK) {
+        return;
+    }
+    char cur[32] = "";
+    size_t len = sizeof(cur);
+    if (nvs_get_str(h, HANDOFF_APP, cur, &len) != ESP_OK || strcmp(cur, project) != 0) {
+        if (nvs_set_str(h, HANDOFF_APP, project) == ESP_OK) {
+            (void)nvs_commit(h);
+        }
+    }
+    nvs_close(h);
+}
+
+static void recall_app_project(char out[32])
+{
+    out[0] = '\0';
+    nvs_handle_t h;
+    if (nvs_open(HANDOFF_NS, NVS_READONLY, &h) == ESP_OK) {
+        size_t len = 32;
+        if (nvs_get_str(h, HANDOFF_APP, out, &len) != ESP_OK) {
+            out[0] = '\0';
+        }
+        nvs_close(h);
+    }
+}
+
+/* The project updates are matched against. In the recovery that is the app's,
+ * not the recovery's own: the recovery only ever installs the app. */
+static void running_project(const espos_ota_port_info_t *info, char out[32])
+{
+    if (s.layout == ESPOS_OTA_LAYOUT_RECOVERY) {
+        /* "" when no app was ever recorded (a board flashed with the
+         * recovery alone): then any signed image is accepted. */
+        snprintf(out, 32, "%s", s.app_project);
+    } else {
+        snprintf(out, 32, "%s", info->project);
+    }
+}
+
+static void safeboot_init(void)
+{
+    s.layout = espos_ota_port_layout();
+    espos_ota_port_info_t info;
+    espos_ota_port_info(&info);
+    if (s.layout == ESPOS_OTA_LAYOUT_APP) {
+        remember_app_project(info.project);
+        return;
+    }
+    if (s.layout != ESPOS_OTA_LAYOUT_RECOVERY) {
+        return;
+    }
+    s.have_job = handoff_load(&s.job);
+    if (s.have_job && s.job.project[0]) {
+        snprintf(s.app_project, sizeof(s.app_project), "%s", s.job.project);
+    } else {
+        recall_app_project(s.app_project);
+        if (!s.app_project[0]) {
+            espos_ota_port_app_project(s.app_project);
+        }
+    }
+    ESP_LOGW(TAG, "recovery for '%s': %s", s.app_project[0] ? s.app_project : "?",
+             s.have_job ? s.job.url : "no install handed over");
+}
+
+/* The app cannot write the slot it runs from: it hands the URL to the
+ * recovery and boots it. Nothing is erased until the recovery has the
+ * network and starts the download. */
+static void hand_off(const char *url, const char *project, bool insecure)
+{
+    espos_ota_handoff_t job = { .version = ESPOS_OTA_HANDOFF_VERSION, .allow_insecure = insecure };
+    snprintf(job.project, sizeof(job.project), "%s", project);
+    snprintf(job.url, sizeof(job.url), "%s", url);
+    esp_err_t err = handoff_store(&job);
+    if (err != ESP_OK) {
+        char e[96];
+        snprintf(e, sizeof(e), "cannot hand the update to the recovery: %s", esp_err_to_name(err));
+        set_state(ESPOS_OTA_FAILED, e);
+        return;
+    }
+    set_state(ESPOS_OTA_READY, NULL);
+    ESP_LOGW(TAG, "update handed to the recovery, rebooting into it");
+    vTaskDelay(pdMS_TO_TICKS(1500));    /* let the status/SSE reach the client */
+    err = espos_ota_port_boot_recovery();
+    if (err != ESP_OK) {
+        (void)handoff_store(NULL);
+        char e[96];
+        snprintf(e, sizeof(e), "cannot boot the recovery: %s", esp_err_to_name(err));
+        set_state(ESPOS_OTA_FAILED, e);
+        return;
+    }
+    /* Only the host simulator returns from here, and carries on as the
+     * recovery it "booted". */
+    safeboot_init();
+    set_state(ESPOS_OTA_IDLE, NULL);
+}
+
 static void do_check(void)
 {
     char url[168], channel[16], src[12], path[128];
@@ -301,7 +448,9 @@ static void do_check(void)
     espos_ota_port_info_t info;
     espos_ota_port_info(&info);
     espos_ota_build_t b;
-    err = espos_ota_manifest_pick(body, len, url, info.project, CONFIG_IDF_TARGET, channel, info.version, &b);
+    char project[32];
+    running_project(&info, project);
+    err = espos_ota_manifest_pick(body, len, url, project, CONFIG_IDF_TARGET, channel, info.version, &b);
     free(body);
     if (err == ESP_ERR_NOT_FOUND) {
         lock();
@@ -330,7 +479,9 @@ static void do_check(void)
     espos_event_ota_t ev = { 0 };
     snprintf(ev.version, sizeof(ev.version), "%s", b.version);
     (void)espos_event_post(ESPOS_EVENT_OTA_AVAILABLE, &ev, sizeof(ev));
-    if (auto_install) {
+    /* Never in the recovery: an image that fell back to it would be offered
+     * again as newer and installed again, a flash erase per round. */
+    if (auto_install && s.layout != ESPOS_OTA_LAYOUT_RECOVERY) {
         cmd_t c = { .cmd = CMD_INSTALL_AVAIL };
         xQueueSend(s.q, &c, 0);
     }
@@ -374,11 +525,40 @@ static void do_install(const char *url)
     bool insecure;
     espos_ota_port_info_t info;
     espos_ota_port_info(&info);
+    char project[32];
+    running_project(&info, project);
     lock();
     insecure = s.allow_insecure;
     s.received = 0;
     s.total = 0;
     unlock();
+    if (s.layout == ESPOS_OTA_LAYOUT_SINGLE) {
+        set_state(ESPOS_OTA_FAILED, "no slot to install into: this partition table updates over USB only");
+        return;
+    }
+    if (s.layout == ESPOS_OTA_LAYOUT_APP) {
+        if (coproc_busy()) {
+            set_state(ESPOS_OTA_FAILED, "a radio co-processor update is running");
+            return;
+        }
+        hand_off(url, project, insecure);
+        return;
+    }
+    /* The recovery installs the handed-over job with the app's settings, which
+     * may differ from the ones it reads itself. */
+    bool from_job = s.layout == ESPOS_OTA_LAYOUT_RECOVERY && s.have_job && strcmp(url, s.job.url) == 0;
+    if (from_job) {
+        insecure = s.job.allow_insecure;
+    }
+#if !CONFIG_MBEDTLS_CERTIFICATE_BUNDLE
+    /* The recovery is built without a CA bundle to leave room for the app
+     * (recovery/sdkconfig.defaults), yet the app may hand it an https URL.
+     * Fetching it unchecked is safe for an image: the signature check in
+     * the port is what decides whether it is written, as on any OTA. */
+    if (s.layout == ESPOS_OTA_LAYOUT_RECOVERY) {
+        insecure = true;
+    }
+#endif
     /* Claimed before the check: espos_wifi claims its update before checking
      * espos_ota_busy(), so two racing starts cannot both miss each other.
      * Checked here too because auto_install queues straight onto the task,
@@ -391,13 +571,25 @@ static void do_install(const char *url)
     char err_text[96] = "";
     post_update_event(ESPOS_EVENT_UPDATE_STARTED);
     espos_ota_quiesce_hook();
-    esp_err_t err = espos_ota_port_install(url, insecure, info.project, progress_cb, NULL, err_text, sizeof(err_text));
+    esp_err_t err = espos_ota_port_install(url, insecure, project, progress_cb, NULL, err_text, sizeof(err_text));
     espos_ota_resume_hook();
     post_update_event(ESPOS_EVENT_UPDATE_FINISHED);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "install failed: %s", err_text);
+        if (from_job) {
+            s.job.tries++;
+            s.next_try_at = espos_ota_port_uptime_s() + espos_ota_handoff_backoff_s(s.job.tries);
+            (void)handoff_store(&s.job);
+        }
         set_state(ESPOS_OTA_FAILED, err_text);
         return;
+    }
+    if (s.layout == ESPOS_OTA_LAYOUT_RECOVERY) {
+        /* Cleared before the reboot: the boot partition already names ota_0,
+         * and a job left behind would reinstall the next time the app falls
+         * back. A failed erase is harmless for the same reason it is needed. */
+        (void)handoff_store(NULL);
+        s.have_job = false;
     }
     set_state(ESPOS_OTA_READY, NULL);
     ESP_LOGW(TAG, "update installed, rebooting");
@@ -465,11 +657,36 @@ static void read_key_fp(bool announce)
     }
 }
 
+/* The recovery's whole job, once a second: install what the app handed over,
+ * or go back to an app that can still run. */
+static void tick_recovery(void)
+{
+    if (s.layout != ESPOS_OTA_LAYOUT_RECOVERY || s.state == ESPOS_OTA_DOWNLOADING || s.state == ESPOS_OTA_READY) {
+        return;
+    }
+    espos_ota_rcv_action_t a = espos_ota_recovery_decide(s.have_job ? &s.job : NULL, espos_ota_port_app_bootable(),
+                                                         espos_net_is_up(), espos_ota_port_uptime_s(), s.next_try_at);
+    if (a == ESPOS_OTA_RCV_INSTALL) {
+        char url[ESPOS_OTA_URL_MAX];
+        snprintf(url, sizeof(url), "%s", s.job.url);
+        ESP_LOGW(TAG, "recovery: installing %s (attempt %u of %u)", url, (unsigned)s.job.tries + 1,
+                 (unsigned)ESPOS_OTA_HANDOFF_TRIES);
+        do_install(url);
+    } else if (a == ESPOS_OTA_RCV_BOOT_APP) {
+        ESP_LOGW(TAG, "recovery: no update to install, booting the app");
+        if (espos_ota_port_boot_app() != ESP_OK) {
+            ESP_LOGE(TAG, "recovery: the app in ota_0 does not boot; staying");
+        }
+        s.layout = espos_ota_port_layout();   /* the simulator stays up across the "reboot" */
+    }
+}
+
 static void ota_task(void *arg)
 {
     (void)arg;
     load_config();
     read_key_fp(false);
+    safeboot_init();
     uint32_t boot_check_at = espos_ota_port_uptime_s() + BOOT_CHECK_DELAY_S;
     bool boot_check_done = false;
     while (1) {
@@ -538,6 +755,7 @@ static void ota_task(void *arg)
             read_key_fp(true);
         }
         tick_confirm();
+        tick_recovery();
         /* periodic manifest checks: after boot once the network is up, then every check_h */
         bool up = espos_net_is_up();
         uint32_t now = espos_ota_port_uptime_s();
@@ -722,8 +940,8 @@ static void json_str(char *dst, size_t n, const char *src)
 }
 
 /* Every field at its escaped maximum, the available build included, is ~2.2 KiB,
- * past the 2048 this used to be. */
-#define STATUS_JSON_MAX 2560
+ * past the 2048 this used to be; a recovery's block adds up to ~0.6 KiB. */
+#define STATUS_JSON_MAX 3200
 
 /* snprintf returns what it WOULD have written; left unclamped, the next
  * append's STATUS_JSON_MAX - n goes negative and becomes a huge size_t. */
@@ -767,7 +985,7 @@ char *espos_ota_status_json(void)
                  "{\"state\":\"%s\",\"last_error\":\"%s\","
                  "\"running\":{\"version\":\"%s\",\"project\":\"%s\",\"target\":\"%s\",\"slot\":\"%s\",\"image_state\":\"%s\","
                  "\"pending_verify\":%s,\"confirmed\":%s,\"other_slot\":\"%s\",\"other_version\":\"%s\",\"rolled_back\":%s,"
-                 "\"built\":\"%s %s\",\"idf\":\"%s\",\"key_fp\":%s},"
+                 "\"built\":\"%s %s\",\"idf\":\"%s\",\"key_fp\":%s,\"layout\":\"%s\"},"
                  "\"manifest\":{\"url\":\"%s\",\"channel\":\"%s\",\"auto_check\":%s,\"auto_install\":%s,"
                  "\"last_check_s\":%s,\"next_check_s\":%s},"
                  "\"progress\":{\"received\":%u,\"total\":%u}",
@@ -776,7 +994,7 @@ char *espos_ota_status_json(void)
                  info.pending_verify && !s.confirmed_this_boot ? "true" : "false",
                  s.confirmed_this_boot || !info.pending_verify ? "true" : "false",
                  info.other_slot, info.other_version, info.rolled_back ? "true" : "false",
-                 info.date, info.time, info.idf, key_fp,
+                 info.date, info.time, info.idf, key_fp, espos_ota_layout_name(s.layout),
                  murl, s.channel, s.auto_check ? "true" : "false", s.auto_install ? "true" : "false",
                  last, next,
                  (unsigned)s.received, (unsigned)s.total);
@@ -788,6 +1006,14 @@ char *espos_ota_status_json(void)
         n += snprintf(out + n, STATUS_JSON_MAX - n, ",\"available\":null");
     }
     n = clamp_len(n);
+    if (s.layout == ESPOS_OTA_LAYOUT_RECOVERY) {
+        char app[70], job[520];
+        json_str(app, sizeof(app), s.app_project);
+        json_str(job, sizeof(job), s.have_job ? s.job.url : "");
+        n += snprintf(out + n, STATUS_JSON_MAX - n, ",\"recovery\":{\"app\":\"%s\",\"job\":\"%s\",\"tries\":%u,\"max_tries\":%u}",
+                      app, job, s.have_job ? (unsigned)s.job.tries : 0u, (unsigned)ESPOS_OTA_HANDOFF_TRIES);
+        n = clamp_len(n);
+    }
     snprintf(out + n, STATUS_JSON_MAX - n, "}");
     unlock();
     return out;

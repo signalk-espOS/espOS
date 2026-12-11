@@ -49,6 +49,7 @@ secure_boot_signing_key.pem
 # its own IDF project; its lock is regenerated, the framework's root lock is tracked)
 site/
 components/*/examples/*/dependencies.lock
+components/espos_ota/recovery/dependencies.lock
 components/*/examples/*/build/
 # idf.py drops log/ in the PROJECT root, not build/, when a build fails
 # before the build directory is usable -- so a failed example build leaves

@@ -57,6 +57,68 @@ because the signature protects the image, not the connection. `https://`
 uses the ESP-IDF certificate bundle, and `ota.allow_insecure` skips the
 certificate check for a boat server with a self-signed certificate.
 
+## Safeboot: 4 MB with a recovery
+
+A firmware that has outgrown the two 1728 KB slots of `partitions/4mb.csv`
+can still update over the air on a 4 MB board with
+`partitions/4mb-safeboot.csv`. It has one large app slot (`ota_0`, 2112 KB)
+and a small recovery app in the `factory` slot (1344 KB), the idea of
+[Tasmota's Safeboot](https://tasmota.github.io/docs/Safeboot/) (espOS #406).
+
+1. **Handing over.** The app cannot write the slot it runs from. When an
+   install starts, from a URL, a manifest or `auto_install`, it stores the
+   URL, its own project name and `ota.allow_insecure` in NVS (namespace
+   `espos_ota_rc`), marks the factory slot for the next boot and restarts.
+   The status says `ready` first, as on any install. Nothing is erased yet.
+2. **Installing.** The recovery joins the network with the app's own
+   settings, which are in the same NVS. It then installs the image into
+   `ota_0` with the same checks as any update: project name, SHA-256 and
+   signature. It does that only for the app's project, never for itself.
+   On success it deletes the job and restarts into the app.
+3. **Keep it or go back.** The new app starts `pending_verify` and confirms
+   itself as above. If it does not, the bootloader starts the recovery
+   again, not an older app: there is none.
+4. **When an install fails.** The recovery tries again after 30 s, 2 min,
+   10 min and 30 min, five attempts in all (`ESPOS_OTA_HANDOFF_TRIES`), and
+   then waits for an install by hand: the web UI and
+   `POST /api/v1/ota {"url"}` work in the recovery as in the app. A
+   successful install clears the job, whichever URL it came from.
+5. **No job.** A recovery with no job and an app in `ota_0` that the
+   bootloader has not given up on boots the app. After an app failed its
+   first boot, the recovery stays.
+
+The price is the second app. A failed update leaves the device in the
+recovery, reachable and waiting for the next install, but without its app
+until one succeeds. With two slots it would have gone straight back to the
+previous app. Use `4mb.csv` wherever the firmware fits it.
+
+The status shows the layout (`running.layout`: `ab`, `safeboot_app`,
+`safeboot_recovery` or `single`), and in the recovery a `recovery` object
+with the app's project, the job's URL and its attempts
+([REST API](rest-api.md)). The recovery never installs on its own from a
+manifest (`ota.auto_install` is ignored there): an app that failed would be
+offered again as newer and installed again, erasing the slot each time.
+
+**The recovery app** is `components/espos_ota/recovery`, plain
+`espos_start()` without Signal K. A firmware project builds it once per
+chip and signs it with **its own** key, because the recovery checks every
+image against the key it is signed with:
+
+```sh
+cd espos/components/espos_ota/recovery
+idf.py -DIDF_TARGET=esp32c6 -DESPOS_RECOVERY_SIGNING_KEY=$PWD/../../../../secure_boot_signing_key.pem build
+```
+
+Measured with IDF 6.1.1: 1.07 MB on an ESP32, 1.19 MB on an ESP32-C6. Most
+of it is WiFi, TLS, the web server and mDNS, so it cannot get much smaller.
+It is built without the certificate bundle (64 KB) and fetches `https://`
+images without checking the server. That is safe for an image, because the
+signature decides whether it is written. The recovery never fetches a
+manifest, which is the one thing a certificate would protect.
+
+A board gets this layout only by a USB flash with the recovery in `factory`
+and the app in `ota_0`. An OTA never changes the partition table.
+
 ## Signing key
 
 Don't confuse it with `httpd.api_key`. That is the password for the REST API
@@ -300,7 +362,12 @@ would be the wrong trade.
 ## Testing
 
 * **Host:** `test/host/espos_ota_test` covers picking a build from a
-  manifest, comparing versions and resolving URLs.
+  manifest, comparing versions and resolving URLs, and the safeboot
+  decisions (which layout, when the recovery installs, retries, boots the
+  app or stays). `run_test.py OtaSafebootTests` hands an install to the
+  simulated recovery, which installs it and boots the app; a bad image
+  leaves it in recovery counting attempts, and a manual install clears the
+  job. The safeboot path has not run on a device yet.
   `run_test.py OtaTests OtaRollbackTimeoutTests` runs on the simulator: a
   manifest check, an install with progress, rejected images (wrong project,
   bad signature, not an image, 404), a busy device, confirming once

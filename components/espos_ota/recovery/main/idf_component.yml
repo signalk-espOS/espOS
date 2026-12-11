@@ -1,0 +1,10 @@
+## Dependencies of the recovery's main component. The espOS components come
+## from the tree (the prologue puts espos/components on EXTRA_COMPONENT_DIRS),
+## so nothing of espOS is fetched from the registry.
+##
+## The ESP32-P4 has no radio: WiFi is an ESP32-C6 co-processor over SDIO
+## (esp_hosted) behind the esp_wifi_remote shim, which gives it the same
+## esp_wifi_* API. Both are espos_wifi's dependencies and are pinned there,
+## so an app never has to agree with espOS about a version.
+dependencies:
+  idf: ">=6.1.0,<6.2.0"

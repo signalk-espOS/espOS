@@ -455,6 +455,10 @@ jobs:
           - components/espos_power/examples/duty_cycle
           - components/espos_prov/examples/ble_provisioning
           - components/espos_sdlog/examples/sd_logger
+          # The safeboot recovery: not an example but a project firmware
+          # repositories build, so a build that outgrows its factory slot
+          # in partitions/4mb-safeboot.csv fails here first.
+          - components/espos_ota/recovery
         include:
           # The one example without the prologue: espOS named as a registry
           # dependency, plain IDF root CMakeLists, its own sdkconfig and
@@ -478,6 +482,8 @@ jobs:
           - { example: components/espos_eth/examples/ethernet, target: esp32 }
           # The W5500 path: no chip with an EMAC builds it.
           - { example: components/espos_eth/examples/ethernet, target: esp32s3 }
+          # The other chip a 4 MB safeboot board is likely to carry.
+          - { example: components/espos_ota/recovery, target: esp32 }
     steps:
       - uses: actions/checkout@v7
         with:
