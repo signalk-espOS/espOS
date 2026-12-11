@@ -211,7 +211,8 @@ export interface OtaStatus {
   state: "idle" | "checking" | "available" | "downloading" | "verifying" | "ready" | "failed";
   last_error: string;
   running: { version: string; project: string; target: string; slot: string; image_state: string; pending_verify: boolean; confirmed: boolean;
-    other_slot: string; other_version: string; rolled_back: boolean; built: string; idf: string };
+    other_slot: string; other_version: string; rolled_back: boolean; built: string; idf: string;
+    layout?: "ab" | "safeboot_app" | "safeboot_recovery" | "single" };
   manifest: { url: string; channel: string; auto_check: boolean; auto_install: boolean; last_check_s: number | null; next_check_s: number | null };
   progress: { received: number; total: number };
   available: { version: string; url: string; size: number; sha256: string; notes: string; newer: boolean } | null;

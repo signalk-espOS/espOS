@@ -992,7 +992,8 @@ build (`404 not_found` if none). `409 busy` while a check or install is
 running; `409 coprocessor_busy` for an install or rollback while a radio
 co-processor update runs (`/system/coprocessor/update`), so a client that
 adopts a running install on `busy` can tell that no install is coming;
-`400 validation` for a non-http(s) URL. Progress and the outcome
+`400 validation` for a non-http(s) URL; `409 no_rollback` for a rollback
+on a safeboot device, whose other slot holds the recovery. Progress and the outcome
 arrive via `GET /ota/status` and the `ota` SSE event.
 
 ## BLE gateway

@@ -45,6 +45,9 @@ TEST_CASE("handoff: a record from another version or unterminated is no record",
     j = job();
     memset(j.project, 'x', sizeof(j.project));
     TEST_ASSERT_FALSE(espos_ota_handoff_valid(&j));
+    j = job();
+    memset(j.build, 'x', sizeof(j.build));
+    TEST_ASSERT_FALSE(espos_ota_handoff_valid(&j));
     TEST_ASSERT_FALSE(espos_ota_handoff_valid(NULL));
 }
 
@@ -61,17 +64,27 @@ TEST_CASE("handoff: backoff grows and stops growing", "[safeboot]")
 TEST_CASE("recovery: installs a job once the network is up and the backoff passed", "[safeboot]")
 {
     espos_ota_handoff_t j = job();
-    TEST_ASSERT_EQUAL(ESPOS_OTA_RCV_WAIT, espos_ota_recovery_decide(&j, true, false, 100, 0));
-    TEST_ASSERT_EQUAL(ESPOS_OTA_RCV_INSTALL, espos_ota_recovery_decide(&j, true, true, 100, 0));
-    TEST_ASSERT_EQUAL(ESPOS_OTA_RCV_WAIT, espos_ota_recovery_decide(&j, false, true, 100, 130));
-    TEST_ASSERT_EQUAL(ESPOS_OTA_RCV_INSTALL, espos_ota_recovery_decide(&j, false, true, 130, 130));
+    TEST_ASSERT_EQUAL(ESPOS_OTA_RCV_WAIT, espos_ota_recovery_decide(&j, true, false, 0, 100, 0));
+    TEST_ASSERT_EQUAL(ESPOS_OTA_RCV_INSTALL, espos_ota_recovery_decide(&j, true, true, 0, 100, 0));
+    TEST_ASSERT_EQUAL(ESPOS_OTA_RCV_WAIT, espos_ota_recovery_decide(&j, false, true, 0, 100, 130));
+    TEST_ASSERT_EQUAL(ESPOS_OTA_RCV_INSTALL, espos_ota_recovery_decide(&j, false, true, 0, 130, 130));
 }
 
 TEST_CASE("recovery: a job is never left for an app that can still boot", "[safeboot]")
 {
     /* After the handoff the app in ota_0 is intact and bootable; the job wins. */
     espos_ota_handoff_t j = job();
-    TEST_ASSERT_NOT_EQUAL(ESPOS_OTA_RCV_BOOT_APP, espos_ota_recovery_decide(&j, true, false, 0, 0));
+    TEST_ASSERT_NOT_EQUAL(ESPOS_OTA_RCV_BOOT_APP, espos_ota_recovery_decide(&j, true, false, 0, 0, 0));
+}
+
+TEST_CASE("recovery: without network for long it boots an app that is still whole", "[safeboot]")
+{
+    espos_ota_handoff_t j = job();
+    const uint32_t off = ESPOS_OTA_RECOVERY_OFFLINE_S;
+    TEST_ASSERT_EQUAL(ESPOS_OTA_RCV_WAIT, espos_ota_recovery_decide(&j, true, false, off - 1, off - 1, 0));
+    TEST_ASSERT_EQUAL(ESPOS_OTA_RCV_BOOT_APP, espos_ota_recovery_decide(&j, true, false, off, off, 0));
+    /* Nothing to go back to: keep waiting for the network. */
+    TEST_ASSERT_EQUAL(ESPOS_OTA_RCV_WAIT, espos_ota_recovery_decide(&j, false, false, off, off, 0));
 }
 
 TEST_CASE("recovery: after the last try runs the old app if it is whole, else stays", "[safeboot]")
@@ -79,14 +92,14 @@ TEST_CASE("recovery: after the last try runs the old app if it is whole, else st
     espos_ota_handoff_t j = job();
     j.tries = ESPOS_OTA_HANDOFF_TRIES;
     /* The attempts failed before the erase (a 404, the wrong project). */
-    TEST_ASSERT_EQUAL(ESPOS_OTA_RCV_BOOT_APP, espos_ota_recovery_decide(&j, true, true, 99999, 0));
+    TEST_ASSERT_EQUAL(ESPOS_OTA_RCV_BOOT_APP, espos_ota_recovery_decide(&j, true, true, 0, 99999, 0));
     /* An attempt erased the slot: wait for an install by hand. */
-    TEST_ASSERT_EQUAL(ESPOS_OTA_RCV_STAY, espos_ota_recovery_decide(&j, false, true, 99999, 0));
+    TEST_ASSERT_EQUAL(ESPOS_OTA_RCV_STAY, espos_ota_recovery_decide(&j, false, true, 0, 99999, 0));
 }
 
 TEST_CASE("recovery: without a job boots a bootable app, stays otherwise", "[safeboot]")
 {
-    TEST_ASSERT_EQUAL(ESPOS_OTA_RCV_BOOT_APP, espos_ota_recovery_decide(NULL, true, false, 0, 0));
+    TEST_ASSERT_EQUAL(ESPOS_OTA_RCV_BOOT_APP, espos_ota_recovery_decide(NULL, true, false, 0, 0, 0));
     /* The bootloader fell back from ota_0: booting it again would fall back again. */
-    TEST_ASSERT_EQUAL(ESPOS_OTA_RCV_STAY, espos_ota_recovery_decide(NULL, false, true, 0, 0));
+    TEST_ASSERT_EQUAL(ESPOS_OTA_RCV_STAY, espos_ota_recovery_decide(NULL, false, true, 0, 0, 0));
 }

@@ -38,6 +38,10 @@ static esp_err_t reply(httpd_req_t *req, esp_err_t err, const char *word)
     if (err == ESP_ERR_NOT_FOUND) {
         return espos_httpd_send_error(req, "404 Not Found", "not_found", "no update known; check first");
     }
+    if (err == ESP_ERR_NOT_SUPPORTED) {
+        return espos_httpd_send_error(req, "409 Conflict", "no_rollback",
+                                      "a safeboot device keeps no older app to roll back to");
+    }
     if (err == ESP_ERR_INVALID_ARG) {
         return espos_httpd_send_error(req, "400 Bad Request", "validation", "expected an http(s) URL");
     }

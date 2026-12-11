@@ -23,7 +23,8 @@ endif()
 espos_project_prologue(NAME "espos-recovery" PARTITIONS "${ESPOS_PARTITIONS_DIR}/4mb-safeboot.csv"
                        ${_espos_recovery_key})
 project(espos-recovery)
-espos_project_ui_partition(NAME "espOS recovery")
+# No espos_project_ui_partition(): the recovery serves the UI built into it,
+# and `idf.py flash` here must not overwrite the app's storage partition.
 
 # IDF's own size check passes while any app slot fits, and ota_0 is the larger
 # one: check the slot the recovery is flashed into.

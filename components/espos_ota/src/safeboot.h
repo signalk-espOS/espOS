@@ -37,8 +37,11 @@ espos_ota_layout_t espos_ota_layout_of(const espos_ota_slots_t *s);
 /* Bumped whenever the record's layout changes: an app and a recovery from
  * different espOS releases share it, and a record either side cannot read
  * must read as no record rather than as a garbled URL. */
-#define ESPOS_OTA_HANDOFF_VERSION 1
+#define ESPOS_OTA_HANDOFF_VERSION 2
 #define ESPOS_OTA_HANDOFF_TRIES   5
+/* A recovery that cannot reach the network this long with an app that can
+ * still run boots it, rather than keep the boat without it. */
+#define ESPOS_OTA_RECOVERY_OFFLINE_S 600
 
 /** The install the app hands to the recovery (NVS blob). */
 typedef struct {
@@ -46,6 +49,7 @@ typedef struct {
     uint8_t tries;          /* failed attempts so far */
     bool allow_insecure;
     char project[32];       /* the image must carry this project name */
+    char build[ESPOS_OTA_VERSION_MAX]; /* the manifest version it installs, "" for a bare URL */
     char url[ESPOS_OTA_URL_MAX];
 } espos_ota_handoff_t;
 
@@ -68,4 +72,4 @@ typedef enum {
  * nor aborted, so the bootloader did not fall back from it.
  */
 espos_ota_rcv_action_t espos_ota_recovery_decide(const espos_ota_handoff_t *job, bool app_bootable, bool net_up,
-                                                 uint32_t now_s, uint32_t next_try_s);
+                                                 uint32_t offline_s, uint32_t now_s, uint32_t next_try_s);

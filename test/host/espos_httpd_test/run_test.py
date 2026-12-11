@@ -1962,6 +1962,12 @@ class OtaSafebootTests(unittest.TestCase):
         js = self.layout("safeboot_app", timeout=30)
         self.assertIsNotNone(js, self.ota())
 
+    def test_05_no_rollback_onto_the_recovery(self):
+        st, _, _, js = req("POST", "/api/v1/ota/rollback", {})
+        self.assertEqual(st, 409, js)
+        self.assertEqual(js["error"], "no_rollback")
+        self.assertEqual(self.ota()["running"]["layout"], "safeboot_app")
+
 
 class OtaSafebootForeignRecoveryTests(unittest.TestCase):
     """An app whose recovery is signed with another key refuses the hand-off

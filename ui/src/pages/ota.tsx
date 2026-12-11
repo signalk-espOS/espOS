@@ -58,7 +58,7 @@ export function OtaPage() {
               {r.rolled_back && <Msg kind="warn" text={`The last update (${r.other_version || "unknown version"}) failed to boot or to confirm and was rolled back.`} />}
               <div class="row" style="margin-top:.5rem">
                 {r.pending_verify && <button class="primary" onClick={() => act(() => post("/ota/confirm"), "Image confirmed.")}>Confirm now</button>}
-                {r.other_version && !r.rolled_back && <button class="danger" onClick={() => { if (confirm(`Reboot into the previous firmware (${r.other_version}) and mark this one invalid?`)) void act(() => post("/ota/rollback"), "Rolling back…", true); }}>Roll back to {r.other_version}</button>}
+                {r.other_version && !r.rolled_back && (!r.layout || r.layout === "ab") && <button class="danger" onClick={() => { if (confirm(`Reboot into the previous firmware (${r.other_version}) and mark this one invalid?`)) void act(() => post("/ota/rollback"), "Rolling back…", true); }}>Roll back to {r.other_version}</button>}
               </div>
             </>
           )}

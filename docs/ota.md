@@ -86,7 +86,10 @@ and a small recovery app in the `factory` slot (1344 KB), the idea of
    only an install by hand retries it. If the slot is no longer intact, the
    recovery waits for an install by hand: the web UI and
    `POST /api/v1/ota {"url"}` work in the recovery as in the app. A
-   successful install clears the job, whichever URL it came from.
+   successful install clears the job, whichever URL it came from. A
+   recovery that finds no network for 10 minutes
+   (`ESPOS_OTA_RECOVERY_OFFLINE_S`) while the app is still intact boots the
+   app the same way. A reset in the recovery waits out the delay again.
 5. **No job.** A recovery with no job and an app in `ota_0` that the
    bootloader has not given up on boots the app. After an app failed its
    first boot, the recovery stays.
@@ -94,7 +97,9 @@ and a small recovery app in the `factory` slot (1344 KB), the idea of
 The price is the second app. A failed update leaves the device in the
 recovery, reachable and waiting for the next install, but without its app
 until one succeeds. With two slots it would have gone straight back to the
-previous app. Use `4mb.csv` wherever the firmware fits it.
+previous app. Use `4mb.csv` wherever the firmware fits it. For the same
+reason there is no rollback: `POST /api/v1/ota/rollback` answers
+`409 no_rollback`, because the other slot holds the recovery.
 
 The status shows the layout (`running.layout`: `ab`, `safeboot_app`,
 `safeboot_recovery` or `single`), and in the recovery a `recovery` object
@@ -121,7 +126,14 @@ signature decides whether it is written. The recovery never fetches a
 manifest, which is the one thing a certificate would protect.
 
 A board gets this layout only by a USB flash with the recovery in `factory`
-and the app in `ota_0`. An OTA never changes the partition table.
+and the app in `ota_0`. An OTA never changes the partition table. Flash a
+safeboot board with a merged image or with esptool, not with `idf.py flash`
+in the app's project: ESP-IDF writes the app to the first app slot, which is
+`factory`, so the app would land where the recovery belongs. With esptool,
+the recovery goes to 0x40000 and the app to 0x190000, after the bootloader,
+the partition table and the app's `storage` image. ESP-IDF's size check
+only warns when the app outgrows `factory`, as it may, and fails only when
+it outgrows `ota_0` too.
 
 ## Signing key
 

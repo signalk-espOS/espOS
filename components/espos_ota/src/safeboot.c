@@ -33,7 +33,7 @@ espos_ota_layout_t espos_ota_layout_of(const espos_ota_slots_t *s)
 bool espos_ota_handoff_valid(const espos_ota_handoff_t *h)
 {
     return h && h->version == ESPOS_OTA_HANDOFF_VERSION && memchr(h->url, '\0', sizeof(h->url)) && h->url[0] &&
-           memchr(h->project, '\0', sizeof(h->project));
+           memchr(h->project, '\0', sizeof(h->project)) && memchr(h->build, '\0', sizeof(h->build));
 }
 
 uint32_t espos_ota_handoff_backoff_s(uint8_t tries)
@@ -46,7 +46,7 @@ uint32_t espos_ota_handoff_backoff_s(uint8_t tries)
 }
 
 espos_ota_rcv_action_t espos_ota_recovery_decide(const espos_ota_handoff_t *job, bool app_bootable, bool net_up,
-                                                 uint32_t now_s, uint32_t next_try_s)
+                                                 uint32_t offline_s, uint32_t now_s, uint32_t next_try_s)
 {
     if (job) {
         if (job->tries >= ESPOS_OTA_HANDOFF_TRIES) {
@@ -54,6 +54,11 @@ espos_ota_rcv_action_t espos_ota_recovery_decide(const espos_ota_handoff_t *job,
              * wrong project) end before the slot is erased, so the old app is
              * often still whole: run it rather than leave the boat without it. */
             return app_bootable ? ESPOS_OTA_RCV_BOOT_APP : ESPOS_OTA_RCV_STAY;
+        }
+        if (!net_up && app_bootable && offline_s >= ESPOS_OTA_RECOVERY_OFFLINE_S) {
+            /* Nothing was erased yet, and no network may come: the recovery
+             * can miss a network the app reaches (another radio config). */
+            return ESPOS_OTA_RCV_BOOT_APP;
         }
         return net_up && now_s >= next_try_s ? ESPOS_OTA_RCV_INSTALL : ESPOS_OTA_RCV_WAIT;
     }
