@@ -20,8 +20,10 @@
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_netif.h"
+#include "esp_netif_net_stack.h"
 #include "esp_random.h"
 #include "esp_wifi.h"
+#include "lwip/netif.h"
 #include "sdkconfig.h"
 
 #include "espos_cfg_keys.h"
@@ -29,6 +31,7 @@
 #include "espos_net.h"
 #include "espos_wifi_priv.h"
 #include "wifi_fresh.h"
+#include "wifi_hold.h"
 #include "wifi_ps.h"
 
 static const char *TAG = "espos_wifi";
@@ -207,6 +210,185 @@ static esp_err_t d_fresh_reconnect(void)
     return err;
 }
 
+/* ------------------------------------------- the address through a drop */
+
+/* wifi_hold.c says why. Everything here runs on the default event loop: the
+ * Wi-Fi events, IDF's default station handlers (which call the wrapper below)
+ * and the expiry, which the timer only posts there. Nothing here depends on
+ * whether IDF's handler for an event runs before ours or after it: the loop
+ * promises no order between the two (a handler for any event, registered in
+ * between, puts IDF's first). */
+static espos_wifi_hold_t s_hold;
+static TimerHandle_t s_hold_timer;
+/* Set when we disconnect the station ourselves, taken by the wrapper at the
+ * echo (reason ASSOC_LEAVE). Separate from s_disconnect_requested, which
+ * on_wifi_event takes, maybe before IDF's handler runs and maybe after. */
+static atomic_bool s_leave_requested;
+static const char s_hold_base[] = "ESPOS_WIFI_HOLD";
+
+static TickType_t timer_block(void);
+
+void __real_esp_netif_action_disconnected(void *esp_netif, esp_event_base_t base, int32_t event_id, void *data);
+
+/* What IDF does at a disconnect: the address goes to 0.0.0.0, the TCP
+ * connections bound to it end, and the lost-IP timer starts. */
+static void take_down(void)
+{
+    __real_esp_netif_action_disconnected(s_sta_netif, WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, NULL);
+}
+
+/* Taken down, and up again for the association that is already there, as
+ * IDF's handler for it does. That handler may have run already, on the
+ * netif now down; run twice, the second call finds the netif up and its DHCP
+ * client started. */
+static void restart_address(void)
+{
+    take_down();
+    esp_netif_action_connected(s_sta_netif, WIFI_EVENT, WIFI_EVENT_STA_CONNECTED, NULL);
+}
+
+static void hold_timer_cb(TimerHandle_t t)
+{
+    uint32_t gen = (uint32_t)(uintptr_t)pvTimerGetTimerID(t);
+    /* Never blocks the timer daemon: with the loop's queue full, try again in
+     * a second rather than keep the address with nobody to release it. */
+    if (esp_event_post(s_hold_base, 0, &gen, sizeof(gen), 0) != ESP_OK) {
+        xTimerChangePeriod(t, pdMS_TO_TICKS(1000), 0);
+    }
+}
+
+static void stop_hold_timer(void)
+{
+    if (s_hold_timer) {
+        (void)xTimerStop(s_hold_timer, timer_block());
+    }
+}
+
+static void on_hold_expired(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    (void)arg;
+    (void)base;
+    (void)id;
+    if (data && espos_wifi_hold_on_expired(&s_hold, *(const uint32_t *)data)) {
+        ESP_LOGW(TAG, "not reconnected within %d s, address released", CONFIG_ESPOS_WIFI_KEEP_IP_S);
+        take_down();
+    }
+}
+
+/* True: keep the address through this disconnect. `e` is the event IDF's
+ * handler passes on. */
+static bool hold_on_drop(const wifi_event_sta_disconnected_t *e)
+{
+    /* Our own disconnect, or the fresh drop: it leaves on request. A drop with
+     * no event to tell is treated as one of ours. */
+    bool leave = !e || e->reason == WIFI_REASON_ASSOC_LEAVE;
+    bool unrequested = !(leave && (!e || atomic_exchange(&s_leave_requested, false)));
+    char ssid[33] = { 0 };
+    if (e) {
+        memcpy(ssid, e->ssid, e->ssid_len < 32 ? e->ssid_len : 32);
+    }
+    esp_netif_ip_info_t ip = { 0 };
+    bool has_ip = esp_netif_get_ip_info(s_sta_netif, &ip) == ESP_OK && ip.ip.addr != 0;
+    switch (espos_wifi_hold_on_drop(&s_hold, unrequested, has_ip, ssid, CONFIG_ESPOS_WIFI_KEEP_IP_S)) {
+    case ESPOS_WIFI_HOLD_STARTED:
+        if (!s_hold_timer) {
+            /* nothing could release it: do not start what cannot end */
+            (void)espos_wifi_hold_on_stop(&s_hold);
+            return false;
+        }
+        vTimerSetTimerID(s_hold_timer, (void *)(uintptr_t)s_hold.gen);
+        if (xTimerChangePeriod(s_hold_timer, pdMS_TO_TICKS(CONFIG_ESPOS_WIFI_KEEP_IP_S * 1000), timer_block()) !=
+            pdPASS) {
+            (void)espos_wifi_hold_on_stop(&s_hold);
+            return false;
+        }
+        ESP_LOGI(TAG, "keeping " IPSTR " for up to %d s, so connections survive a reconnect", IP2STR(&ip.ip),
+                 CONFIG_ESPOS_WIFI_KEEP_IP_S);
+        return true;
+    case ESPOS_WIFI_HOLD_CONTINUED:
+        return true;
+    case ESPOS_WIFI_HOLD_ENDED:
+        stop_hold_timer();
+        ESP_LOGI(TAG, "disconnected on request, the address kept from the drop is released");
+        return false;
+    default:
+        return false;
+    }
+}
+
+/* IDF's default station handler calls esp_netif_action_disconnected() on every
+ * disconnect; the linker routes that call here (CMakeLists.txt). Every other
+ * caller, the Ethernet glue for one, goes through unchanged. */
+void __wrap_esp_netif_action_disconnected(void *esp_netif, esp_event_base_t base, int32_t event_id, void *data)
+{
+    if (esp_netif && esp_netif == s_sta_netif && hold_on_drop(data)) {
+        return;
+    }
+    __real_esp_netif_action_disconnected(esp_netif, base, event_id, data);
+}
+
+/* Run by lwIP's task. A link that goes and comes back is lwIP's own cue for
+ * its DHCP client to ask the server to confirm the lease it holds
+ * (INIT-REBOOT), and the address stays while it asks. A server that refuses
+ * it makes the client take the address down and lease a new one, which IDF
+ * then reports like any other. Down and up in one call, so no send sees the
+ * link down in between. */
+static esp_err_t recheck_lease(void *ctx)
+{
+    struct netif *n = ctx;
+    netif_set_link_down(n);
+    netif_set_link_up(n);
+    return ESP_OK;
+}
+
+/* Back on the network the address was held for. IDF's own handler for this
+ * association finds the netif up and, with DHCP, reports nothing: the lease
+ * is unchanged. */
+static void hold_resume(void)
+{
+    esp_netif_dhcp_status_t st = ESP_NETIF_DHCP_INIT;
+    esp_netif_ip_info_t ip = { 0 };
+    if (esp_netif_dhcpc_get_status(s_sta_netif, &st) != ESP_OK || st != ESP_NETIF_DHCP_STARTED ||
+        esp_netif_get_ip_info(s_sta_netif, &ip) != ESP_OK || ip.ip.addr == 0) {
+        /* A fixed address is reported by IDF on association; a lease that
+         * ended during the drop, when DHCP has the next one. */
+        return;
+    }
+    /* What IDF posts for a lease, so everything waiting for an address (the
+     * state machine, mDNS) carries on as it would after a new one. Posted
+     * before the lease check starts: a new address the check ends in is
+     * reported after this one, never before it. */
+    ip_event_got_ip_t evt = { .esp_netif = s_sta_netif, .ip_info = ip, .ip_changed = false };
+    if (esp_event_post(IP_EVENT, IP_EVENT_STA_GOT_IP, &evt, sizeof(evt), 0) != ESP_OK) {
+        /* Nothing would report the address: start over, and DHCP will. */
+        ESP_LOGW(TAG, "event queue full, address released");
+        restart_address();
+        return;
+    }
+    ESP_LOGI(TAG, "kept " IPSTR " through the drop", IP2STR(&ip.ip));
+    struct netif *n = esp_netif_get_netif_impl(s_sta_netif);
+    if (n) {
+        (void)esp_netif_tcpip_exec(recheck_lease, n);
+    }
+}
+
+static void hold_on_association(const char *ssid)
+{
+    switch (espos_wifi_hold_on_connected(&s_hold, ssid)) {
+    case ESPOS_WIFI_HOLD_RESUME:
+        stop_hold_timer();
+        hold_resume();
+        break;
+    case ESPOS_WIFI_HOLD_RELEASE:
+        stop_hold_timer();
+        ESP_LOGI(TAG, "joined another network, the address kept from the drop is released");
+        restart_address();
+        break;
+    default:
+        break;
+    }
+}
+
 static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     (void)arg;
@@ -244,9 +426,11 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
             atomic_store(&s_fresh_gen, atomic_load(&s_sm_radio_gen));
             if (espos_wifi_fresh_on_connected(&s_fresh, atomic_load(&s_fresh_enabled))) {
                 ESP_LOGI(TAG, "dropping the first association so the access point starts a fresh one");
+                atomic_store(&s_leave_requested, true);
                 if (esp_wifi_disconnect() == ESP_OK) {
                     break;
                 }
+                atomic_store(&s_leave_requested, false);
                 espos_wifi_fresh_cancel(&s_fresh);
             }
         }
@@ -266,9 +450,19 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
             ESP_LOGI(TAG, "associated with " MACSTR " on channel %u", MAC2STR(e->bssid),
                      (unsigned)e->channel);
         }
+        /* After the fresh drop above: the association it drops is not the one
+         * the address comes back on, and its echo continues a running hold. */
+        hold_on_association(link.ssid);
         espos_wifi_dispatch(ESPOS_WIFI_EV_STA_CONNECTED, &link);
         break;
     }
+    case WIFI_EVENT_STA_STOP:
+        /* IDF's handler stops the station's netif, which releases a held
+         * lease and clears the address itself: only the hold ends here. */
+        if (espos_wifi_hold_on_stop(&s_hold)) {
+            stop_hold_timer();
+        }
+        break;
     case WIFI_EVENT_STA_DISCONNECTED: {
         const wifi_event_sta_disconnected_t *e = data;
         int reason = e->reason;
@@ -535,9 +729,11 @@ static esp_err_t p_disconnect(void *ctx)
     (void)ctx;
     atomic_fetch_add(&s_sm_radio_gen, 1);
     atomic_store(&s_disconnect_requested, true);
+    atomic_store(&s_leave_requested, true);
     esp_err_t err = esp_wifi_disconnect();
     if (err != ESP_OK) {
         atomic_store(&s_disconnect_requested, false);
+        atomic_store(&s_leave_requested, false);
     }
     return ESP_OK;
 }
@@ -739,6 +935,7 @@ static esp_err_t d_init(void)
         ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_ip_event, NULL));
         ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_LOST_IP, on_ip_event, NULL));
         ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_ASSIGNED_IP_TO_CLIENT, on_ip_event, NULL));
+        ESP_ERROR_CHECK(esp_event_handler_register(s_hold_base, ESP_EVENT_ANY_ID, on_hold_expired, NULL));
         (void)espos_config_subscribe(on_fresh_change, NULL);
         handlers_registered = true;
     }
@@ -748,6 +945,10 @@ static esp_err_t d_init(void)
         if (!s_timer) {
             return ESP_ERR_NO_MEM;
         }
+    }
+    if (!s_hold_timer && CONFIG_ESPOS_WIFI_KEEP_IP_S > 0) {
+        /* Without it no address is held (hold_on_drop): not worth failing for. */
+        s_hold_timer = xTimerCreate("espos_wifi_hold", pdMS_TO_TICKS(1000), pdFALSE, NULL, hold_timer_cb);
     }
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     err = esp_wifi_start();
