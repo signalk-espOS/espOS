@@ -175,6 +175,35 @@ to DHCP with one warning in the log, so a typo doesn't leave the device
 unreachable. A fixed address still raises `IP_EVENT_STA_GOT_IP`, so
 everything above sees the same thing it would with DHCP.
 
+## Short drops
+
+When the access point drops the device for a moment, the device keeps its
+IP address for up to 20 seconds. If it reconnects in that time, its open
+connections carry on: the Signal K connection, a Zigbee host, a download.
+Before, every drop ended all of them, even one of two seconds. ESP-IDF set
+the address to 0.0.0.0 at the drop, and the network stack closes every
+connection on the old address at once.
+
+* Back on the same network, the address stays. The DHCP client asks the
+  server to confirm the lease, and a server that refuses it hands out a new
+  one, as after any reconnect.
+* Joining another network, or no reconnect within the 20 seconds, releases
+  the address as before.
+* A disconnect the device asks for itself releases it at once: a
+  configuration change, or the station turned off.
+* A fixed address (`wifi.ip_mode` `static`) is kept the same way.
+
+`ESPOS_EVENT_NETWORK_DOWN` and `ESPOS_EVENT_NETWORK_UP` still mark the drop,
+and the status reads `connecting` until the device is back. A socket an
+application leaves open across them survives. The log says what happened:
+
+```
+espos_wifi: keeping 192.168.1.23 for up to 20 s, so connections survive a reconnect
+espos_wifi: kept 192.168.1.23 through the drop
+```
+
+`CONFIG_ESPOS_WIFI_KEEP_IP_S` sets the time; 0 turns it off.
+
 ## Portal (SoftAP provisioning)
 
 The portal is the setup network. It runs alongside the WiFi connection
@@ -508,6 +537,14 @@ interface carries the default route, its options are
 * One FreeRTOS timer handles the connect, DHCP and backoff timeouts and the
   portal deadline, whichever comes first, so there is nothing to keep in
   sync.
+* [Short drops](#short-drops): IDF's default station handler takes the
+  address down by calling `esp_netif_action_disconnected()`. espos_wifi
+  links with `-Wl,--wrap` on that call, which is the one place between the
+  driver's disconnect and the reset of the address. Every other caller, the
+  Ethernet glue for one, goes through unchanged. The rules (when a hold
+  starts, what ends it) are in `wifi_hold.c` with host tests. The link is
+  bounced once on the reconnect, because that is what makes lwIP's DHCP
+  client confirm the lease it holds.
 * On the ESP32-P4, WiFi is an ESP32-C6 over SDIO (`esp_hosted` and
   `esp_wifi_remote`, P4-only dependencies in `main/idf_component.yml`; the
   pins are in `sdkconfig.d/espos.defaults.esp32p4`). The `esp_wifi_*` API is

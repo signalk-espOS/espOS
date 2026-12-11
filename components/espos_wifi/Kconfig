@@ -35,6 +35,23 @@ menu "espOS WiFi"
             application tasks, and the event loop still delivers the radio's
             answers first.
 
+    config ESPOS_WIFI_KEEP_IP_S
+        int "Keep the address through a Wi-Fi drop of up to (seconds)"
+        default 20
+        range 0 300
+        help
+            When the access point or the radio drops the station, the device
+            keeps its IP address for this long instead of giving it up at
+            once. A reconnect within that time leaves its TCP connections
+            open: the Signal K connection, a Zigbee host, a download. Without
+            it every drop, even one of two seconds, ends all of them.
+
+            Back on the same network the address stays, and the DHCP client
+            asks the server to confirm the lease. On another network, or
+            when this time runs out, the address is released as before.
+            A disconnect the device asks for itself (a configuration change,
+            the station turned off) releases it at once. 0 turns this off.
+
     config ESPOS_WIFI_RSSI_5G_ADJUSTMENT
         int "Prefer 5 GHz by up to this many dB"
         depends on SOC_WIFI_SUPPORT_5G
