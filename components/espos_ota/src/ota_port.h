@@ -87,3 +87,7 @@ esp_err_t espos_ota_port_mark_valid(void);
 esp_err_t espos_ota_port_mark_invalid_and_reboot(void);
 void espos_ota_port_reboot(void);
 uint32_t espos_ota_port_uptime_s(void);
+/* Seconds since this image booted: uptime on a device; on the simulator,
+ * which stays up across its reboots, since the last one. Clocks the
+ * confirmation window, while uptime keeps the task's own schedules. */
+uint32_t espos_ota_port_since_boot_s(void);

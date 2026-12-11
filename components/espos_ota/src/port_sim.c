@@ -26,6 +26,10 @@
 static const char *TAG = "espos_ota";
 static bool s_pending = false, s_init = false, s_rolled_back = false, s_invalidated = false;
 static int s_reboots;
+/* Process time of the last simulated reboot: a booted image's confirmation
+ * window starts there, as uptime does on a device. */
+static uint32_t s_booted_at;
+static uint32_t process_s(void);
 static espos_ota_layout_t s_layout = ESPOS_OTA_LAYOUT_AB;
 /* A rejected signature is found only after the image was written, so in the
  * recovery it leaves ota_0 without a bootable app, as on a device; failures
@@ -259,6 +263,7 @@ esp_err_t espos_ota_port_boot_recovery(void)
         return ESP_ERR_NOT_FOUND;
     }
     ESP_LOGW(TAG, "sim: booting the recovery (reboot #%d)", ++s_reboots);
+    s_booted_at = process_s();
     s_layout = ESPOS_OTA_LAYOUT_RECOVERY;
     return ESP_OK;
 }
@@ -270,6 +275,7 @@ esp_err_t espos_ota_port_boot_app(void)
         return ESP_ERR_NOT_FOUND;
     }
     ESP_LOGW(TAG, "sim: booting the app (reboot #%d)", ++s_reboots);
+    s_booted_at = process_s();
     s_layout = ESPOS_OTA_LAYOUT_APP;
     if (s_app_invalid) {
         /* Booted again by hand: it starts over unconfirmed, as on a device. */
@@ -292,6 +298,7 @@ esp_err_t espos_ota_port_mark_invalid_and_reboot(void)
 {
     init();
     ESP_LOGW(TAG, "sim: image marked invalid, rolling back (reboot #%d)", ++s_reboots);
+    s_booted_at = process_s();
     s_invalidated = true;
     s_rolled_back = true;
     if (s_layout == ESPOS_OTA_LAYOUT_APP) {
@@ -307,9 +314,10 @@ esp_err_t espos_ota_port_mark_invalid_and_reboot(void)
 void espos_ota_port_reboot(void)
 {
     ESP_LOGW(TAG, "sim: reboot #%d requested", ++s_reboots);
+    s_booted_at = process_s();
 }
 
-uint32_t espos_ota_port_uptime_s(void)
+static uint32_t process_s(void)
 {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -318,4 +326,14 @@ uint32_t espos_ota_port_uptime_s(void)
         base = ts.tv_sec;
     }
     return (uint32_t)(ts.tv_sec - base);
+}
+
+uint32_t espos_ota_port_uptime_s(void)
+{
+    return process_s();
+}
+
+uint32_t espos_ota_port_since_boot_s(void)
+{
+    return process_s() - s_booted_at;
 }

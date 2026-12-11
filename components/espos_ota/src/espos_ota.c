@@ -69,7 +69,7 @@ static struct {
     uint32_t next_check_at;
     bool ever_connected;
     bool confirmed_this_boot;
-    bool rolling_back;      /* from the rollback's check until its reboot */
+    bool rolling_back;      /* from a rollback's or recovery restart's check until its reboot */
     char key_fp[17];        /* "" until known, or when the image has no signature block */
     bool key_fp_done;       /* OTA task only */
     /* config snapshot */
@@ -852,7 +852,7 @@ static void tick_confirm(void)
     if (!info.pending_verify || s.confirmed_this_boot) {
         return;
     }
-    uint32_t up = espos_ota_port_uptime_s();
+    uint32_t up = espos_ota_port_since_boot_s();
     bool connected = espos_net_is_up();
     bool no_station = false;
 #if ESPOS_OTA_HAVE_WIFI
@@ -915,6 +915,29 @@ static void read_key_fp(bool announce)
     }
 }
 
+static void release_restart(void)
+{
+    lock();
+    s.rolling_back = false;
+    unlock();
+}
+
+/* The recovery's own restarts claim like a rollback: a co-processor update
+ * that started in between must not be cut short, and one that starts after
+ * the claim sees espos_ota_busy(). False, with nothing claimed, while one
+ * runs: the caller tries again on a later tick. */
+static bool claim_restart(void)
+{
+    lock();
+    s.rolling_back = true;
+    unlock();
+    if (coproc_busy()) {
+        release_restart();
+        return false;
+    }
+    return true;
+}
+
 /* The recovery's whole job, once a second: install what the app handed over,
  * or go back to an app that can still run. */
 static void tick_recovery(void)
@@ -929,6 +952,9 @@ static void tick_recovery(void)
         s.online_at = now;
     }
     if (!s.have_job && !s.app_bootable && espos_ota_recovery_retry_app(s.offline_rollbacks, s.app_intact, up)) {
+        if (!claim_restart()) {
+            return;   /* not counted: the retry waits for the co-processor */
+        }
         /* No back mark: the app has to prove its network itself this time. */
         ESP_LOGW(TAG, "recovery: online again, booting the app that rolled back for want of a network (%u of %u)",
                  (unsigned)s.offline_rollbacks, (unsigned)ESPOS_OTA_OFFLINE_RETRIES);
@@ -936,14 +962,17 @@ static void tick_recovery(void)
          * included, uses up a try. Not counted, not booted. */
         if (offline_rollbacks_set(s.offline_rollbacks + 1) != ESP_OK) {
             ESP_LOGE(TAG, "recovery: cannot count the retry; staying for an install");
+            release_restart();
             s.stay = true;
             return;
         }
         if (espos_ota_port_boot_app() != ESP_OK) {
             ESP_LOGE(TAG, "recovery: the app in ota_0 does not boot; staying for an install");
+            release_restart();
             s.stay = true;
             return;
         }
+        release_restart();
         safeboot_init();   /* only the simulator stays up across the "reboot" */
         return;
     }
@@ -956,6 +985,9 @@ static void tick_recovery(void)
                  (unsigned)ESPOS_OTA_HANDOFF_TRIES);
         do_install(url);
     } else if (a == ESPOS_OTA_RCV_BOOT_APP) {
+        if (!claim_restart()) {
+            return;   /* the job stays, and so does the decision, for a later tick */
+        }
         /* Only the app that handed over has proven itself: an image an
          * interrupted install left whole in ota_0 still has to confirm. */
         bool same_app = true;
@@ -976,9 +1008,11 @@ static void tick_recovery(void)
             /* Latched: the check would fail the same way every second. */
             ESP_LOGE(TAG, "recovery: the app in ota_0 does not boot; staying for an install");
             (void)set_back_mark(false);
+            release_restart();
             s.stay = true;
             return;
         }
+        release_restart();
         safeboot_init();   /* only the simulator stays up across the "reboot" */
     }
 }

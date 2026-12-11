@@ -84,8 +84,11 @@ and a small recovery app in the `factory` slot (1344 KB), the idea of
    because it reached no network within `ota.confirm_tmo_s` (the router
    was off), the recovery boots it again as soon as the recovery itself is
    online, up to three times in a row (`ESPOS_OTA_OFFLINE_RETRIES`); the
-   count resets when the app confirms. After that, or after a crash, the
-   recovery stays and waits for an install.
+   count resets when the app confirms. Each of those boots counts before
+   it starts, so a retried app that crashes instead of timing out uses up
+   a try just the same, and is booted again while tries are left. After the
+   third, or after a crash on a first boot that never reached the timeout,
+   the recovery stays and waits for an install.
 4. **When an install fails.** The recovery tries again after 30 s, 2 min,
    10 min and 30 min, five attempts in all (`ESPOS_OTA_HANDOFF_TRIES`).
    Then, if the app in `ota_0` is still intact (the download failed before

@@ -456,3 +456,8 @@ uint32_t espos_ota_port_uptime_s(void)
 {
     return (uint32_t)(esp_timer_get_time() / 1000000);
 }
+
+uint32_t espos_ota_port_since_boot_s(void)
+{
+    return espos_ota_port_uptime_s();
+}
