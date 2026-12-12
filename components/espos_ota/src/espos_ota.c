@@ -264,7 +264,7 @@ __attribute__((weak)) esp_err_t espos_ota_server_url_hook(const char *path, char
  * (espos_ota_recovery_retry_app). There is no older app on a safeboot table,
  * so such a rollback lands in the recovery, which boots the app again once it
  * is online itself. Cleared when the app confirms. */
-#define HANDOFF_OFFLINE "offl"   /* 1 + the times the recovery booted it again */
+#define HANDOFF_OFFLINE "offl"   /* offline_mark_t: 1 + the times the recovery booted it again */
 
 static bool handoff_load(espos_ota_handoff_t *out)
 {
@@ -413,25 +413,43 @@ static bool is_skipped(const char *url, const char *version)
            strcmp(skip.build, version) == 0;
 }
 
+/* The count names the image it belongs to (espos_ota_port_app_id), so an
+ * image that replaces it starts with its full retries whatever happened in
+ * between: no reset to lose to a power cut or a failed write. */
+typedef struct {
+    uint8_t count;
+    char app[17];
+} offline_mark_t;
+
 static uint8_t offline_rollbacks_get(void)
 {
+    offline_mark_t m = { 0 };
+    size_t len = sizeof(m);
     nvs_handle_t h;
-    uint8_t v = 0;
-    if (nvs_open(HANDOFF_NS, NVS_READONLY, &h) == ESP_OK) {
-        (void)nvs_get_u8(h, HANDOFF_OFFLINE, &v);
-        nvs_close(h);
+    if (nvs_open(HANDOFF_NS, NVS_READONLY, &h) != ESP_OK) {
+        return 0;
     }
-    return v;
+    esp_err_t err = nvs_get_blob(h, HANDOFF_OFFLINE, &m, &len);
+    nvs_close(h);
+    if (err != ESP_OK || len != sizeof(m)) {
+        return 0;
+    }
+    m.app[sizeof(m.app) - 1] = '\0';
+    char id[17];
+    espos_ota_port_app_id(id);
+    return strcmp(id, m.app) == 0 ? m.count : 0;
 }
 
 static esp_err_t offline_rollbacks_set(uint8_t v)
 {
+    offline_mark_t m = { .count = v };
+    espos_ota_port_app_id(m.app);
     nvs_handle_t h;
     esp_err_t err = nvs_open(HANDOFF_NS, NVS_READWRITE, &h);
     if (err != ESP_OK) {
         return err;
     }
-    err = v ? nvs_set_u8(h, HANDOFF_OFFLINE, v) : nvs_erase_key(h, HANDOFF_OFFLINE);
+    err = v ? nvs_set_blob(h, HANDOFF_OFFLINE, &m, sizeof(m)) : nvs_erase_key(h, HANDOFF_OFFLINE);
     if (err == ESP_ERR_NVS_NOT_FOUND) {
         err = ESP_OK;
     }
@@ -830,6 +848,9 @@ static void do_install(const char *url)
         return;
     }
     if (s.layout == ESPOS_OTA_LAYOUT_RECOVERY) {
+        /* Best effort on top of the binding: an install of the same image
+         * again (back from another that never confirmed) starts fresh too. */
+        (void)offline_rollbacks_set(0);
         job_drop();
     }
     set_state(ESPOS_OTA_READY, NULL);
