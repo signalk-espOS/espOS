@@ -12,6 +12,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "espos_ota_manifest.h"
@@ -89,3 +90,21 @@ espos_ota_rcv_action_t espos_ota_recovery_decide(const espos_ota_handoff_t *job,
  * ESPOS_OTA_OFFLINE_RETRIES tries before the recovery stays.
  */
 bool espos_ota_recovery_retry_app(uint8_t offline_rollbacks, bool app_intact, bool net_up);
+
+/* The stored offline count names the image it belongs to (its app id, the
+ * first 16 hex digits of its ELF SHA-256), so an image that replaces it
+ * starts with its full retries whatever happened in between. */
+typedef struct {
+    uint8_t count;
+    char app[17];
+} espos_ota_offline_mark_t;
+
+/** A mark of `count` for the image `app_id` ("" when ota_0 holds none). */
+void espos_ota_offline_mark(espos_ota_offline_mark_t *m, uint8_t count, const char *app_id);
+
+/**
+ * The count a stored mark (`len` bytes read back) gives the image `app_id`:
+ * its count when it names that image, 0 for another image or a record of the
+ * wrong size. Reading for another image leaves the record as it is.
+ */
+uint8_t espos_ota_offline_count(const espos_ota_offline_mark_t *m, size_t len, const char *app_id);

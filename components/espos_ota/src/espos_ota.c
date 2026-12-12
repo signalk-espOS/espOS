@@ -264,7 +264,7 @@ __attribute__((weak)) esp_err_t espos_ota_server_url_hook(const char *path, char
  * (espos_ota_recovery_retry_app). There is no older app on a safeboot table,
  * so such a rollback lands in the recovery, which boots the app again once it
  * is online itself. Cleared when the app confirms. */
-#define HANDOFF_OFFLINE "offl"   /* offline_mark_t: 1 + the times the recovery booted it again */
+#define HANDOFF_OFFLINE "offl"   /* espos_ota_offline_mark_t: 1 + the times the recovery booted it again */
 
 static bool handoff_load(espos_ota_handoff_t *out)
 {
@@ -413,17 +413,9 @@ static bool is_skipped(const char *url, const char *version)
            strcmp(skip.build, version) == 0;
 }
 
-/* The count names the image it belongs to (espos_ota_port_app_id), so an
- * image that replaces it starts with its full retries whatever happened in
- * between: no reset to lose to a power cut or a failed write. */
-typedef struct {
-    uint8_t count;
-    char app[17];
-} offline_mark_t;
-
 static uint8_t offline_rollbacks_get(void)
 {
-    offline_mark_t m = { 0 };
+    espos_ota_offline_mark_t m;
     size_t len = sizeof(m);
     nvs_handle_t h;
     if (nvs_open(HANDOFF_NS, NVS_READONLY, &h) != ESP_OK) {
@@ -431,19 +423,17 @@ static uint8_t offline_rollbacks_get(void)
     }
     esp_err_t err = nvs_get_blob(h, HANDOFF_OFFLINE, &m, &len);
     nvs_close(h);
-    if (err != ESP_OK || len != sizeof(m)) {
-        return 0;
-    }
-    m.app[sizeof(m.app) - 1] = '\0';
     char id[17];
     espos_ota_port_app_id(id);
-    return strcmp(id, m.app) == 0 ? m.count : 0;
+    return err == ESP_OK ? espos_ota_offline_count(&m, len, id) : 0;
 }
 
 static esp_err_t offline_rollbacks_set(uint8_t v)
 {
-    offline_mark_t m = { .count = v };
-    espos_ota_port_app_id(m.app);
+    char id[17];
+    espos_ota_port_app_id(id);
+    espos_ota_offline_mark_t m;
+    espos_ota_offline_mark(&m, v, id);
     nvs_handle_t h;
     esp_err_t err = nvs_open(HANDOFF_NS, NVS_READWRITE, &h);
     if (err != ESP_OK) {
@@ -837,11 +827,15 @@ static void do_install(const char *url)
         if (s.layout == ESPOS_OTA_LAYOUT_RECOVERY) {
             /* Any failed attempt, a manual one too, may have written ota_0. */
             bool bootable = espos_ota_port_app_bootable();
+            bool intact = bootable || espos_ota_port_app_intact();
+            uint8_t offline = offline_rollbacks_get();
             lock();
             if (from_job) {
                 s.next_try_at = espos_ota_port_uptime_s() + espos_ota_handoff_backoff_s(s.job.tries);
             }
             s.app_bootable = bootable;
+            s.app_intact = intact;
+            s.offline_rollbacks = offline;
             unlock();
         }
         set_state(ESPOS_OTA_FAILED, err_text);

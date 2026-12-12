@@ -4,6 +4,7 @@
  */
 #include "safeboot.h"
 
+#include <stdio.h>
 #include <string.h>
 
 const char *espos_ota_layout_name(espos_ota_layout_t l)
@@ -73,4 +74,19 @@ espos_ota_rcv_action_t espos_ota_recovery_decide(const espos_ota_handoff_t *job,
 bool espos_ota_recovery_retry_app(uint8_t offline_rollbacks, bool app_intact, bool net_up)
 {
     return offline_rollbacks > 0 && offline_rollbacks <= ESPOS_OTA_OFFLINE_RETRIES && app_intact && net_up;
+}
+
+void espos_ota_offline_mark(espos_ota_offline_mark_t *m, uint8_t count, const char *app_id)
+{
+    memset(m, 0, sizeof(*m));
+    m->count = count;
+    snprintf(m->app, sizeof(m->app), "%s", app_id ? app_id : "");
+}
+
+uint8_t espos_ota_offline_count(const espos_ota_offline_mark_t *m, size_t len, const char *app_id)
+{
+    if (!m || len != sizeof(*m) || memchr(m->app, '\0', sizeof(m->app)) == NULL) {
+        return 0;
+    }
+    return strcmp(m->app, app_id ? app_id : "") == 0 ? m->count : 0;
 }

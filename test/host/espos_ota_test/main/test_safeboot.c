@@ -116,3 +116,31 @@ TEST_CASE("recovery: boots an app that rolled back offline again once online, a 
     TEST_ASSERT_FALSE(espos_ota_recovery_retry_app(0, true, true));
     TEST_ASSERT_FALSE(espos_ota_recovery_retry_app(1, false, true));
 }
+
+TEST_CASE("recovery: the offline count belongs to one image", "[safeboot]")
+{
+    espos_ota_offline_mark_t m;
+    espos_ota_offline_mark(&m, 4, "a1a1a1a1a1a1a1a1");
+    TEST_ASSERT_EQUAL_UINT8(4, espos_ota_offline_count(&m, sizeof(m), "a1a1a1a1a1a1a1a1"));
+    /* Another image starts with its full retries... */
+    TEST_ASSERT_EQUAL_UINT8(0, espos_ota_offline_count(&m, sizeof(m), "b2b2b2b2b2b2b2b2"));
+    /* ...and reading for it leaves the first image's count alone. */
+    TEST_ASSERT_EQUAL_UINT8(4, espos_ota_offline_count(&m, sizeof(m), "a1a1a1a1a1a1a1a1"));
+    /* A slot with no image is an identity of its own. */
+    TEST_ASSERT_EQUAL_UINT8(0, espos_ota_offline_count(&m, sizeof(m), ""));
+}
+
+TEST_CASE("recovery: a damaged or cleared offline record counts as none", "[safeboot]")
+{
+    espos_ota_offline_mark_t m;
+    espos_ota_offline_mark(&m, 2, "a1a1a1a1a1a1a1a1");
+    TEST_ASSERT_EQUAL_UINT8(0, espos_ota_offline_count(&m, sizeof(m) - 1, "a1a1a1a1a1a1a1a1"));
+    TEST_ASSERT_EQUAL_UINT8(0, espos_ota_offline_count(NULL, sizeof(m), "a1a1a1a1a1a1a1a1"));
+    memset(m.app, 'a', sizeof(m.app));   /* no terminator */
+    TEST_ASSERT_EQUAL_UINT8(0, espos_ota_offline_count(&m, sizeof(m), "a1a1a1a1a1a1a1a1"));
+    espos_ota_offline_mark(&m, 0, "a1a1a1a1a1a1a1a1");
+    TEST_ASSERT_EQUAL_UINT8(0, espos_ota_offline_count(&m, sizeof(m), "a1a1a1a1a1a1a1a1"));
+    /* An id longer than the field is cut, never overrun. */
+    espos_ota_offline_mark(&m, 1, "a1a1a1a1a1a1a1a1ff");
+    TEST_ASSERT_EQUAL_UINT8(1, espos_ota_offline_count(&m, sizeof(m), "a1a1a1a1a1a1a1a1"));
+}
