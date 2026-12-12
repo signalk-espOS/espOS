@@ -691,8 +691,12 @@ reviews:
           For every changed file under components/*/include/, determine
           whether the change is non-additive: a removed or renamed function,
           type, field, macro or enum value; a changed function signature; a
-          reordered struct or enum; a changed enum numeric value. If any is
-          found, pass only when ESPOS_ABI_VERSION in
+          reordered struct or enum; a changed enum numeric value. A new value
+          appended right before an enum's `_MAX` sentinel is additive, and the
+          sentinel moving up by one with it is not a changed value, unless a
+          struct in a public header is sized by that `_MAX`
+          (docs/development.md, ESPOS_ABI_VERSION). If any non-additive change
+          is found, pass only when ESPOS_ABI_VERSION in
           components/espos_core/include/espos.h is also changed in this PR.
           Purely additive header changes pass.
 
