@@ -2000,6 +2000,45 @@ class OtaSafebootForeignRecoveryTests(unittest.TestCase):
         self.assertEqual(js["running"]["layout"], "safeboot_app")
 
 
+class OtaSafebootOfflineRollbackTests(unittest.TestCase):
+    """A safeboot app that rolls back only for want of a network lands in the
+    recovery, which boots it again once it is online itself, and the app
+    confirms there; an app that failed otherwise stays off."""
+
+    def tearDown(self):
+        self.h.stop()
+
+    def ota(self):
+        return req("GET", "/api/v1/ota/status")[3]
+
+    def layout(self, name, timeout):
+        return wait_for(lambda: (lambda o: o if o["running"]["layout"] == name else None)(self.ota()),
+                        timeout=timeout, step=1)
+
+    def test_01_router_off_at_the_first_boot(self):
+        # The router comes back 45 s in, after the app gave up at 30 s.
+        self.h = Harness(fresh=True, extra_env={"ESPOS_SIM_OTA_LAYOUT": "safeboot_app", "ESPOS_SIM_OTA_APP": "espos",
+                                                "ESPOS_SIM_OTA_PENDING": "1", "ESPOS_SIM_WIFI": "fail:201:45"})
+        st, _, _, js = req("PUT", "/api/v1/config", {"ota": {"confirm_tmo_s": 30},
+                                                     "wifi": {"ssid0": "Boat", "psk0": "secret12"}})
+        self.assertEqual(st, 200, js)
+        self.assertIsNotNone(self.layout("safeboot_recovery", timeout=40), self.ota())
+        # Still offline: the recovery does not boot the app into the same outage.
+        self.assertNotIn("online again", "".join(self.h.log))
+        self.assertIsNotNone(self.layout("safeboot_app", timeout=120), self.ota())
+        self.assertIn("online again", "".join(self.h.log))
+        js = wait_for(lambda: (lambda o: o if o["running"]["confirmed"] else None)(self.ota()), timeout=30)
+        self.assertIsNotNone(js, self.ota())
+
+    def test_02_app_that_failed_otherwise_stays_off(self):
+        self.h = Harness(fresh=True, extra_env={"ESPOS_SIM_OTA_LAYOUT": "safeboot_recovery", "ESPOS_SIM_OTA_APP": "espos",
+                                                "ESPOS_SIM_OTA_APP_STATE": "invalid", "ESPOS_SIM_WIFI": "connect"})
+        req("PUT", "/api/v1/config", {"wifi": {"ssid0": "Boat", "psk0": "secret12"}})
+        time.sleep(8)
+        self.assertEqual(self.ota()["running"]["layout"], "safeboot_recovery")
+        self.assertNotIn("online again", "".join(self.h.log))
+
+
 class OtaSignalkSourceTests(unittest.TestCase):
     """ota.manifest_src = signalk with an empty manifest_url checks by itself,
     and a boot check that found no server runs again once one is selected

@@ -349,6 +349,12 @@ static bool image_ok(const esp_partition_t *p)
     return esp_image_verify(ESP_IMAGE_VERIFY_SILENT, &pos, &md) == ESP_OK;
 }
 
+bool espos_ota_port_app_intact(void)
+{
+    const esp_partition_t *p = app_slot();
+    return p && image_ok(p);
+}
+
 bool espos_ota_port_app_bootable(void)
 {
     const esp_partition_t *p = app_slot();
@@ -389,7 +395,10 @@ void espos_ota_port_app_id(char out[17])
 esp_err_t espos_ota_port_recovery_ok(void)
 {
     const esp_partition_t *f = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_FACTORY, NULL);
-    if (!f) {
+    esp_app_desc_t d;
+    if (!f || esp_ota_get_partition_description(f, &d) != ESP_OK) {
+        /* No app at all, as after `idf.py flash` or a USB flash of the app
+         * alone: a different fault from a key that does not match. */
         return ESP_ERR_NOT_FOUND;
     }
     /* With signed updates this checks the recovery's signature against the
@@ -446,4 +455,9 @@ void espos_ota_port_reboot(void)
 uint32_t espos_ota_port_uptime_s(void)
 {
     return (uint32_t)(esp_timer_get_time() / 1000000);
+}
+
+uint32_t espos_ota_port_since_boot_s(void)
+{
+    return espos_ota_port_uptime_s();
 }

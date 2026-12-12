@@ -81,7 +81,16 @@ and a small recovery app in the `factory` slot (1344 KB), the idea of
    On success it deletes the job and restarts into the app.
 3. **Keep it or go back.** The new app starts `pending_verify` and confirms
    itself as above. If it does not, the bootloader starts the recovery
-   again, not an older app: there is none.
+   again, not an older app: there is none. When the app rolled back only
+   because it reached no network within `ota.confirm_tmo_s` (the router
+   was off), the recovery boots it again as soon as the recovery itself is
+   online, up to three times in a row (`ESPOS_OTA_OFFLINE_RETRIES`); the
+   count resets when the app confirms or another one installs. Each of
+   those boots counts before it starts, so a retried app that crashes
+   instead of timing out uses up a try just the same, and is booted again
+   while tries are left. After the third, or after a crash on a first boot
+   that never reached the timeout, the recovery stays and waits for an
+   install.
 4. **When an install fails.** The recovery tries again after 30 s, 2 min,
    10 min and 30 min, five attempts in all (`ESPOS_OTA_HANDOFF_TRIES`).
    Then, if the app in `ota_0` is still intact (the download failed before
@@ -97,7 +106,18 @@ and a small recovery app in the `factory` slot (1344 KB), the idea of
    app the same way. A reset in the recovery waits out the delay again.
 5. **No job.** A recovery with no job and an app in `ota_0` that the
    bootloader has not given up on boots the app. After an app failed its
-   first boot, the recovery stays.
+   first boot, the recovery stays (but see 3).
+6. **An old recovery.** The recovery is flashed once and never updated
+   over the air. If a later espOS changes the hand-off record
+   (`ESPOS_OTA_HANDOFF_VERSION`), the recovery cannot read it and boots the
+   app straight back. The app then reports `the recovery is too old for
+   this firmware's updates` and does not hand that build over again by
+   itself. Flash the board over USB once to get the new recovery.
+   The same goes for what the recovery itself does: the offline retries
+   of step 3 and their reset after an install come with espOS 0.41.0, so
+   a board flashed with an older recovery keeps waiting for an install
+   after an offline rollback until it is flashed over USB with the merged
+   `-4mb-safeboot` image of a newer release.
 
 The price is the second app. A failed update leaves the device in the
 recovery, reachable and waiting for the next install, but without its app
