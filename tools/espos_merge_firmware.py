@@ -20,6 +20,9 @@ own, which the build already produced.
 `--table <csv> --flash-size <n>MB` lays the same build out for another
 partition table instead: one build, one full-flash image per flash size
 (espos_flash_variant.py says why that is safe, and what it refuses).
+A table that keeps a recovery in `factory` (partitions/4mb-safeboot.csv)
+also needs `--recovery <bin>`: the recovery app, built for the same chip and
+signed with the same key as the app.
 
 Use `--require` for a data partition whose absence still yields a BOOTABLE
 image, because those are the ones that go unnoticed: an espOS firmware
@@ -64,9 +67,17 @@ def main() -> int:
     parser.add_argument(
         "--max-percent", type=float, default=90.0,
         help="with --table, warn when the app fills more of a slot than this")
+    parser.add_argument(
+        "--recovery", type=Path, metavar="BIN",
+        help="with --table, the recovery app for the table's factory slot "
+             "(a safeboot table)")
     args = parser.parse_args()
     if args.table and not args.flash_size:
         parser.error("--table needs --flash-size")
+    if args.recovery and not args.table:
+        parser.error("--recovery needs --table")
+    if args.recovery and not args.recovery.is_file():
+        parser.error(f"--recovery: {args.recovery} not found")
 
     flasher_args_path = args.build_dir / "flasher_args.json"
     if not flasher_args_path.is_file():
@@ -92,7 +103,9 @@ def main() -> int:
     # output still lands.
     #
     # Skipping otadata is harmless: all-0xFF means "boot the first OTA slot",
-    # which is what a freshly flashed device should do. Skipping a DATA
+    # which is what a freshly flashed device should do. On a safeboot table
+    # (--recovery) it boots factory instead, whose recovery, with no job,
+    # boots the app (docs/ota.md, "Safeboot"). Skipping a DATA
     # partition often is not, and the trouble is that it still boots -- hence
     # --require, which turns "not produced by this build" into an error for
     # the partitions a project cannot ship without.
@@ -199,14 +212,25 @@ def lay_out_variant(variant, args, flasher_args: dict, images: dict[int, Path],
     built = variant.read_binary_table(gen, images[table_offset])
     table_bin = tmp / "partition-table.bin"
     wanted = variant.build_table(gen, args.table, table_bin, table_offset, flash_size)
-    placements, warnings = variant.plan(
+    warnings = []
+    if args.recovery:
+        app_offset = int(flasher_args["app"]["offset"], 16)
+        if app_offset not in images:
+            raise variant.VariantError("the build flashed no app")
+        warnings += variant.check_recovery(images[app_offset].read_bytes(),
+                                           args.recovery.read_bytes())
+    placements, plan_warnings = variant.plan(
         built, wanted, table_offset,
         {offset: path.stat().st_size for offset, path in images.items()},
-        args.max_percent)
-    for w in warnings:
+        args.max_percent,
+        recovery=args.recovery.stat().st_size if args.recovery else None)
+    for w in warnings + plan_warnings:
         print(f"warning: {args.table}: {w}", file=sys.stderr)
     out = {table_offset: table_bin}
     for p in placements:
+        if p.old_offset == variant.RECOVERY:
+            out[p.new_offset] = args.recovery
+            continue
         src = images[p.old_offset]
         if p.resize_to is not None:
             resized = tmp / f"{p.new_offset:#x}-{src.name}"

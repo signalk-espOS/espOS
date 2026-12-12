@@ -34,7 +34,8 @@
 #
 # Assets are <name>-<segment>-<tag>-merged.bin and -ota.bin, one pair per
 # build; the segment is the build's board, or its target when it names none.
-# A build with flash_tables adds -merged-<size>.bin per flash size.
+# A build with flash_tables adds -merged-<size>.bin per flash size, and
+# -merged-<size>-safeboot.bin for a safeboot table.
 # Tags must be plain vX.Y.Z. A beta is such a tag with GitHub's prerelease
 # flag: a suffix like -rc1 is read by the registry as part of the file name.
 #

@@ -72,9 +72,10 @@ and a small recovery app in the `factory` slot (1344 KB), the idea of
    The status says `ready` first, as on any install. Nothing is erased yet.
 2. **Installing.** The recovery joins the network with the app's own
    settings, which are in the same NVS. It is built for WiFi: a board that
-   reaches the network only over Ethernet needs the recovery built with the
-   same `espos_eth` settings
-   (`-DESPOS_EXTRA_SDKCONFIG_DEFAULTS=<the board's defaults file>`). It then installs the image into
+   reaches the network only over Ethernet needs the recovery built with
+   `espos_eth` and the same settings (`-DESPOS_RECOVERY_COMPONENTS=espos_eth
+   -DESPOS_EXTRA_SDKCONFIG_DEFAULTS=<the board's defaults file>`; the
+   release workflow does both when the app links `espos_eth`). It then installs the image into
    `ota_0` with the same checks as any update: project name, SHA-256 and
    signature. It does that only for the app's project, never for itself.
    On success it deletes the job and restarts into the app.
@@ -134,8 +135,12 @@ handed-over URL is fetched that way: an `https://` URL entered by hand in
 the recovery needs `ota.allow_insecure`, or use `http://`.
 
 A board gets this layout only by a USB flash with the recovery in `factory`
-and the app in `ota_0`. An OTA never changes the partition table. Flash a
-safeboot board with a merged image or with esptool, not with `idf.py flash`
+and the app in `ota_0`. An OTA never changes the partition table. The
+release workflow builds that image: a `flash_tables` entry `4mb-safeboot`
+builds the recovery from the project's `espos/` submodule, signs it with
+the release key and ships `<name>-<tag>-merged-4mb-safeboot.bin`
+([Releasing](releasing.md#one-image-per-flash-size)). Flash a
+safeboot board with that merged image or with esptool, not with `idf.py flash`
 in the app's project: ESP-IDF writes the app to the first app slot, which is
 `factory`, so the app would land where the recovery belongs. With esptool,
 the recovery goes to 0x40000 and the app to 0x190000, after the bootloader,

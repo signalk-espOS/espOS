@@ -85,6 +85,10 @@ on:
           project's own. Each becomes <name>-<version>-merged-<size>.bin
           beside the usual -merged.bin. The OTA image is the same for every
           size, so a table whose app slots it does not fit fails the build.
+          "4mb-safeboot" (or SIZE-safeboot=CSV) is a table with a recovery in
+          `factory`: the job then also builds espOS's recovery from the
+          project's espos/ submodule, signed with the same key and given the
+          sdkconfig_defaults files, and merges it.
         type: string
         default: ""
       tag:
@@ -406,6 +410,104 @@ jobs:
             }
           done
 
+      # The recovery of a safeboot table (docs/ota.md, "Safeboot"). From the
+      # project's own espOS, not this workflow's: the app hands it its job in
+      # NVS, so both have to come from the same espOS. Signed with the app's
+      # key, because the recovery installs only what that key signed, and
+      # given the board variant's files, because it needs the board's network.
+      - name: locate the recovery
+        id: recovery
+        if: inputs.flash_tables != ''
+        env:
+          TABLES: ${{ inputs.flash_tables }}
+          DEFAULTS: ${{ inputs.sdkconfig_defaults }}
+        run: |
+          set -f
+          want=""
+          for entry in $TABLES; do
+            label="${entry%%=*}"
+            [[ "${label,,}" == *-safeboot ]] && want=1
+          done
+          [ -n "$want" ] || exit 0
+          dir=espos/components/espos_ota/recovery
+          if [ ! -f "$dir/CMakeLists.txt" ]; then
+            echo "::error::flash_tables names a safeboot table, but $dir is missing:" \
+                 "the recovery is built from espOS as a submodule at espos/," \
+                 "version 0.41.0 or later"
+            exit 1
+          fi
+          # Relative, because the build runs in a container that mounts the
+          # workspace elsewhere; the recovery resolves them from its own dir.
+          root="$(realpath --relative-to="$dir" .)"
+          args="-DESPOS_RECOVERY_SIGNING_KEY=$root/secure_boot_signing_key.pem"
+          # The recovery is built for WiFi; an app that reaches the network
+          # over Ethernet needs it there too.
+          if python -c 'import json,sys; sys.exit("espos_eth" not in json.load(open("build/project_description.json")).get("build_components", []))'; then
+            args="$args -DESPOS_RECOVERY_COMPONENTS=espos_eth"
+          fi
+          if [ -n "$DEFAULTS" ]; then
+            # Already checked by the build command step.
+            IFS=';' read -ra files <<< "$DEFAULTS"
+            extra=""
+            for f in "${files[@]}"; do extra="$extra${extra:+;}$root/$f"; done
+            args="$args -DESPOS_EXTRA_SDKCONFIG_DEFAULTS=\"$extra\""
+          fi
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+          echo "command=idf.py $args build" >> "$GITHUB_OUTPUT"
+
+      - name: build the recovery
+        if: steps.recovery.outputs.dir != ''
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: ${{ steps.idf.outputs.version }}
+          target: ${{ inputs.target }}
+          path: ${{ steps.recovery.outputs.dir }}
+          command: ${{ steps.recovery.outputs.command }}
+
+      # The recovery reads the app's NVS (WiFi, the job) and checks what it
+      # installs, so it has to agree with the app on how both are protected.
+      # A profile or project default that only the app got would build a
+      # recovery that cannot read the settings or refuses every image.
+      - name: check the recovery matches the app's security and table settings
+        if: steps.recovery.outputs.dir != ''
+        env:
+          DIR: ${{ steps.recovery.outputs.dir }}
+          DEFAULTS: ${{ inputs.sdkconfig_defaults }}
+          TARGET: ${{ inputs.target }}
+        run: |
+          # A warning, not an error: options of components the recovery
+          # leaves out (Signal K) are dropped on purpose. One it needs to
+          # reach the network is not, so the list is worth reading.
+          IFS=';' read -ra files <<< "$DEFAULTS"
+          for f in "${files[@]}"; do
+            [ -n "$f" ] || continue
+            # IDF reads <file>.<target> right after <file>.
+            layers=("$f")
+            [ -f "$f.$TARGET" ] && layers+=("$f.$TARGET")
+            for layer in "${layers[@]}"; do
+              while IFS= read -r line; do
+                line=${line%$'\r'}
+                [[ "$line" =~ ^CONFIG_[A-Za-z0-9_]+=[^n] ]] || continue
+                grep -qxF -- "$line" "$DIR/sdkconfig" ||
+                  echo "::warning::the recovery is built without '$line' from $layer"
+              done < "$layer"
+            done
+          done
+          for key in CONFIG_NVS_ENCRYPTION CONFIG_NVS_SEC_KEY_PROTECT_USING_FLASH_ENC \
+                     CONFIG_NVS_SEC_KEY_PROTECT_USING_HMAC CONFIG_NVS_SEC_HMAC_EFUSE_KEY_ID \
+                     CONFIG_SECURE_FLASH_ENC_ENABLED \
+                     CONFIG_SECURE_BOOT CONFIG_SECURE_SIGNED_APPS_RSA_SCHEME \
+                     CONFIG_SECURE_SIGNED_APPS_ECDSA_V2_SCHEME \
+                     CONFIG_PARTITION_TABLE_OFFSET; do
+            app="$(grep -E "^$key=" sdkconfig || true)"
+            rec="$(grep -E "^$key=" "$DIR/sdkconfig" || true)"
+            if [ "$app" != "$rec" ]; then
+              echo "::error::$key is '${app:-unset}' in the app and '${rec:-unset}' in the" \
+                   "recovery: set it in an sdkconfig_defaults file, which both get"
+              exit 1
+            fi
+          done
+
       - name: merge the flash images
         env:
           REQUIRE: ${{ inputs.require }}
@@ -436,6 +538,7 @@ jobs:
           REQUIRE: ${{ inputs.require }}
           IDF_VERSION: ${{ steps.idf.outputs.version }}
           TARGET: ${{ inputs.target }}
+          RECOVERY_DIR: ${{ steps.recovery.outputs.dir }}
         run: |
           set -euo pipefail
           pip install --quiet "littlefs-python==0.19.0"
@@ -450,25 +553,37 @@ jobs:
           # No globbing: an entry is a path to check, not a pattern.
           set -f
           for entry in $TABLES; do
-            size="${entry%%=*}"
-            size="${size,,}"
+            # The label names the asset: a flash size, or a size with
+            # -safeboot for a table that keeps a recovery in factory.
+            label="${entry%%=*}"
+            label="${label,,}"
+            [[ "$label" =~ ^([0-9]+mb)(-safeboot)?$ ]] ||
+              { echo "::error::flash_tables: '$entry' is not SIZE, SIZE-safeboot or either =CSV"; exit 1; }
+            size="${BASH_REMATCH[1]}"
+            safeboot="${BASH_REMATCH[2]}"
             if [[ "$entry" == *=* ]]; then
               csv="${entry#*=}"
               case "/$csv/" in
                 //*|*/../*) echo "::error::flash_tables: '$csv' must be a path inside the project"; exit 1 ;;
               esac
             else
-              csv=".espos-workflow/components/espos_core/partitions/$size.csv"
+              csv=".espos-workflow/components/espos_core/partitions/$label.csv"
             fi
-            [[ "$size" =~ ^[0-9]+mb$ ]] || { echo "::error::flash_tables: '$entry' is not SIZE or SIZE=CSV"; exit 1; }
-            [[ "$seen" != *" $size "* ]] || { echo "::error::flash_tables: $size given twice"; exit 1; }
-            seen="$seen$size "
+            [[ "$seen" != *" $label "* ]] || { echo "::error::flash_tables: $label given twice"; exit 1; }
+            seen="$seen$label "
             [ -f "$csv" ] || { echo "::error::flash_tables: no table '$csv'"; exit 1; }
-            echo "::group::$size from $csv"
+            extra=()
+            if [ -n "$safeboot" ]; then
+              [ -n "$RECOVERY_DIR" ] || { echo "::error::flash_tables: no recovery was built for '$entry'"; exit 1; }
+              recovery="$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["app"]["file"])' \
+                "$RECOVERY_DIR/build/flasher_args.json")"
+              extra=(--recovery "$RECOVERY_DIR/build/$recovery")
+            fi
+            echo "::group::$label from $csv"
             python .espos-workflow/tools/espos_merge_firmware.py --build-dir build \
-              --chip "$TARGET" --out "merged-$size.bin" --table "$csv" \
+              --chip "$TARGET" --out "merged-$label.bin" --table "$csv" \
               --flash-size "$size" --gen-esp32part "$RUNNER_TEMP/gen_esp32part.py" \
-              "${args[@]}"
+              "${args[@]}" "${extra[@]}"
             echo "::endgroup::"
           done
 
@@ -496,10 +611,10 @@ jobs:
           esac
           mkdir -p dist
           cp merged.bin "dist/${NAME}-${VERSION}-merged.bin"
-          for f in merged-*mb.bin; do
+          for f in merged-*mb.bin merged-*mb-safeboot.bin; do
             [ -e "$f" ] || continue
-            size="${f#merged-}"
-            cp "$f" "dist/${NAME}-${VERSION}-merged-${size}"
+            label="${f#merged-}"
+            cp "$f" "dist/${NAME}-${VERSION}-merged-${label}"
           done
           # The app image on its own is what a device fetches for an OTA; the
           # merged one is for a cable. Both, because they are not the same

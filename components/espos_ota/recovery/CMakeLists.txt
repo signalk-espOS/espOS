@@ -8,6 +8,10 @@
 # recovery checks every image against the key it is signed with.
 #
 #   idf.py -DIDF_TARGET=esp32 -DESPOS_RECOVERY_SIGNING_KEY=/path/key.pem build
+#
+# A board that reaches the network over Ethernet also passes the component
+# and the board's settings: -DESPOS_RECOVERY_COMPONENTS=espos_eth
+# -DESPOS_EXTRA_SDKCONFIG_DEFAULTS=<the board's defaults file>.
 cmake_minimum_required(VERSION 3.22)
 include("${CMAKE_CURRENT_LIST_DIR}/../../../cmake/espos_project.cmake")
 
@@ -20,8 +24,15 @@ set(_espos_recovery_key "")
 if(ESPOS_RECOVERY_SIGNING_KEY)
     set(_espos_recovery_key SIGNING_KEY "${ESPOS_RECOVERY_SIGNING_KEY}")
 endif()
+set(_espos_recovery_components "")
+if(ESPOS_RECOVERY_COMPONENTS)
+    set(_espos_recovery_components COMPONENTS ${ESPOS_RECOVERY_COMPONENTS})
+endif()
+# main/ must require them too, and IDF reads its requirements in a child
+# CMake run that sees the environment but not this cache.
+set(ENV{ESPOS_RECOVERY_COMPONENTS} "${ESPOS_RECOVERY_COMPONENTS}")
 espos_project_prologue(NAME "espos-recovery" PARTITIONS "${ESPOS_PARTITIONS_DIR}/4mb-safeboot.csv"
-                       ${_espos_recovery_key})
+                       ${_espos_recovery_key} ${_espos_recovery_components})
 project(espos-recovery)
 # No espos_project_ui_partition(): the recovery serves the UI built into it,
 # and `idf.py flash` here must not overwrite the app's storage partition.
