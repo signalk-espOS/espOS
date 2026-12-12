@@ -127,6 +127,31 @@ const char *espos_net_short_id(void);
  */
 uint32_t espos_net_backoff_ms(uint32_t round, uint32_t cap_ms, uint32_t rnd);
 
+/**
+ * Send an empty ACK on the connected TCP socket `fd`, now.
+ *
+ * For a long-lived connection whose peer runs a short TCP keepalive. The peer
+ * counts it from the last segment it accepted, and this side's keepalive
+ * probes do not count there: they carry an old sequence number, which Linux
+ * discards before it notes the time. An empty ACK carries the current one.
+ * Sent every few seconds while the connection is idle, it keeps the peer from
+ * starting its probes, so a Wi-Fi outage ends the connection only after the
+ * peer's whole probe window, not after what was left of it when the outage
+ * began. Zigbee2MQTT, for one, gives up 25 s after the last segment it
+ * accepted: Node's keepalive sends 10 probes 1 s apart after 15 s. The
+ * address hold of a Wi-Fi drop is 20 s (CONFIG_ESPOS_WIFI_KEEP_IP_S).
+ *
+ * Call it only where nothing closes `fd` meanwhile, from the task that
+ * closes it, say: it reads lwIP's state of the connection, which a close on
+ * another task frees.
+ *
+ * @return ESP_OK when lwIP sent it; ESP_ERR_INVALID_ARG when `fd` is not a
+ *         TCP socket; ESP_ERR_INVALID_STATE when it is not connected;
+ *         ESP_FAIL when lwIP could not send it (no buffer, no route);
+ *         ESP_ERR_NOT_SUPPORTED on the linux target.
+ */
+esp_err_t espos_net_tcp_ack_now(int32_t fd);
+
 /** The status as the JSON document of docs/rest-api.md (malloc'ed; caller frees). */
 esp_err_t espos_net_status_json(char **out_json);
 
