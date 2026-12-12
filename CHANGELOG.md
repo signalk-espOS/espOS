@@ -15,6 +15,22 @@ pull request. The `[Unreleased]` block below was written by hand before the
 switch; its entries belong to the next feature release and are folded into
 that section when it is cut.
 
+## 0.41.0 (2026-12-12)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Added
+* feat(ota): add a safeboot layout for 4 mb boards by @dirkwa in https://github.com/signalk-espOS/espOS/pull/407
+* feat(release): ship a 4mb-safeboot image with its recovery by @dirkwa in https://github.com/signalk-espOS/espOS/pull/411
+### Fixed
+* fix(wifi): keep the address through a short drop by @dirkwa in https://github.com/signalk-espOS/espOS/pull/408
+* fix(wifi): end an address hold at its deadline, whatever the timer does by @dirkwa in https://github.com/signalk-espOS/espOS/pull/410
+* fix(ota): keep safeboot boards on their app through an outage by @dirkwa in https://github.com/signalk-espOS/espOS/pull/412
+
+
+**Full Changelog**: https://github.com/signalk-espOS/espOS/compare/v0.40.0...v0.41.0
+
 ## 0.40.0 (2026-12-09)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
