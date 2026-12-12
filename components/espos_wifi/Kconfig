@@ -51,9 +51,12 @@ menu "espOS WiFi"
             Back on the same network the address stays, and the DHCP client
             asks the server to confirm the lease. On another network, or
             when this time runs out, the address is released as before.
-            While the address is held, the station tries the access point
-            it was on again about every second, instead of waiting longer
-            after each failed attempt.
+            While the address is held, the wait after a failed round of
+            attempts stays at about a second instead of growing, and the
+            attempts on that network go straight to the access point the
+            station was on. A network pinned by BSSID, and the other
+            networks in the list, are still found by a scan of every
+            channel, which can take longer than this time.
             A disconnect the device asks for itself (a configuration change,
             the station turned off) releases it at once. 0 turns this off.
 
