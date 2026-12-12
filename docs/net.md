@@ -34,6 +34,7 @@ bool        espos_net_is_up(void);
 esp_err_t   espos_net_subscribe(espos_net_cb_t cb, void *arg);   /* up / down / route moved */
 const char *espos_net_short_id(void);                   /* "1a2b": last two bytes of the base MAC */
 uint32_t    espos_net_backoff_ms(uint32_t round, uint32_t cap_ms, uint32_t rnd);
+esp_err_t   espos_net_tcp_ack_now(int fd);              /* an empty ACK on a TCP socket's connection */
 /* transports report in: */
 esp_err_t   espos_net_register_if(espos_net_if_t iface, void *esp_netif);
 void        espos_net_report(espos_net_if_t iface, bool up, const char *ip, const char *netmask, const char *gateway, int8_t rssi);
@@ -73,6 +74,26 @@ Each `espos_net_report()` produces one of three edges, or none:
 time the current route has been up. The machine is pure C over an injected
 clock (`espos_net_sm.h`, `src/net_sm.c`) and every row above is a case in
 `test/host/espos_net_test`.
+
+### An idle connection through a Wi-Fi drop
+
+The Wi-Fi station keeps its address through a short drop
+([wifi.md](wifi.md), "Short drops"), so a connection can outlive it, but the
+peer has a say too. A peer with a short TCP keepalive gives up a set time
+after the last segment it accepted. Zigbee2MQTT does so after 25 s: Node's
+keepalive waits 15 s, then sends 10 probes 1 s apart. On an idle connection
+only the replies to the peer's own probes refresh that, so an outage that
+starts just before its next probe ends the connection after 10 s.
+
+This side's keepalive probes do not help: they carry an old sequence number,
+and Linux discards them before it notes the time. An empty ACK carries the
+current one. `espos_net_tcp_ack_now(fd)` sends one. A server that sends it
+every 5 s while the connection is idle keeps the peer from ever starting its
+probes, so the connection survives at least 20 s of outage, as long as the
+address hold. It is lwIP-internal (the socket's pcb and
+`tcp_send_empty_ack()`, run in the TCP/IP thread), so call it only where
+nothing closes the socket meanwhile. Busy connections need none of this:
+their data and ACKs refresh the peer already.
 
 ## Events, callbacks, threading
 

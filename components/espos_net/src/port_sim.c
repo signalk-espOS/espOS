@@ -58,3 +58,11 @@ const espos_net_port_t *espos_net_port(void)
 {
     return &k_port;
 }
+
+/* No lwIP connection behind a host socket to send an ACK on (tcp_ack.c is the
+ * device's). */
+esp_err_t espos_net_tcp_ack_now(int fd)
+{
+    (void)fd;
+    return ESP_ERR_NOT_SUPPORTED;
+}

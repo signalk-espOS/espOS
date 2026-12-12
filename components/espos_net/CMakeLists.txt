@@ -15,7 +15,8 @@ if(target STREQUAL "linux")
     # on !IDF_TARGET_LINUX).
     list(APPEND srcs src/port_sim.c)
 else()
-    list(APPEND srcs src/port_idf.c)
+    # tcp_ack.c reaches into lwIP's internals, which the host has none of.
+    list(APPEND srcs src/port_idf.c src/tcp_ack.c)
     list(APPEND priv_reqs esp_netif esp_event esp_hw_support lwip)
     # The responder is a public requirement, not a private one: espos_mdns.h
     # is a thin queue in front of it, and the components that use it reach
