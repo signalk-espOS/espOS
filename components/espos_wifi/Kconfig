@@ -51,6 +51,9 @@ menu "espOS WiFi"
             Back on the same network the address stays, and the DHCP client
             asks the server to confirm the lease. On another network, or
             when this time runs out, the address is released as before.
+            While the address is held, the station tries the access point
+            it was on again about every second, instead of waiting longer
+            after each failed attempt.
             A disconnect the device asks for itself (a configuration change,
             the station turned off) releases it at once. 0 turns this off.
 

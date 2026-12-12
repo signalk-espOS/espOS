@@ -141,6 +141,10 @@ static void tick(uint32_t ms)
 }
 
 static void ev_disconnected(int reason) { espos_wifi_sm_event(&SM, ESPOS_WIFI_EV_STA_DISCONNECTED, &reason); }
+static void ev_disconnected_held(int reason)
+{
+    espos_wifi_sm_event(&SM, ESPOS_WIFI_EV_STA_DISCONNECTED_HELD, &reason);
+}
 static void ev_connected(const char *ssid)
 {
     espos_wifi_link_t l = { .channel = 6, .rssi = -60 };
@@ -233,6 +237,89 @@ TEST_CASE("NO_AP_FOUND: backoff with countdown, then retry", "[wifi_sm]")
     ev_got_ip();
     TEST_ASSERT_EQUAL(0, ST()->round);
     TEST_ASSERT_EQUAL(0, ST()->reason);
+}
+
+TEST_CASE("while the address is held, a failed round waits the first step and keeps its round", "[wifi_sm]")
+{
+    /* espOS #413: the connections on a held address last only until the hold
+     * runs out, so the backoff must not grow through it. */
+    espos_wifi_cfg_t c = cfg_with("Boat", NULL);
+    reset(&c);
+    espos_wifi_sm_event(&SM, ESPOS_WIFI_EV_START, NULL);
+    ev_connected("Boat");
+    ev_got_ip();
+    ev_disconnected(34);                                    /* the drop: retried at once */
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_ST_CONNECTING, ST()->state);
+    TEST_ASSERT_EQUAL(2, F.connects);
+    for (int i = 0; i < 5; i++) {
+        ev_disconnected_held(15);                           /* the AP is there but refuses */
+        TEST_ASSERT_EQUAL(ESPOS_WIFI_ST_BACKOFF, ST()->state);
+        TEST_ASSERT_EQUAL(15, ST()->reason);
+        TEST_ASSERT_EQUAL_UINT32(750, espos_wifi_sm_backoff_remaining_ms(&SM)); /* 1 s · 0.75 */
+        TEST_ASSERT_EQUAL(0, ST()->round);
+        tick(750);
+        TEST_ASSERT_EQUAL(ESPOS_WIFI_ST_CONNECTING, ST()->state);
+    }
+    TEST_ASSERT_EQUAL(7, F.connects);
+    /* The hold ran out: the backoff starts from the first step and grows. */
+    ev_disconnected(201);
+    TEST_ASSERT_EQUAL_UINT32(750, espos_wifi_sm_backoff_remaining_ms(&SM));
+    TEST_ASSERT_EQUAL(1, ST()->round);
+    tick(750);
+    ev_disconnected(201);
+    TEST_ASSERT_EQUAL_UINT32(1500, espos_wifi_sm_backoff_remaining_ms(&SM));
+    TEST_ASSERT_EQUAL(2, ST()->round);
+}
+
+TEST_CASE("a held failure leaves a round that was already counted where it is", "[wifi_sm]")
+{
+    espos_wifi_cfg_t c = cfg_with("Boat", NULL);
+    reset(&c);
+    espos_wifi_sm_event(&SM, ESPOS_WIFI_EV_START, NULL);
+    ev_disconnected(201);
+    tick(750);
+    ev_disconnected(201);
+    TEST_ASSERT_EQUAL(2, ST()->round);
+    tick(1500);
+    ev_disconnected_held(201);
+    TEST_ASSERT_EQUAL_UINT32(750, espos_wifi_sm_backoff_remaining_ms(&SM));
+    TEST_ASSERT_EQUAL(2, ST()->round);
+    tick(750);
+    ev_disconnected(201);
+    TEST_ASSERT_EQUAL_UINT32(3000, espos_wifi_sm_backoff_remaining_ms(&SM)); /* round 2: 4 s · 0.75 */
+    TEST_ASSERT_EQUAL(3, ST()->round);
+}
+
+TEST_CASE("a held failure moves through the network list like any other", "[wifi_sm]")
+{
+    espos_wifi_cfg_t c = cfg_with("A", "B");
+    reset(&c);
+    espos_wifi_sm_event(&SM, ESPOS_WIFI_EV_START, NULL);
+    ev_connected("A");
+    ev_got_ip();
+    ev_disconnected(34);                                    /* the drop: A once more */
+    TEST_ASSERT_EQUAL_STRING("A", F.last_ssid);
+    ev_disconnected_held(15);                               /* then B, no wait */
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_ST_CONNECTING, ST()->state);
+    TEST_ASSERT_EQUAL_STRING("B", F.last_ssid);
+    ev_disconnected_held(201);                              /* round done: the first step */
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_ST_BACKOFF, ST()->state);
+    TEST_ASSERT_EQUAL_UINT32(750, espos_wifi_sm_backoff_remaining_ms(&SM));
+    TEST_ASSERT_EQUAL(0, ST()->round);
+}
+
+TEST_CASE("a held failure outside an attempt is ignored, as a plain one is", "[wifi_sm]")
+{
+    espos_wifi_cfg_t c = cfg_with("Boat", NULL);
+    reset(&c);
+    espos_wifi_sm_event(&SM, ESPOS_WIFI_EV_START, NULL);
+    ev_disconnected(201);
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_ST_BACKOFF, ST()->state);
+    uint32_t left = espos_wifi_sm_backoff_remaining_ms(&SM);
+    ev_disconnected_held(201);                              /* stale: nothing in flight */
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_ST_BACKOFF, ST()->state);
+    TEST_ASSERT_EQUAL_UINT32(left, espos_wifi_sm_backoff_remaining_ms(&SM));
+    TEST_ASSERT_EQUAL(1, F.connects);
 }
 
 TEST_CASE("AUTH_FAIL maps to 'wrong password', AUTH_EXPIRE to no answer", "[wifi_sm]")

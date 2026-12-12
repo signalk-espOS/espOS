@@ -81,3 +81,19 @@ void espos_wifi_last_ap_store(espos_wifi_last_ap_t *rec, const char *ssid,
     rec->magic = ESPOS_WIFI_LAST_AP_MAGIC;
     rec->check = espos_wifi_last_ap_check(rec->ssid, rec->bssid, rec->channel, rec->band_pref);
 }
+
+bool espos_wifi_last_ap_refund(int reason, bool was_fast, bool holding)
+{
+    if (!was_fast || !holding) {
+        return false;
+    }
+    switch (reason) {
+    case 201: /* NO_AP_FOUND */
+    case 210: /* NO_AP_FOUND_W_COMPATIBLE_SECURITY */
+    case 211: /* NO_AP_FOUND_IN_AUTHMODE_THRESHOLD */
+    case 212: /* NO_AP_FOUND_IN_RSSI_THRESHOLD */
+        return false; /* not found where it was: it may have gone */
+    default:
+        return true; /* found, then refused or cut off: it is still there */
+    }
+}

@@ -172,8 +172,15 @@ static RTC_NOINIT_ATTR uint32_t s_stall_latch;
  * RTC memory but this counter is not, and starting empty would switch the cache
  * off for exactly the fresh-boot case it exists to help. A cold power-on gets the
  * budget too, but then espos_wifi_last_ap_usable() rejects the uninitialised record
- * and nothing is spent. */
-static uint8_t s_fast_attempts_left = FAST_RECONNECT_ATTEMPTS;
+ * and nothing is spent.
+ *
+ * Spent by p_connect() in the action task, refilled and given back on the event
+ * loop, hence atomic. */
+static atomic_uint s_fast_attempts_left = FAST_RECONNECT_ATTEMPTS;
+/* The attempt in flight went straight to the remembered AP. Set by p_connect(),
+ * taken by the attempt's association or failure: a failure while the address
+ * is held may give the attempt back (espos_wifi_last_ap_refund()). */
+static atomic_bool s_attempt_fast;
 
 esp_err_t espos_wifi_portal_dns_start(const char *ip);
 void espos_wifi_portal_dns_stop(void);
@@ -230,6 +237,14 @@ static esp_timer_handle_t s_hold_timer;
  * handler runs and maybe after. */
 static atomic_bool s_leave_requested;
 static const char s_hold_base[] = "ESPOS_WIFI_HOLD";
+/* Whether a hold runs, readable outside the event loop. Published after
+ * every change of s_hold. */
+static atomic_bool s_holding;
+
+static void hold_publish(void)
+{
+    atomic_store(&s_holding, s_hold.held);
+}
 
 static int64_t hold_now_ms(void)
 {
@@ -304,6 +319,7 @@ static void on_hold_timer(void *arg, esp_event_base_t base, int32_t id, void *da
     } else if (left > 0 && !arm_hold_timer(left)) {
         ESP_LOGE(TAG, "address hold: expiry not re-armed");
     }
+    hold_publish();
 }
 
 /* True: keep the address through this disconnect. `e` is the event IDF's
@@ -352,8 +368,12 @@ static bool hold_on_drop(const wifi_event_sta_disconnected_t *e)
  * caller, the Ethernet glue for one, goes through unchanged. */
 void __wrap_esp_netif_action_disconnected(void *esp_netif, esp_event_base_t base, int32_t event_id, void *data)
 {
-    if (esp_netif && esp_netif == s_sta_netif && hold_on_drop(data)) {
-        return;
+    if (esp_netif && esp_netif == s_sta_netif) {
+        bool keep = hold_on_drop(data);
+        hold_publish();
+        if (keep) {
+            return;
+        }
     }
     __real_esp_netif_action_disconnected(esp_netif, base, event_id, data);
 }
@@ -418,6 +438,7 @@ static void hold_on_association(const char *ssid)
     default:
         break;
     }
+    hold_publish();
 }
 
 static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
@@ -447,6 +468,8 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
          * path forever and never falls back to the full scan that might find a
          * usable AP. Associating is not the same as working. */
         espos_wifi_last_ap_store(&s_last_ap, link.ssid, e->bssid, e->channel, BAND_PREF);
+        /* The attempt got in: nothing to give back, whatever ends it later. */
+        atomic_store(&s_attempt_fast, false);
         /* The state machine is not told about this association (wifi_fresh.c). */
         if (espos_wifi_fresh_pending(&s_fresh)) {
             /* The replacement (or, if the echo was lost, the next) association:
@@ -493,6 +516,7 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         if (espos_wifi_hold_on_stop(&s_hold)) {
             stop_hold_timer();
         }
+        hold_publish();
         break;
     case WIFI_EVENT_STA_DISCONNECTED: {
         const wifi_event_sta_disconnected_t *e = data;
@@ -521,7 +545,17 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         } else {
             ESP_LOGW(TAG, "disconnected: %d (%s)", reason, espos_wifi_reason_str(reason));
         }
-        espos_wifi_dispatch(ESPOS_WIFI_EV_STA_DISCONNECTED, &reason);
+        /* s_holding is current from the event after the drop on: IDF's
+         * handler for the drop's own event may run after this one, but that
+         * event is the drop, not a failed attempt, and the state machine
+         * retries it at once whatever it is told. The refund comes before the
+         * state machine hears of the failure, so its next attempt sees it. */
+        bool held = atomic_load(&s_holding);
+        if (espos_wifi_last_ap_refund(reason, atomic_exchange(&s_attempt_fast, false), held) &&
+            atomic_load(&s_fast_attempts_left) < FAST_RECONNECT_ATTEMPTS) {
+            atomic_fetch_add(&s_fast_attempts_left, 1);
+        }
+        espos_wifi_dispatch(held ? ESPOS_WIFI_EV_STA_DISCONNECTED_HELD : ESPOS_WIFI_EV_STA_DISCONNECTED, &reason);
         break;
     }
     case WIFI_EVENT_SCAN_DONE: {
@@ -592,7 +626,7 @@ static void on_ip_event(void *arg, esp_event_base_t base, int32_t id, void *data
         /* A usable connection, not merely an association: this is what earns
          * the fast-reconnect budget back. See the STA_CONNECTED handler for why
          * it is not refilled there. */
-        s_fast_attempts_left = FAST_RECONNECT_ATTEMPTS;
+        atomic_store(&s_fast_attempts_left, FAST_RECONNECT_ATTEMPTS);
         const ip_event_got_ip_t *e = data;
         espos_wifi_ip_t ip;
         snprintf(ip.ip, sizeof(ip.ip), IPSTR, IP2STR(&e->ip_info.ip));
@@ -705,7 +739,7 @@ static esp_err_t p_connect(void *ctx, const espos_wifi_net_t *net)
          * cache must not widen or narrow it. */
         cfg.sta.bssid_set = true;
         memcpy(cfg.sta.bssid, net->bssid, 6);
-    } else if (espos_wifi_last_ap_usable(&s_last_ap, net->ssid, s_fast_attempts_left,
+    } else if (espos_wifi_last_ap_usable(&s_last_ap, net->ssid, (uint8_t)atomic_load(&s_fast_attempts_left),
                                          net->has_bssid, BAND_PREF)) {
         /* Go straight back to the AP we were last associated with on this SSID.
          * Channel AND bssid: the channel is what removes the scan, the bssid is
@@ -715,7 +749,7 @@ static esp_err_t p_connect(void *ctx, const espos_wifi_net_t *net)
         memcpy(cfg.sta.bssid, s_last_ap.bssid, 6);
         cfg.sta.channel = s_last_ap.channel;
         fast = true;
-        s_fast_attempts_left--;
+        atomic_fetch_sub(&s_fast_attempts_left, 1);
     }
     /* FAST_SCAN stops at the first acceptable AP, which is the whole point when
      * we already know which one that is. Otherwise scan everything and take the
@@ -748,8 +782,11 @@ static esp_err_t p_connect(void *ctx, const espos_wifi_net_t *net)
     } else {
         ESP_LOGI(TAG, "connecting to '%s' (all channels)", net->ssid);
     }
+    /* Before the call: its failure may be reported before it returns. */
+    atomic_store(&s_attempt_fast, fast);
     err = esp_wifi_connect();
     if (err != ESP_OK) {
+        atomic_store(&s_attempt_fast, false); /* no attempt, no event */
         ESP_LOGE(TAG, "esp_wifi_connect: %s", esp_err_to_name(err));
     }
     return err;

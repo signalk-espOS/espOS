@@ -80,7 +80,12 @@ typedef enum {
     ESPOS_WIFI_EV_PORTAL_RECONFIG = 10, /* portal SSID/password changed */
     ESPOS_WIFI_EV_OTHER_NET = 11,      /* another transport has/lost the network (arg = const bool *up) */
     ESPOS_WIFI_EV_PORTAL_FORCE = 12,   /* app override (arg = const espos_wifi_portal_force_t *) */
-    ESPOS_WIFI_EV_MAX = 13,
+    /* As STA_DISCONNECTED, while the driver keeps the station's address
+     * through a drop (CONFIG_ESPOS_WIFI_KEEP_IP_S): the AP is expected back
+     * within moments, so a failed round waits only the first backoff step
+     * and does not add to the next one (espOS #413). arg = int reason. */
+    ESPOS_WIFI_EV_STA_DISCONNECTED_HELD = 13,
+    ESPOS_WIFI_EV_MAX = 14,
 } espos_wifi_event_t;
 
 /* What espos_wifi_portal_open() asked for. Not persisted: a reboot forgets it. */
