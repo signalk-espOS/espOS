@@ -150,7 +150,7 @@ uint32_t espos_net_backoff_ms(uint32_t round, uint32_t cap_ms, uint32_t rnd);
  *         ESP_FAIL when lwIP could not send it (no buffer, no route);
  *         ESP_ERR_NOT_SUPPORTED on the linux target.
  */
-esp_err_t espos_net_tcp_ack_now(int fd);
+esp_err_t espos_net_tcp_ack_now(int32_t fd);
 
 /** The status as the JSON document of docs/rest-api.md (malloc'ed; caller frees). */
 esp_err_t espos_net_status_json(char **out_json);

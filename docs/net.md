@@ -34,7 +34,7 @@ bool        espos_net_is_up(void);
 esp_err_t   espos_net_subscribe(espos_net_cb_t cb, void *arg);   /* up / down / route moved */
 const char *espos_net_short_id(void);                   /* "1a2b": last two bytes of the base MAC */
 uint32_t    espos_net_backoff_ms(uint32_t round, uint32_t cap_ms, uint32_t rnd);
-esp_err_t   espos_net_tcp_ack_now(int fd);              /* an empty ACK on a TCP socket's connection */
+esp_err_t   espos_net_tcp_ack_now(int32_t fd);          /* an empty ACK on a TCP socket's connection */
 /* transports report in: */
 esp_err_t   espos_net_register_if(espos_net_if_t iface, void *esp_netif);
 void        espos_net_report(espos_net_if_t iface, bool up, const char *ip, const char *netmask, const char *gateway, int8_t rssi);

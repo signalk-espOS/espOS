@@ -19,8 +19,8 @@
 
 static esp_err_t ack_in_tcpip(void *ctx)
 {
-    const int fd = *(const int *)ctx;
-    struct lwip_sock *sock = lwip_socket_dbg_get_socket(fd);
+    const int32_t fd = *(const int32_t *)ctx;
+    struct lwip_sock *sock = lwip_socket_dbg_get_socket((int)fd);
     if (!sock || !sock->conn || NETCONNTYPE_GROUP(netconn_type(sock->conn)) != NETCONN_TCP) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -31,7 +31,7 @@ static esp_err_t ack_in_tcpip(void *ctx)
     return tcp_send_empty_ack(pcb) == ERR_OK ? ESP_OK : ESP_FAIL;
 }
 
-esp_err_t espos_net_tcp_ack_now(int fd)
+esp_err_t espos_net_tcp_ack_now(int32_t fd)
 {
     if (fd < 0) {
         return ESP_ERR_INVALID_ARG;
