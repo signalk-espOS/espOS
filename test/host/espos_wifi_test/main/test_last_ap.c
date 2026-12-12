@@ -123,3 +123,31 @@ TEST_CASE("a record from before the preference was kept is not usable", "[last_a
     r.magic = 0x57494641u;
     TEST_ASSERT_FALSE(espos_wifi_last_ap_usable(&r, "MOIN", 3, false, 20));
 }
+
+TEST_CASE("a fast attempt that found the AP gives its attempt back while the address is held", "[last_ap]")
+{
+    /* espOS #413: found, then refused or cut off. */
+    TEST_ASSERT_TRUE(espos_wifi_last_ap_refund(2, true, true));   /* AUTH_EXPIRE */
+    TEST_ASSERT_TRUE(espos_wifi_last_ap_refund(8, true, true));   /* ASSOC_LEAVE */
+    TEST_ASSERT_TRUE(espos_wifi_last_ap_refund(15, true, true));  /* 4WAY_HANDSHAKE_TIMEOUT */
+    TEST_ASSERT_TRUE(espos_wifi_last_ap_refund(34, true, true));
+    TEST_ASSERT_TRUE(espos_wifi_last_ap_refund(204, true, true)); /* HANDSHAKE_TIMEOUT */
+    TEST_ASSERT_TRUE(espos_wifi_last_ap_refund(205, true, true)); /* CONNECTION_FAIL */
+}
+
+TEST_CASE("an attempt that did not find the AP stays spent, held address or not", "[last_ap]")
+{
+    /* It may have gone: the budget running out leads to the full scan that
+     * finds another AP of the same network. */
+    TEST_ASSERT_FALSE(espos_wifi_last_ap_refund(201, true, true));
+    TEST_ASSERT_FALSE(espos_wifi_last_ap_refund(210, true, true));
+    TEST_ASSERT_FALSE(espos_wifi_last_ap_refund(211, true, true));
+    TEST_ASSERT_FALSE(espos_wifi_last_ap_refund(212, true, true));
+}
+
+TEST_CASE("nothing is given back without a hold or without a fast attempt", "[last_ap]")
+{
+    TEST_ASSERT_FALSE(espos_wifi_last_ap_refund(15, true, false)); /* no hold: as before */
+    TEST_ASSERT_FALSE(espos_wifi_last_ap_refund(15, false, true)); /* a full scan spent nothing */
+    TEST_ASSERT_FALSE(espos_wifi_last_ap_refund(15, false, false));
+}

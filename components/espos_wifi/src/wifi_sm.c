@@ -282,8 +282,9 @@ static void start_attempt(espos_wifi_sm_t *sm)
 
 /* An attempt failed: next network, or back off after a full round. A drop
  * from CONNECTED retries the same network once first (AP reboot, roaming)
- * before moving down the priority list. */
-static void attempt_failed(espos_wifi_sm_t *sm, int reason)
+ * before moving down the priority list. `held`: the driver keeps the address
+ * of a drop (ESPOS_WIFI_EV_STA_DISCONNECTED_HELD). */
+static void attempt_failed(espos_wifi_sm_t *sm, int reason, bool held)
 {
     sm->st.reason = reason;
     sm->connect_in_flight = false;
@@ -311,8 +312,13 @@ static void attempt_failed(espos_wifi_sm_t *sm, int reason)
     }
     /* full round done */
     sm->st.net_index = 0;
-    uint32_t delay = espos_wifi_backoff_ms(sm->st.round, sm->cfg.backoff_max_ms, sm->port->random(sm->port_ctx));
-    if (sm->st.round < 30) {
+    /* While the driver keeps the address of a drop, the connections on it
+     * last only until the hold runs out: wait the first step, and leave the
+     * round alone, so that the backoff after the hold starts at 1 s and not
+     * at whatever the rounds of the hold would have added up to. */
+    uint32_t delay = espos_wifi_backoff_ms(held ? 0 : sm->st.round, sm->cfg.backoff_max_ms,
+                                           sm->port->random(sm->port_ctx));
+    if (!held && sm->st.round < 30) {
         sm->st.round++;
     }
     set_state(sm, ESPOS_WIFI_ST_BACKOFF);
@@ -522,11 +528,12 @@ void espos_wifi_sm_event(espos_wifi_sm_t *sm, espos_wifi_event_t ev, const void 
         notify(sm);
         return;
 
-    case ESPOS_WIFI_EV_STA_DISCONNECTED: {
+    case ESPOS_WIFI_EV_STA_DISCONNECTED:
+    case ESPOS_WIFI_EV_STA_DISCONNECTED_HELD: {
         int reason = arg ? *(const int *)arg : 0;
         if (sm->st.state == ESPOS_WIFI_ST_CONNECTING || sm->st.state == ESPOS_WIFI_ST_OBTAINING_IP ||
             sm->st.state == ESPOS_WIFI_ST_CONNECTED) {
-            attempt_failed(sm, reason);
+            attempt_failed(sm, reason, ev == ESPOS_WIFI_EV_STA_DISCONNECTED_HELD);
         }
         return;
     }
@@ -613,11 +620,11 @@ void espos_wifi_sm_event(espos_wifi_sm_t *sm, espos_wifi_event_t ev, const void 
             break;
         case ESPOS_WIFI_ST_CONNECTING:
             sm->port->disconnect(sm->port_ctx);
-            attempt_failed(sm, ESPOS_WIFI_REASON_CONNECT_TIMEOUT);
+            attempt_failed(sm, ESPOS_WIFI_REASON_CONNECT_TIMEOUT, false);
             break;
         case ESPOS_WIFI_ST_OBTAINING_IP:
             sm->port->disconnect(sm->port_ctx);
-            attempt_failed(sm, ESPOS_WIFI_REASON_DHCP_TIMEOUT);
+            attempt_failed(sm, ESPOS_WIFI_REASON_DHCP_TIMEOUT, false);
             break;
         default:
             break;

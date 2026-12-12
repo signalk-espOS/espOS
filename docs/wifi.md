@@ -28,7 +28,7 @@ The device id, the hostname (`net.hostname`, called `wifi.hostname` until
                      ▼                                     same network once before moving on)
      ┌────────────────────────────────┐
      │            BACKOFF             │  1 s · 2^round, capped at backoff_max_s, ±25 % jitter
-     │  timer → CONNECTING(net[0])    │  round resets on success
+     │  timer → CONNECTING(net[0])    │  round resets on success; 1 s while an address is held
      └────────────────────────────────┘
 
   DISABLED      sta_enabled=false: idle (portal may be up)
@@ -187,8 +187,22 @@ connection on the old address at once.
 * Back on the same network, the address stays. The DHCP client asks the
   server to confirm the lease, and a server that refuses it hands out a new
   one, as after any reconnect.
+* While the address is held, the wait after a failed round of attempts
+  stays at about a second instead of growing. The attempts on the network
+  the device dropped from go straight to the access point it was on, on
+  its channel, as long as that access point answers. The device doesn't
+  first scan every channel, which can take longer than the hold: about 20
+  seconds on an ESP32-C5 that shares its radio with Zigbee. After three
+  attempts that don't find the access point at all, it scans every channel
+  as before, so a network with several access points can move the device
+  to another one.
+* A network pinned with `bssidN` is still found by a scan of every channel
+  on every attempt, and so are the other networks in the list when several
+  are configured (tried in the order the state diagram above shows). Such
+  a scan can outlast the hold.
 * Joining another network, or no reconnect within the 20 seconds, releases
-  the address as before.
+  the address as before. The wait between attempts then starts again from
+  1 second.
 * A disconnect the device asks for itself releases it at once: a
   configuration change, or the station turned off.
 * A fixed address (`wifi.ip_mode` `static`) is kept the same way.
