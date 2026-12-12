@@ -15,6 +15,17 @@ pull request. The `[Unreleased]` block below was written by hand before the
 switch; its entries belong to the next feature release and are folded into
 that section when it is cut.
 
+## 0.42.0 (2026-12-12)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Added
+* feat(net): add espos_net_tcp_ack_now() to keep an idle peer through a Wi-Fi drop by @dirkwa in https://github.com/signalk-espOS/espOS/pull/417
+
+
+**Full Changelog**: https://github.com/signalk-espOS/espOS/compare/v0.41.1...v0.42.0
+
 ## 0.41.1 (2026-12-12)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
