@@ -72,7 +72,8 @@ uint32_t espos_config_generation(void);
 
 /* Read the effective value into caller buffers (used by export). Lock held.
  * For STRING: sbuf must hold key->max_len + 1 bytes. For BLOB: bbuf must hold
- * key->max_len bytes, *blen receives the length. Never fails for declared keys. */
+ * key->max_len bytes, *blen receives the length. Fails for a declared key only
+ * when the store itself fails; a missing or invalid value reads as the default. */
 esp_err_t espos_config_read_effective(const espos_cfg_ns_t *ns, const espos_cfg_key_t *key,
                                       espos_cfg_value_t *out, char *sbuf, uint8_t *bbuf,
                                       size_t *blen, bool *is_set);

@@ -308,6 +308,31 @@ TEST_CASE("write failure surfaces and leaves the effective value unchanged", "[c
     fixture_teardown(m);
 }
 
+TEST_CASE("a read failure is reported, with the default filled in", "[core]")
+{
+    espos_config_mem_t *m = fixture_setup();
+    TEST_ESP_OK(espos_config_set_i32(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, 7));
+    TEST_ESP_OK(espos_config_set_str(ESPOS_CFG_NS_MIG, ESPOS_CFG_MIG_LABEL, "y"));
+    espos_config_mem_set_read_fault(m, ESP_FAIL);
+    int32_t i = -1;
+    TEST_ASSERT_EQUAL(ESP_FAIL, espos_config_get_i32(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, &i));
+    TEST_ASSERT_EQUAL_INT32(42, i);
+    char buf[16] = "";
+    TEST_ASSERT_EQUAL(ESP_FAIL, espos_config_get_str(ESPOS_CFG_NS_MIG, ESPOS_CFG_MIG_LABEL, buf, sizeof(buf), NULL));
+    TEST_ASSERT_EQUAL_STRING("x", buf);
+    /* A value the store cannot read can still be overwritten. */
+    TEST_ESP_OK(espos_config_set_i32(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, 8));
+    espos_config_mem_set_read_fault(m, ESP_OK);
+    TEST_ESP_OK(espos_config_get_i32(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, &i));
+    TEST_ASSERT_EQUAL_INT32(8, i);
+    TEST_ESP_OK(espos_config_set_i32(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, 7));
+    TEST_ESP_OK(espos_config_get_i32(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, &i));
+    TEST_ASSERT_EQUAL_INT32(7, i);
+    TEST_ESP_OK(espos_config_get_str(ESPOS_CFG_NS_MIG, ESPOS_CFG_MIG_LABEL, buf, sizeof(buf), NULL));
+    TEST_ASSERT_EQUAL_STRING("y", buf);
+    fixture_teardown(m);
+}
+
 TEST_CASE("factory reset wipes values and re-stamps versions", "[core]")
 {
     espos_config_mem_t *m = fixture_setup();

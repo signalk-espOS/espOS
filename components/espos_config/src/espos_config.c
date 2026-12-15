@@ -338,7 +338,19 @@ bool espos_config_is_ready(void)
     return s.inited;
 }
 
-/* Read the effective (stored-and-valid, else default) value. Lock held. */
+/* What the backend answers for a value that is missing or not valid as
+ * stored: the default stands in for it. Anything else is the store failing,
+ * and a default in its place could turn a set httpd.api_key into an open
+ * device. */
+static bool backend_value_absent(esp_err_t err)
+{
+    return err == ESP_OK || err == ESP_ERR_NOT_FOUND || err == ESP_ERR_INVALID_SIZE ||
+           err == ESP_ERR_INVALID_STATE;
+}
+
+/* Read the effective (stored-and-valid, else default) value. Lock held.
+ * A backend failure other than a missing or invalid value is returned, with
+ * the default in *out. */
 esp_err_t espos_config_read_effective(const espos_cfg_ns_t *nd, const espos_cfg_key_t *key,
                                       espos_cfg_value_t *out, char *sbuf, uint8_t *bbuf,
                                       size_t *blen, bool *is_set)
@@ -428,7 +440,7 @@ esp_err_t espos_config_read_effective(const espos_cfg_ns_t *nd, const espos_cfg_
     if (is_set) {
         *is_set = set;
     }
-    return ESP_OK;
+    return backend_value_absent(err) ? ESP_OK : err;
 }
 
 /* Compare a candidate value against the current effective value. Lock held.
@@ -453,8 +465,13 @@ static esp_err_t value_equals_effective(const espos_cfg_ns_t *nd, const espos_cf
             return ESP_ERR_NO_MEM;
         }
     }
+    /* A value the store cannot read counts as different, so a write can
+     * still replace it. */
     esp_err_t err = espos_config_read_effective(nd, key, &cur, sbuf, bbuf, &blen, NULL);
-    if (err == ESP_OK) {
+    if (err != ESP_OK) {
+        *eq = false;
+        err = ESP_OK;
+    } else {
         switch (key->type) {
         case ESPOS_CFG_TYPE_BOOL: *eq = cur.v.b == val->v.b; break;
         case ESPOS_CFG_TYPE_INT: *eq = cur.v.i == val->v.i; break;
@@ -1174,8 +1191,12 @@ uint32_t espos_config_generation(void)
         if (!s.inited) { return ESP_ERR_INVALID_STATE; } \
     } while (0)
 
-static esp_err_t get_scalar(const char *ns, const char *key, espos_cfg_type_t type, espos_cfg_value_t *out)
+/* *filled: *out holds a value, the default if the store failed (then err is
+ * that failure). Callers that ignore the error still get the default. */
+static esp_err_t get_scalar(const char *ns, const char *key, espos_cfg_type_t type, espos_cfg_value_t *out,
+                            bool *filled)
 {
+    *filled = false;
     CHECK_INITED();
     ns_state_t *nss;
     const espos_cfg_key_t *kd;
@@ -1190,6 +1211,7 @@ static esp_err_t get_scalar(const char *ns, const char *key, espos_cfg_type_t ty
     size_t blen = 0;
     err = espos_config_read_effective(nss->desc, kd, out, NULL, NULL, &blen, NULL);
     cfg_unlock();
+    *filled = true;
     return err;
 }
 
@@ -1199,8 +1221,9 @@ esp_err_t espos_config_get_bool(const char *ns, const char *key, bool *out)
         return ESP_ERR_INVALID_ARG;
     }
     espos_cfg_value_t v;
-    esp_err_t err = get_scalar(ns, key, ESPOS_CFG_TYPE_BOOL, &v);
-    if (err == ESP_OK) {
+    bool filled;
+    esp_err_t err = get_scalar(ns, key, ESPOS_CFG_TYPE_BOOL, &v, &filled);
+    if (filled) {
         *out = v.v.b;
     }
     return err;
@@ -1212,8 +1235,9 @@ esp_err_t espos_config_get_i32(const char *ns, const char *key, int32_t *out)
         return ESP_ERR_INVALID_ARG;
     }
     espos_cfg_value_t v;
-    esp_err_t err = get_scalar(ns, key, ESPOS_CFG_TYPE_INT, &v);
-    if (err == ESP_OK) {
+    bool filled;
+    esp_err_t err = get_scalar(ns, key, ESPOS_CFG_TYPE_INT, &v, &filled);
+    if (filled) {
         *out = v.v.i;
     }
     return err;
@@ -1225,8 +1249,9 @@ esp_err_t espos_config_get_float(const char *ns, const char *key, float *out)
         return ESP_ERR_INVALID_ARG;
     }
     espos_cfg_value_t v;
-    esp_err_t err = get_scalar(ns, key, ESPOS_CFG_TYPE_FLOAT, &v);
-    if (err == ESP_OK) {
+    bool filled;
+    esp_err_t err = get_scalar(ns, key, ESPOS_CFG_TYPE_FLOAT, &v, &filled);
+    if (filled) {
         *out = v.v.f;
     }
     return err;
@@ -1251,23 +1276,25 @@ esp_err_t espos_config_get_str(const char *ns, const char *key, char *buf, size_
     espos_cfg_value_t v;
     size_t blen = 0;
     cfg_lock();
-    err = espos_config_read_effective(nss->desc, kd, &v, tmp, NULL, &blen, NULL);
+    esp_err_t read_err = espos_config_read_effective(nss->desc, kd, &v, tmp, NULL, &blen, NULL);
     cfg_unlock();
-    if (err == ESP_OK) {
-        size_t n = strlen(tmp);
-        if (out_len) {
-            *out_len = n;
-        }
-        if (buf && buf_size) {
-            size_t c = n < buf_size - 1 ? n : buf_size - 1;
-            memcpy(buf, tmp, c);
-            buf[c] = '\0';
-            if (n > c) {
-                err = ESP_ERR_INVALID_SIZE;
-            }
-        } else if (buf_size == 0 && n > 0) {
+    size_t n = strlen(tmp);
+    err = ESP_OK;
+    if (out_len) {
+        *out_len = n;
+    }
+    if (buf && buf_size) {
+        size_t c = n < buf_size - 1 ? n : buf_size - 1;
+        memcpy(buf, tmp, c);
+        buf[c] = '\0';
+        if (n > c) {
             err = ESP_ERR_INVALID_SIZE;
         }
+    } else if (buf_size == 0 && n > 0) {
+        err = ESP_ERR_INVALID_SIZE;
+    }
+    if (read_err != ESP_OK) {
+        err = read_err; /* buf holds the default */
     }
     free(tmp);
     return err;
@@ -1295,17 +1322,19 @@ esp_err_t espos_config_get_blob(const char *ns, const char *key, void *buf, size
     espos_cfg_value_t v;
     size_t blen = 0;
     cfg_lock();
-    err = espos_config_read_effective(nss->desc, kd, &v, NULL, tmp, &blen, NULL);
+    esp_err_t read_err = espos_config_read_effective(nss->desc, kd, &v, NULL, tmp, &blen, NULL);
     cfg_unlock();
-    if (err == ESP_OK) {
-        if (buf) {
-            if (*len < blen) {
-                err = ESP_ERR_INVALID_SIZE;
-            } else {
-                memcpy(buf, tmp, blen);
-            }
+    err = ESP_OK;
+    if (buf) {
+        if (*len < blen) {
+            err = ESP_ERR_INVALID_SIZE;
+        } else {
+            memcpy(buf, tmp, blen);
         }
-        *len = blen;
+    }
+    *len = blen;
+    if (read_err != ESP_OK) {
+        err = read_err; /* the default: empty */
     }
     free(tmp);
     return err;
