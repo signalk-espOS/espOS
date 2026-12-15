@@ -19,26 +19,32 @@ typedef enum {
 } espos_wifi_scan_owner_t;
 
 #define ESPOS_WIFI_SCANQ_LEN 4
-/* Owed this long, a scan's SCAN_DONE is lost: far above a full dual-band
- * scan (about 8 s with DFS channels scanned passively). */
-#define ESPOS_WIFI_SCANQ_LOST_MS 30000u
 
 typedef struct {
-    uint8_t owner[ESPOS_WIFI_SCANQ_LEN];
-    uint32_t ms[ESPOS_WIFI_SCANQ_LEN];
-    uint8_t head;
+    uint8_t owner;
+    uint32_t tag;     /* the owner's, handed back by pop */
+    uint32_t ms;      /* when it started */
+    uint32_t lost_ms; /* owed this long, its SCAN_DONE counts as lost */
+} espos_wifi_scanq_entry_t;
+
+typedef struct {
+    espos_wifi_scanq_entry_t e[ESPOS_WIFI_SCANQ_LEN]; /* oldest first */
     uint8_t n;
 } espos_wifi_scanq_t;
 
-/* All owed scans forgotten: the station stopped, which reports none. */
+/* All owed scans forgotten: the driver was stopped, which reports none. */
 void espos_wifi_scanq_reset(espos_wifi_scanq_t *q);
-/* A scan is about to start. Entries owed longer than ESPOS_WIFI_SCANQ_LOST_MS
- * go first, then the oldest if the queue is still full. */
-void espos_wifi_scanq_push(espos_wifi_scanq_t *q, espos_wifi_scan_owner_t owner, uint32_t now_ms);
+/* A scan is about to start. Entries owed past their lost_ms go first, then
+ * the oldest if the queue is still full. */
+void espos_wifi_scanq_push(espos_wifi_scanq_t *q, espos_wifi_scan_owner_t owner, uint32_t tag, uint32_t now_ms,
+                           uint32_t lost_ms);
 /* The scan just pushed did not start: take it back. */
 void espos_wifi_scanq_unpush(espos_wifi_scanq_t *q);
-/* A SCAN_DONE came: whose scan it reports, ESPOS_WIFI_SCAN_NONE if none. */
-espos_wifi_scan_owner_t espos_wifi_scanq_pop(espos_wifi_scanq_t *q);
+/* A SCAN_DONE came: whose scan it reports (and its tag), or
+ * ESPOS_WIFI_SCAN_NONE. */
+espos_wifi_scan_owner_t espos_wifi_scanq_pop(espos_wifi_scanq_t *q, uint32_t *tag);
+/* Is a scan of this owner still owed? */
+bool espos_wifi_scanq_has(const espos_wifi_scanq_t *q, espos_wifi_scan_owner_t owner);
 
 #ifdef __cplusplus
 }

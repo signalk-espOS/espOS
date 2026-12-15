@@ -883,8 +883,9 @@ esp_err_t espos_wifi_scan_start(void)
     }
     if (s.band_scanning) {
         /* The band scan takes about 120 ms. One still marked running long
-         * after that ended without telling us (the link went mid-scan, say),
-         * and must not keep the setup portal from listing networks. */
+         * after that has lost its result and must not keep the setup portal
+         * from listing networks; by then the port no longer gives the next
+         * result to it (wifi_scanq.c). */
         if (now - s.band_scan_ms < ESPOS_WIFI_BAND_SCAN_STALE_MS) {
             unlock();
             return ESP_ERR_INVALID_STATE;

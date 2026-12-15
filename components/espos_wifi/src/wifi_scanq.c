@@ -9,6 +9,10 @@
  * WIFI_EVENT_SCAN_DONE). So the port queues the owner of each scan as it
  * starts and gives each SCAN_DONE to the oldest. A flag per owner cannot do
  * that once a late result of one meets a scan of the other.
+ *
+ * Should a SCAN_DONE be lost after all, its entry would take the next scan's
+ * result; so each entry counts as lost once owed longer than its owner gives
+ * up on it, the same window after which that owner lets the other scan.
  */
 
 #include "wifi_scanq.h"
@@ -20,24 +24,26 @@ void espos_wifi_scanq_reset(espos_wifi_scanq_t *q)
     memset(q, 0, sizeof(*q));
 }
 
-static void drop_head(espos_wifi_scanq_t *q)
+static void drop(espos_wifi_scanq_t *q, uint8_t i)
 {
-    q->head = (uint8_t)((q->head + 1) % ESPOS_WIFI_SCANQ_LEN);
+    memmove(&q->e[i], &q->e[i + 1], (size_t)(q->n - i - 1) * sizeof(q->e[0]));
     q->n--;
 }
 
-void espos_wifi_scanq_push(espos_wifi_scanq_t *q, espos_wifi_scan_owner_t owner, uint32_t now_ms)
+void espos_wifi_scanq_push(espos_wifi_scanq_t *q, espos_wifi_scan_owner_t owner, uint32_t tag, uint32_t now_ms,
+                           uint32_t lost_ms)
 {
-    while (q->n && now_ms - q->ms[q->head] >= ESPOS_WIFI_SCANQ_LOST_MS) {
-        drop_head(q);
+    for (uint8_t i = 0; i < q->n;) {
+        if (now_ms - q->e[i].ms >= q->e[i].lost_ms) {
+            drop(q, i);
+        } else {
+            i++;
+        }
     }
     if (q->n == ESPOS_WIFI_SCANQ_LEN) {
-        drop_head(q);
+        drop(q, 0);
     }
-    uint8_t i = (uint8_t)((q->head + q->n) % ESPOS_WIFI_SCANQ_LEN);
-    q->owner[i] = (uint8_t)owner;
-    q->ms[i] = now_ms;
-    q->n++;
+    q->e[q->n++] = (espos_wifi_scanq_entry_t) { .owner = (uint8_t)owner, .tag = tag, .ms = now_ms, .lost_ms = lost_ms };
 }
 
 void espos_wifi_scanq_unpush(espos_wifi_scanq_t *q)
@@ -47,12 +53,25 @@ void espos_wifi_scanq_unpush(espos_wifi_scanq_t *q)
     }
 }
 
-espos_wifi_scan_owner_t espos_wifi_scanq_pop(espos_wifi_scanq_t *q)
+espos_wifi_scan_owner_t espos_wifi_scanq_pop(espos_wifi_scanq_t *q, uint32_t *tag)
 {
     if (!q->n) {
         return ESPOS_WIFI_SCAN_NONE;
     }
-    espos_wifi_scan_owner_t owner = (espos_wifi_scan_owner_t)q->owner[q->head];
-    drop_head(q);
+    espos_wifi_scan_owner_t owner = (espos_wifi_scan_owner_t)q->e[0].owner;
+    if (tag) {
+        *tag = q->e[0].tag;
+    }
+    drop(q, 0);
     return owner;
+}
+
+bool espos_wifi_scanq_has(const espos_wifi_scanq_t *q, espos_wifi_scan_owner_t owner)
+{
+    for (uint8_t i = 0; i < q->n; i++) {
+        if (q->e[i].owner == owner) {
+            return true;
+        }
+    }
+    return false;
 }

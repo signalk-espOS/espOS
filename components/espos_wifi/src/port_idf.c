@@ -193,11 +193,15 @@ static atomic_bool s_attempt_fast;
 static espos_wifi_scanq_t s_scanq;
 static portMUX_TYPE s_scanq_mux = portMUX_INITIALIZER_UNLOCKED;
 
-static void scanq_push(espos_wifi_scan_owner_t owner)
+/* A web UI scan owed this long is lost: far above a full dual-band scan
+ * (about 8 s with DFS channels scanned passively). */
+#define SCANQ_WEB_LOST_MS 30000u
+
+static void scanq_push(espos_wifi_scan_owner_t owner, uint32_t tag, uint32_t lost_ms)
 {
     uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
     taskENTER_CRITICAL(&s_scanq_mux);
-    espos_wifi_scanq_push(&s_scanq, owner, now);
+    espos_wifi_scanq_push(&s_scanq, owner, tag, now, lost_ms);
     taskEXIT_CRITICAL(&s_scanq_mux);
 }
 
@@ -208,12 +212,21 @@ static void scanq_unpush(void)
     taskEXIT_CRITICAL(&s_scanq_mux);
 }
 
-static espos_wifi_scan_owner_t scanq_pop(void)
+/* *newer: another scan of the same owner is owed after this one. */
+static espos_wifi_scan_owner_t scanq_pop(uint32_t *tag, bool *newer)
 {
     taskENTER_CRITICAL(&s_scanq_mux);
-    espos_wifi_scan_owner_t owner = espos_wifi_scanq_pop(&s_scanq);
+    espos_wifi_scan_owner_t owner = espos_wifi_scanq_pop(&s_scanq, tag);
+    *newer = owner != ESPOS_WIFI_SCAN_NONE && espos_wifi_scanq_has(&s_scanq, owner);
     taskEXIT_CRITICAL(&s_scanq_mux);
     return owner;
+}
+
+static void scanq_reset(void)
+{
+    taskENTER_CRITICAL(&s_scanq_mux);
+    espos_wifi_scanq_reset(&s_scanq);
+    taskEXIT_CRITICAL(&s_scanq_mux);
 }
 
 #if CONFIG_SOC_WIFI_SUPPORT_5G && CONFIG_ESPOS_WIFI_BAND_RETURN_S > 0
@@ -565,10 +578,10 @@ static void band_start(uint32_t s)
     }
 }
 
-/* A band scan whose SCAN_DONE never came (the station stopped, or the
- * driver dropped it) must not block the web UI's scans or the next check.
- * Its place in s_scanq stays: a SCAN_DONE that comes after all is still its
- * own, and band_scan_done finds it is for an association since ended. */
+/* A band scan whose SCAN_DONE has not come must not block the web UI's scans
+ * or the next check. Its place in s_scanq stays until it counts as lost: a
+ * SCAN_DONE that comes after all is still its own, and band_scan_done finds
+ * it is for an association since ended. */
 static void band_scan_abandon(void)
 {
     if (atomic_exchange(&s_band_scan, false)) {
@@ -637,7 +650,9 @@ static void on_band_timer(void *arg, esp_event_base_t base, int32_t id, void *da
 }
 
 /* Event loop: the result of the scan d_band_scan started. */
-static void band_scan_done(bool ok)
+/* gen: s_assoc_gen when the scan started. newer: a later band scan is out,
+ * whose result is the one to act on. */
+static void band_scan_done(bool ok, uint32_t gen, bool newer)
 {
     const char *ssid = s_band_probe.ssid;
     uint8_t ch = s_band_probe.channel;
@@ -674,13 +689,16 @@ static void band_scan_done(bool ok)
     } else {
         esp_wifi_clear_ap_list();
     }
+    if (newer) {
+        return; /* the probe and the busy mark are that scan's now */
+    }
     atomic_store(&s_band_scan, false);
     espos_wifi_band_scan_end();
     if (!ok) {
         ESP_LOGW(TAG, "5 GHz check: scan failed");
         return;
     }
-    if (atomic_load(&s_assoc_gen) != atomic_load(&s_band_scan_gen) || atomic_load(&s_assoc_pinned)) {
+    if (atomic_load(&s_assoc_gen) != gen || atomic_load(&s_assoc_pinned)) {
         return; /* scanned for an association that has ended since */
     }
     wifi_ap_record_t cur;
@@ -702,6 +720,7 @@ static void band_scan_done(bool ok)
     ESP_LOGI(TAG, "5 GHz check: " MACSTR " on channel %u is back at %d dBm (channel %u: %d dBm); moving to it",
              MAC2STR(best.bssid), (unsigned)best.primary, best.rssi, (unsigned)cur.primary, cur.rssi);
     espos_wifi_last_ap_store(&s_band_target, ssid, best.bssid, best.primary, BAND_PREF);
+    atomic_store(&s_band_scan_gen, gen);
     espos_wifi_request_band(true);
 }
 
@@ -719,9 +738,12 @@ static esp_err_t d_band_scan(void)
      * the driver's 360 ms would be long for 802.15.4, and one beacon
      * interval (102 ms) with a margin is enough to hear the AP. */
     sc.scan_time.passive = 120;
-    atomic_store(&s_band_scan_gen, atomic_load(&s_assoc_gen));
     atomic_store(&s_band_scan, true);
-    scanq_push(ESPOS_WIFI_SCAN_BAND);
+    /* Lost before espos_wifi lets a web UI scan past it, which must then get
+     * its own result. The 1 s margin covers the two layers' clocks: entries
+     * expire only when a scan starts, so a result arriving later still
+     * finds its entry until then. */
+    scanq_push(ESPOS_WIFI_SCAN_BAND, atomic_load(&s_assoc_gen), ESPOS_WIFI_BAND_SCAN_STALE_MS - 1000u);
     esp_err_t err = esp_wifi_scan_start(&sc, false);
     if (err != ESP_OK) {
         scanq_unpush();
@@ -847,9 +869,6 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         break;
     }
     case WIFI_EVENT_STA_STOP:
-        taskENTER_CRITICAL(&s_scanq_mux);
-        espos_wifi_scanq_reset(&s_scanq); /* a stop reports none of its scans */
-        taskEXIT_CRITICAL(&s_scanq_mux);
 #if BAND_RETURN
         /* A stop may end the band scan without a SCAN_DONE: neither a later
          * scan of the web UI's nor the next check may wait on it. */
@@ -917,10 +936,12 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
     }
     case WIFI_EVENT_SCAN_DONE: {
         const wifi_event_sta_scan_done_t *e = data;
-        espos_wifi_scan_owner_t owner = scanq_pop();
+        uint32_t tag = 0;
+        bool newer = false;
+        espos_wifi_scan_owner_t owner = scanq_pop(&tag, &newer);
 #if BAND_RETURN
         if (owner == ESPOS_WIFI_SCAN_BAND) {
-            band_scan_done(e && e->status == 0);
+            band_scan_done(e && e->status == 0, tag, newer);
             break;
         }
 #endif
@@ -1444,6 +1465,9 @@ static esp_err_t d_deinit(void)
     p_portal_stop(NULL);
     esp_wifi_stop();
     esp_wifi_deinit(); /* d_init re-inits; netifs, handlers and the timer stay */
+    /* A stopped driver reports none of its scans. Here rather than on
+     * STA_STOP, which the event loop may handle after the next scan began. */
+    scanq_reset();
     s_inited = false;
     return ESP_OK;
 }
@@ -1459,7 +1483,7 @@ static int8_t d_rssi(void)
 
 static esp_err_t d_scan_start(void)
 {
-    scanq_push(ESPOS_WIFI_SCAN_WEB);
+    scanq_push(ESPOS_WIFI_SCAN_WEB, 0, SCANQ_WEB_LOST_MS);
     esp_err_t err = esp_wifi_scan_start(NULL, false);
     if (err != ESP_OK) {
         scanq_unpush();
