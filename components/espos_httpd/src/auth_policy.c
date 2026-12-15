@@ -291,15 +291,12 @@ espos_httpd_auth_verdict_t espos_httpd_auth_policy_decide(espos_httpd_auth_polic
 {
     espos_httpd_auth_method_t m = ESPOS_HTTPD_AUTH_NONE;
     espos_httpd_auth_verdict_t v;
-    if (rq->from_portal && portal_exempt(p)) {
-        /* No credential stands between this request and the API, so the
-         * page that sent it must be the device's own (DNS rebinding). */
-        if (rq->host_foreign) {
-            v = ESPOS_HTTPD_AUTH_FORBIDDEN_HOST;
-        } else {
-            m = ESPOS_HTTPD_AUTH_PORTAL;
-            v = ESPOS_HTTPD_AUTH_ALLOW;
-        }
+    /* The exemption stands in for a credential, so a page that pointed its
+     * own DNS name at the device (rebinding) must not get it. Such a request
+     * is judged like any other: refused below, unless it brings a key. */
+    if (rq->from_portal && portal_exempt(p) && !rq->host_foreign) {
+        m = ESPOS_HTTPD_AUTH_PORTAL;
+        v = ESPOS_HTTPD_AUTH_ALLOW;
     } else if (!espos_httpd_auth_policy_configured(p)) {
         /* Open device. A stray Bearer header is not judged: the designer
          * configured with a key must keep working against a device that

@@ -457,10 +457,19 @@ TEST_CASE("rebinding: a foreign Host is refused where no credential is needed", 
     rq.host_foreign = true;
     TEST_ASSERT_EQUAL(ESPOS_HTTPD_AUTH_UNCONFIGURED, decide(&rq, &m));
 
-    fresh(3600, false, KEY); /* a recovery window is an exemption too */
+    /* A recovery window is an exemption too: a foreign Host does not get it,
+     * and is judged by the key like anywhere else. */
+    fresh(3600, false, KEY);
     espos_httpd_auth_policy_recovery_open(&P, 600);
     rq.from_portal = true;
-    TEST_ASSERT_EQUAL(ESPOS_HTTPD_AUTH_FORBIDDEN_HOST, decide(&rq, &m));
+    TEST_ASSERT_EQUAL(ESPOS_HTTPD_AUTH_UNAUTHORIZED, decide(&rq, &m));
+    rq.bearer = KEY;
+    TEST_ASSERT_EQUAL(ESPOS_HTTPD_AUTH_ALLOW, decide(&rq, &m));
+    TEST_ASSERT_EQUAL(ESPOS_HTTPD_AUTH_BEARER, m);
+    rq.bearer = NULL;
+    rq.host_foreign = false;
+    TEST_ASSERT_EQUAL(ESPOS_HTTPD_AUTH_ALLOW, decide(&rq, &m));
+    TEST_ASSERT_EQUAL(ESPOS_HTTPD_AUTH_PORTAL, m);
 }
 
 /* With a key, the page has no credential to present: the key decides, and a
