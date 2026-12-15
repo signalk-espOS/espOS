@@ -313,8 +313,12 @@ TEST_CASE("a read failure is reported, with the default filled in", "[core]")
     espos_config_mem_t *m = fixture_setup();
     TEST_ESP_OK(espos_config_set_i32(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, 7));
     TEST_ESP_OK(espos_config_set_str(ESPOS_CFG_NS_MIG, ESPOS_CFG_MIG_LABEL, "y"));
-    espos_config_mem_set_read_fault(m, ESP_FAIL);
+    espos_config_mem_set_read_fault(m, ESP_ERR_INVALID_STATE); /* a type mismatch: default, no error */
     int32_t i = -1;
+    TEST_ESP_OK(espos_config_get_i32(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, &i));
+    TEST_ASSERT_EQUAL_INT32(42, i);
+    espos_config_mem_set_read_fault(m, ESP_FAIL);
+    i = -1;
     TEST_ASSERT_EQUAL(ESP_FAIL, espos_config_get_i32(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, &i));
     TEST_ASSERT_EQUAL_INT32(42, i);
     char buf[16] = "";

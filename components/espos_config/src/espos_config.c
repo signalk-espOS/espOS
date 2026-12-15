@@ -356,9 +356,8 @@ esp_err_t espos_config_read_effective(const espos_cfg_ns_t *nd, const espos_cfg_
                                       size_t *blen, bool *is_set)
 {
     ns_state_t *nss = ns_state_for(nd);
-    if (!nss || !nss->h) {
-        return ESP_ERR_INVALID_STATE;
-    }
+    /* No open namespace (a failed factory reset): the default, and the error. */
+    bool no_store = !nss || !nss->h;
     esp_err_t err;
     bool set = false;
     memset(out, 0, sizeof(*out));
@@ -368,7 +367,7 @@ esp_err_t espos_config_read_effective(const espos_cfg_ns_t *nd, const espos_cfg_
     case ESPOS_CFG_TYPE_BOOL: {
         uint8_t u = 0;
         size_t len = sizeof(u);
-        err = s.be->get(s.be_ctx, nss->h, key->name, key->type, &u, &len);
+        err = no_store ? ESP_FAIL : s.be->get(s.be_ctx, nss->h, key->name, key->type, &u, &len);
         if (err == ESP_OK && u <= 1) {
             out->v.b = u != 0;
             set = true;
@@ -380,7 +379,7 @@ esp_err_t espos_config_read_effective(const espos_cfg_ns_t *nd, const espos_cfg_
     case ESPOS_CFG_TYPE_INT: {
         int32_t i = 0;
         size_t len = sizeof(i);
-        err = s.be->get(s.be_ctx, nss->h, key->name, key->type, &i, &len);
+        err = no_store ? ESP_FAIL : s.be->get(s.be_ctx, nss->h, key->name, key->type, &i, &len);
         if (err == ESP_OK && i >= key->min.i && i <= key->max.i) {
             out->v.i = i;
             set = true;
@@ -392,7 +391,7 @@ esp_err_t espos_config_read_effective(const espos_cfg_ns_t *nd, const espos_cfg_
     case ESPOS_CFG_TYPE_FLOAT: {
         float f = 0;
         size_t len = sizeof(f);
-        err = s.be->get(s.be_ctx, nss->h, key->name, key->type, &f, &len);
+        err = no_store ? ESP_FAIL : s.be->get(s.be_ctx, nss->h, key->name, key->type, &f, &len);
         espos_cfg_value_t tmp = { .type = ESPOS_CFG_TYPE_FLOAT, .v.f = f };
         if (err == ESP_OK && espos_config_validate(key, &tmp, NULL, 0)) {
             out->v.f = f;
@@ -404,7 +403,7 @@ esp_err_t espos_config_read_effective(const espos_cfg_ns_t *nd, const espos_cfg_
     }
     case ESPOS_CFG_TYPE_STRING: {
         size_t len = key->max_len + 1;
-        err = s.be->get(s.be_ctx, nss->h, key->name, key->type, sbuf, &len);
+        err = no_store ? ESP_FAIL : s.be->get(s.be_ctx, nss->h, key->name, key->type, sbuf, &len);
         if (err == ESP_OK) {
             sbuf[key->max_len] = '\0';
             espos_cfg_value_t tmp = { .type = ESPOS_CFG_TYPE_STRING, .v.s = sbuf };
@@ -421,7 +420,7 @@ esp_err_t espos_config_read_effective(const espos_cfg_ns_t *nd, const espos_cfg_
     }
     case ESPOS_CFG_TYPE_BLOB: {
         size_t len = key->max_len;
-        err = s.be->get(s.be_ctx, nss->h, key->name, key->type, bbuf, &len);
+        err = no_store ? ESP_FAIL : s.be->get(s.be_ctx, nss->h, key->name, key->type, bbuf, &len);
         if (err == ESP_OK && len <= key->max_len) {
             out->v.blob.p = bbuf;
             out->v.blob.len = len;
@@ -439,6 +438,9 @@ esp_err_t espos_config_read_effective(const espos_cfg_ns_t *nd, const espos_cfg_
     }
     if (is_set) {
         *is_set = set;
+    }
+    if (no_store) {
+        return ESP_ERR_INVALID_STATE;
     }
     return backend_value_absent(err) ? ESP_OK : err;
 }
@@ -1213,7 +1215,7 @@ static esp_err_t get_scalar(const char *ns, const char *key, espos_cfg_type_t ty
     size_t blen = 0;
     err = espos_config_read_effective(nss->desc, kd, out, NULL, NULL, &blen, NULL);
     cfg_unlock();
-    *filled = true;
+    *filled = true; /* the default too when the store failed */
     return err;
 }
 
