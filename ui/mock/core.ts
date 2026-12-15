@@ -471,6 +471,21 @@ export function createMock(opts: MockOptions): Mock {
     try { const a = new URL(o).host; return a === (h["host"] ?? "") || /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(a); } catch { return false; }
   };
 
+  // Mirrors espos_httpd_auth_host_is_device(): a request that needs no key
+  // must name the device as no public DNS server would (docs/security.md,
+  // "Addressing the device"), which is what defeats DNS rebinding.
+  const bareName = (n: string) => (n.split(":")[0] ?? "").replace(/\.$/, "").toLowerCase();
+  function hostIsDevice(host: string | undefined): boolean {
+    if (!host) return true;
+    if (host.startsWith("[")) return host.includes("]");
+    const n = bareName(host);
+    if (n === "") return false;
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(n) && n.split(".").every((o) => Number(o) <= 255)) return true;
+    if (!n.includes(".") || (n.length > 6 && n.endsWith(".local"))) return true;
+    const extra = String(effective()["httpd"]?.["allowed_hosts"] ?? "");
+    return extra.split(/[ ,]+/).some((e) => e !== "" && bareName(e) === n);
+  }
+
   // ---- HTTP
   const json = (status: number, body: unknown, headers: Record<string, string> = {}): MockResponse =>
     ({ status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...headers }, body: JSON.stringify(body) });
@@ -484,7 +499,7 @@ export function createMock(opts: MockOptions): Mock {
     const stateChanging = !["GET", "HEAD", "OPTIONS"].includes(method);
     let how: "none" | "bearer" | "cookie" = "none", verdict = "allow";
     const bearer = h["authorization"];
-    if (!authRequired()) verdict = "allow";
+    if (!authRequired()) verdict = hostIsDevice(h["host"]) ? "allow" : "host";
     else if (bearer && /^bearer /i.test(bearer)) {
       const r = checkKey(bearer.slice(7).trim());
       if (r === "ok") how = "bearer"; else verdict = r === "throttled" ? "throttled" : "unauthorized";
@@ -496,6 +511,7 @@ export function createMock(opts: MockOptions): Mock {
     if (isPublic || verdict === "allow") return how;
     if (verdict === "unauthorized") return err(401, "unauthorized", "authentication required: Authorization: Bearer <key>, or log in at /api/v1/auth/login", {}, { "WWW-Authenticate": 'Bearer realm="espOS"' });
     if (verdict === "origin") return err(403, "forbidden", "cross-site request: Origin does not match Host");
+    if (verdict === "host") return err(403, "forbidden_host", "address the device by IP or <hostname>.local, add the name to httpd.allowed_hosts, or set httpd.api_key");
     return throttle429();
   }
   // Health conditions. `drills` holds whatever POST /health/test has raised; a key

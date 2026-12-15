@@ -117,8 +117,12 @@ const char *espos_board(void);
  * A binding generated from the headers records the value it was built
  * against and compares it with espos_abi_version() at run time.
  */
-#define ESPOS_ABI_VERSION 13
+#define ESPOS_ABI_VERSION 14
 /* History, so that a binding pinned to an older value can tell what moved:
+ *   14 espos_httpd_auth_request_t gained host_foreign (sizeof), and
+ *      espos_httpd_auth_verdict_t gained ESPOS_HTTPD_AUTH_FORBIDDEN_HOST
+ *      before its _MAX, so that a request needing no credential is refused
+ *      when its Host names another site (DNS rebinding).
  *   13 espos_sk_tok_status_t gained no_reply (appended, sizeof), so that a
  *      token check that gets no answer keeps the skLinkStalled timer
  *      running -- espOS #384.

@@ -32,11 +32,17 @@ encryption), or the Signal K server, which the device trusts by design.
 
 ## Addressing the device
 
-A request that needs no key (on a device without one, or on the setup
-network while it is exempt) must name the device in its `Host` header in a
-way no public DNS server answers for: an IP address, a name of one label
-(`localhost`, `boat`), any `*.local` name, or a name listed in
-`httpd.allowed_hosts`. Anything else gets `403 forbidden_host`.
+A request to a protected endpoint that needs no key (on a device without
+one, or on the setup network while it is exempt) must name the device in
+its `Host` header in a way no public DNS server answers for: an IP address,
+a name of one label (`localhost`, `boat`), any `*.local` name, or a name
+listed in `httpd.allowed_hosts`. Anything else is judged as if it had
+arrived without the exemption: on a device without a key it gets
+`403 forbidden_host`; on the setup network while a key is set (the key
+recovery window) it needs that key like any other request, so it gets
+`401`; and a build with `CONFIG_ESPOS_HTTPD_AUTH_REQUIRED=y` and no key
+still answers `403 auth_unconfigured`. Public endpoints
+([REST API](rest-api.md) marks them) are not checked at all.
 
 That closes **DNS rebinding**. A web page can point its own name at the
 device's address; the browser then treats the device as the page's own
@@ -127,7 +133,8 @@ always; [Decisions](decisions.md) records why that changed.
 three times**. Let it come up each time, and switch it off again within 20 s
 of the first two boots. After the third power-on, leave it running: for 10
 minutes the setup network needs no key. Join `espOS-xxxx`, open the Config
-page and set a new key.
+page at `http://192.168.4.1` (or another name the device accepts, see
+[Addressing the device](#addressing-the-device)) and set a new key.
 The setup network has to be up for this. A device connected to your WiFi
 doesn't show one, so switch that access point off or take the device out of
 its range; the setup network then comes up after `wifi.portal_after_s`
@@ -214,7 +221,7 @@ send:
 
 | Port | Component | Anyone on the network can |
 |---|---|---|
-| 2599 (TCP) | `espos_n2k` candump server | read the NMEA 2000 bus, and send frames onto it unless the firmware sets a TX filter |
+| 2599 (TCP) | `espos_n2k` candump server | read the NMEA 2000 bus, and send frames onto it. An NMEA 2000 node on the device refuses only client frames with its own source address |
 | 10700 (TCP) | `espos_voice` Wyoming satellite | play audio on the speaker, receive the speech of a push-to-talk or wake-word utterance, and take the one client slot from the orchestrator |
 
 Both are the protocols' own model (signalk-server's candump input, Home

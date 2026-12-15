@@ -269,8 +269,11 @@ esp_err_t espos_httpd_start(void)
         }
     }
     s_route_count = 0;
-    /* The key and session lifetime must be known before the first protected
-     * handler exists, or a request in the gap would see an open device. */
+    /* Subscribed before the auth settings are read, so a change written
+     * between the read and the subscription is not missed. The key and
+     * session lifetime must be known before the first protected handler
+     * exists, or a request in the gap would see an open device. */
+    (void)espos_config_subscribe(config_changed, NULL);
     ESP_ERROR_CHECK(espos_httpd_auth_init());
     ESP_ERROR_CHECK(espos_httpd_register_config_api());
     ESP_ERROR_CHECK(espos_httpd_register_system_api());
@@ -280,8 +283,6 @@ esp_err_t espos_httpd_start(void)
     ESP_ERROR_CHECK(espos_httpd_register_static());
     ESP_ERROR_CHECK(espos_httpd_register_sse());
     ESP_ERROR_CHECK(espos_httpd_register_auth_api());
-    /* config changes are pushed to UIs as "config" events (and reload the key) */
-    (void)espos_config_subscribe(config_changed, NULL);
     ESP_LOGI(TAG, "listening on port %ld", (long)port);
     (void)espos_event_post(ESPOS_EVENT_HTTPD_STARTED, NULL, 0);
     return ESP_OK;

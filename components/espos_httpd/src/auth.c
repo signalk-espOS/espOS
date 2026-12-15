@@ -73,7 +73,7 @@ static const char *TAG = "espos_auth";
 #define COOKIE_NAME "espos_sid"
 /* "Bearer " + the longest key + room to notice a longer one */
 #define AUTH_HDR_MAX (7 + ESPOS_HTTPD_AUTH_KEY_MAX + 8)
-#define HOST_MAX     80
+#define HOST_MAX     140 /* an httpd.allowed_hosts name (128) plus ":65535" */
 /* scheme + host + port; a Referer is cut here too — only its authority matters */
 #define ORIGIN_MAX 112
 
@@ -122,14 +122,24 @@ static void unlock(void)
     xSemaphoreGive(s.lock);
 }
 
+/* The loaders read the store under the lock, so that two changes in quick
+ * succession cannot apply in the wrong order; espos_config calls subscribers
+ * outside its own lock, so this nests no locks. A failed read keeps what is
+ * loaded: an empty key on a read error would open the device. */
 static void load_key(void)
 {
     char key[ESPOS_HTTPD_AUTH_KEY_MAX + 1] = { 0 };
-    (void)espos_config_get_str(ESPOS_CFG_NS_HTTPD, ESPOS_CFG_HTTPD_API_KEY, key, sizeof(key), NULL);
-    size_t n = strlen(key);
     lock();
-    espos_httpd_auth_policy_set_key(&s.policy, key);
+    esp_err_t err = espos_config_get_str(ESPOS_CFG_NS_HTTPD, ESPOS_CFG_HTTPD_API_KEY, key, sizeof(key), NULL);
+    if (err == ESP_OK) {
+        espos_httpd_auth_policy_set_key(&s.policy, key);
+    }
     unlock();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "reading httpd.api_key failed (%s); keeping the key loaded before", esp_err_to_name(err));
+        return;
+    }
+    size_t n = strlen(key);
     if (n == 0) {
         ESP_LOGW(TAG, "no API key set: the REST API is open to the network (httpd.api_key)");
     } else if (n < ESPOS_HTTPD_AUTH_KEY_MIN) {
@@ -142,19 +152,31 @@ static void load_key(void)
 static void load_hosts(void)
 {
     char hosts[HOSTS_MAX] = { 0 };
-    (void)espos_config_get_str(ESPOS_CFG_NS_HTTPD, ESPOS_CFG_HTTPD_ALLOWED_HOSTS, hosts, sizeof(hosts), NULL);
     lock();
-    memcpy(s.allowed_hosts, hosts, sizeof(hosts));
+    esp_err_t err =
+        espos_config_get_str(ESPOS_CFG_NS_HTTPD, ESPOS_CFG_HTTPD_ALLOWED_HOSTS, hosts, sizeof(hosts), NULL);
+    if (err == ESP_OK) {
+        memcpy(s.allowed_hosts, hosts, sizeof(hosts));
+    }
     unlock();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "reading httpd.allowed_hosts failed (%s); keeping the names loaded before", esp_err_to_name(err));
+    }
 }
 
 static void load_ttl(void)
 {
     int32_t ttl = 86400;
-    (void)espos_config_get_i32(ESPOS_CFG_NS_HTTPD, ESPOS_CFG_HTTPD_SESSION_TTL_S, &ttl);
     lock();
-    espos_httpd_auth_policy_set_ttl(&s.policy, (uint32_t)ttl);
+    esp_err_t err = espos_config_get_i32(ESPOS_CFG_NS_HTTPD, ESPOS_CFG_HTTPD_SESSION_TTL_S, &ttl);
+    if (err == ESP_OK) {
+        espos_httpd_auth_policy_set_ttl(&s.policy, (uint32_t)ttl);
+    }
     unlock();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "reading httpd.session_ttl_s failed (%s); keeping the lifetime loaded before",
+                 esp_err_to_name(err));
+    }
 }
 
 /* ------------------------------------------------- power-cycle recovery */

@@ -171,3 +171,17 @@ void test("system/info carries the profile's links, and none when the profile ha
   assert.ok(!("links" in await info({ ...DEV_PROFILE, links: { project: "" } })));
   assert.ok(!("links" in await info({ ...DEV_PROFILE, links: {} })));
 });
+
+void test("an open device refuses a Host that names another site", async () => {
+  const mock = createMock({ schema });
+  try {
+    const at = (host: string) => mock.handle({ method: "GET", path: "/config", headers: { host }, body: "" });
+    for (const host of ["192.168.4.1", "127.0.0.1:8484", "localhost", "espos-1a2b.local", "[fe80::1]"]) assert.equal((await at(host)).status, 200, host);
+    const foreign = await at("attacker.example:80");
+    assert.equal(foreign.status, 403);
+    assert.equal((JSON.parse(foreign.body) as { error?: string }).error, "forbidden_host");
+    assert.equal((await mock.handle({ method: "GET", path: "/system/ping", headers: { host: "attacker.example" }, body: "" })).status, 200); // public
+  } finally {
+    mock.close();
+  }
+});
