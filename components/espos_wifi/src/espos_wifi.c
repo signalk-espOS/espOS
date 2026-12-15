@@ -862,23 +862,12 @@ esp_err_t espos_wifi_status_json(char **out_json)
 
 /* ---------------------------------------------------------------- scan */
 
-/* Under the lock. A scan whose result never came (its SCAN_DONE went to a
- * band scan that had lost its own, say) must not read as running for good:
- * not to the web UI, nor to the band check, which waits for it. */
+/* Under the lock. A scan whose result never came (the port wrote its
+ * SCAN_DONE off as lost) must not read as running for good: not to the web
+ * UI, nor to the band check, which waits for it. */
 static bool scan_running(void)
 {
     return s.scanning && s.drv->sm_port->now_ms(NULL) - s.scan_ms < ESPOS_WIFI_SCAN_STALE_MS;
-}
-
-bool espos_wifi_scan_pending(void)
-{
-    if (!s.lock) {
-        return false;
-    }
-    lock();
-    bool pending = scan_running();
-    unlock();
-    return pending;
 }
 
 esp_err_t espos_wifi_scan_start(void)

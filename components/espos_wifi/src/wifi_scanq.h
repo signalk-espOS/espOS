@@ -1,0 +1,45 @@
+// SPDX-FileCopyrightText: 2026 Dirk Wahrheit
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Who started each scan still owed a SCAN_DONE (wifi_scanq.c). Pure, not
+ * thread-safe: the port holds a lock around every call. */
+
+typedef enum {
+    ESPOS_WIFI_SCAN_NONE = 0, /* no scan owed: one nobody here started */
+    ESPOS_WIFI_SCAN_WEB,      /* espos_wifi_scan_start(), for the web UI */
+    ESPOS_WIFI_SCAN_BAND,     /* the 5 GHz check's one-channel scan */
+} espos_wifi_scan_owner_t;
+
+#define ESPOS_WIFI_SCANQ_LEN 4
+/* Owed this long, a scan's SCAN_DONE is lost: far above a full dual-band
+ * scan (about 8 s with DFS channels scanned passively). */
+#define ESPOS_WIFI_SCANQ_LOST_MS 30000u
+
+typedef struct {
+    uint8_t owner[ESPOS_WIFI_SCANQ_LEN];
+    uint32_t ms[ESPOS_WIFI_SCANQ_LEN];
+    uint8_t head;
+    uint8_t n;
+} espos_wifi_scanq_t;
+
+/* All owed scans forgotten: the station stopped, which reports none. */
+void espos_wifi_scanq_reset(espos_wifi_scanq_t *q);
+/* A scan is about to start. Entries owed longer than ESPOS_WIFI_SCANQ_LOST_MS
+ * go first, then the oldest if the queue is still full. */
+void espos_wifi_scanq_push(espos_wifi_scanq_t *q, espos_wifi_scan_owner_t owner, uint32_t now_ms);
+/* The scan just pushed did not start: take it back. */
+void espos_wifi_scanq_unpush(espos_wifi_scanq_t *q);
+/* A SCAN_DONE came: whose scan it reports, ESPOS_WIFI_SCAN_NONE if none. */
+espos_wifi_scan_owner_t espos_wifi_scanq_pop(espos_wifi_scanq_t *q);
+
+#ifdef __cplusplus
+}
+#endif
