@@ -57,6 +57,15 @@ trailing dot), or set an API key: once a key is
 set, the key decides and `Host` doesn't matter, because a page has no key
 to present.
 
+A change to `httpd.allowed_hosts` applies at once. One case is known not
+to: if the settings store fails to read while the list is emptied, the
+write still lands but compares as unchanged, so no one is told and names
+from before keep working until the next change or a reboot. Telling every
+subscriber about every failed read would be the fix, and it would make
+other components (WiFi among them) reload defaults over working settings
+whenever the store misbehaves. A store that fails reads is broken anyway,
+and a device without a key is open on the LAN whatever the list says.
+
 ## REST authentication
 
 Every endpoint is protected unless it is one of the few public ones
