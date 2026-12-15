@@ -390,7 +390,7 @@ static bool ipv4_literal(const char *s, size_t n)
     return parts == 4;
 }
 
-bool espos_httpd_auth_host_is_device(const char *host, const char *hostname, const char *extra)
+bool espos_httpd_auth_host_is_device(const char *host, const char *extra)
 {
     if (!host || !*host) {
         return true;
@@ -406,19 +406,17 @@ bool espos_httpd_auth_host_is_device(const char *host, const char *hostname, con
     if (n == 0) {
         return false;
     }
-    /* localhost too: a page can only make a browser send its own name, and
-     * no site's own name is localhost. The host tests address the server so. */
-    if (ipv4_literal(host, n) || name_eq(host, n, "localhost", 9)) {
+    if (ipv4_literal(host, n)) {
         return true;
     }
-    if (hostname && *hostname) {
-        size_t hn = strlen(hostname);
-        if (name_eq(host, n, hostname, hn)) {
-            return true;
-        }
-        if (n == hn + 6 && name_eq(host, hn, hostname, hn) && name_eq(host + hn, 6, ".local", 6)) {
-            return true;
-        }
+    /* Names a web page cannot get a public DNS server to answer for: a single
+     * label (the LAN's own DNS or search domain resolves it) and .local (only
+     * multicast DNS on this network does). Whoever answers for those is on the
+     * boat's network already and can reach the device without a browser. Not
+     * this device's own name only: the mDNS responder may have renamed it
+     * after a conflict (boat-2.local), and the API must answer to that too. */
+    if (!memchr(host, '.', n) || (n > 6 && name_eq(host + n - 6, 6, ".local", 6))) {
+        return true;
     }
     for (const char *e = extra; e && *e;) {
         e += strspn(e, ", ");

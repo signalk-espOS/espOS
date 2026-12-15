@@ -40,7 +40,7 @@
       "maxLength": 128,
       "pattern": "^[A-Za-z0-9.,: -]*$",
       "title": "Other names for this device",
-      "description": "Without an API key, the web UI and the API answer only when they are addressed by IP, by <hostname>.local or by the hostname: a web page that points its own DNS name at the device is refused. List further names here (comma-separated, e.g. cockpit.fritz.box) if your router gives the device one. Not needed once an API key is set."
+      "description": "Without an API key, the API answers only to an IP address, a one-label name or a .local name: a web page that points its own DNS name at the device is refused. List further names here (comma-separated, e.g. cockpit.fritz.box) if your router gives the device one. Not needed once an API key is set."
     }
   ]
 }

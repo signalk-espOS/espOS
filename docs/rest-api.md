@@ -59,7 +59,7 @@ open ([security.md](security.md)). Otherwise:
 |---|---|---|
 | `401` | `unauthorized` | no or invalid credential, a stale cookie included; carries `WWW-Authenticate: Bearer realm="espOS"` |
 | `403` | `forbidden` | a cookie-authenticated `PUT`/`POST`/`DELETE` whose `Origin` (else `Referer`) host is not the `Host`, or that has neither — Bearer requests skip this |
-| `403` | `forbidden_host` | no key is set (or the setup network is exempt) and `Host` names neither this device's address nor `<hostname>`, `<hostname>.local`, `localhost` or a name in `httpd.allowed_hosts`: a page that pointed its own DNS name at the device ([Security](security.md#addressing-the-device)) |
+| `403` | `forbidden_host` | no key is set (or the setup network is exempt) and `Host` is a public name: not an IP address, a one-label name, a `*.local` name or a name in `httpd.allowed_hosts`: a page that pointed its own DNS name at the device ([Security](security.md#addressing-the-device)) |
 | `403` | `auth_unconfigured` | the build has `CONFIG_ESPOS_HTTPD_AUTH_REQUIRED=y` and no key is set yet; set one from the portal, which is exempt exactly while that is true |
 | `429` | `too_many_attempts` | five wrong keys within 60 s: every key check (login and Bearer, the right key too) answers this for 30 s, `Retry-After` says how long; live cookies keep working |
 

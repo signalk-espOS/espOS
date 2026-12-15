@@ -388,29 +388,6 @@ static uint32_t ipv4_of(const struct sockaddr_storage *ss)
     return a4;
 }
 
-/* The name the device answers to (<hostname>.local), as espos_net set it on
- * its interfaces; read from them so espos_httpd needs no espos_net. */
-static const char *device_hostname(void)
-{
-    static const char *const IFKEYS[] = { "WIFI_STA_DEF", "ETH_DEF", "WIFI_AP_DEF" };
-    const char *name = NULL;
-    esp_netif_t *def = esp_netif_get_default_netif();
-    if (def && esp_netif_get_hostname(def, &name) == ESP_OK && name && *name) {
-        return name;
-    }
-    for (size_t i = 0; i < sizeof(IFKEYS) / sizeof(IFKEYS[0]); i++) {
-        esp_netif_t *n = esp_netif_get_handle_from_ifkey(IFKEYS[i]);
-        if (n && esp_netif_get_hostname(n, &name) == ESP_OK && name && *name) {
-            return name;
-        }
-    }
-    return NULL;
-}
-#else
-static const char *device_hostname(void)
-{
-    return NULL;
-}
 #endif
 
 static bool from_portal(httpd_req_t *req)
@@ -509,10 +486,9 @@ static espos_httpd_auth_verdict_t decide(httpd_req_t *req, espos_httpd_auth_meth
 {
     gathered_t g;
     gather(req, &g);
-    const char *hostname = device_hostname();
     lock();
     if (g.rq.host) {
-        g.rq.host_foreign = !espos_httpd_auth_host_is_device(g.rq.host, hostname, s.allowed_hosts);
+        g.rq.host_foreign = !espos_httpd_auth_host_is_device(g.rq.host, s.allowed_hosts);
     }
     espos_httpd_auth_verdict_t v = espos_httpd_auth_policy_decide(&s.policy, &g.rq, method);
     unlock();
@@ -596,7 +572,7 @@ bool espos_httpd_auth_enforce(httpd_req_t *req)
         ESP_LOGW(TAG, "%s refused: %s", req->uri,
                  v == ESPOS_HTTPD_AUTH_THROTTLED          ? "too many failed keys"
                  : v == ESPOS_HTTPD_AUTH_FORBIDDEN_ORIGIN ? "cross-site request"
-                 : v == ESPOS_HTTPD_AUTH_FORBIDDEN_HOST   ? "Host is not a name of this device (httpd.allowed_hosts)"
+                 : v == ESPOS_HTTPD_AUTH_FORBIDDEN_HOST   ? "Host is a public name (httpd.allowed_hosts)"
                                                           : "no API key configured");
     }
     if (req->content_len > 0) {

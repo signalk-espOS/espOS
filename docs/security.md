@@ -33,10 +33,10 @@ encryption), or the Signal K server, which the device trusts by design.
 ## Addressing the device
 
 A request that needs no key (on a device without one, or on the setup
-network while it is exempt) must still name the device in its `Host`
-header: by an IP address, as `localhost`, as `<hostname>` or
-`<hostname>.local`, or by a name listed in `httpd.allowed_hosts`. Anything
-else gets `403 forbidden_host`.
+network while it is exempt) must name the device in its `Host` header in a
+way no public DNS server answers for: an IP address, a name of one label
+(`localhost`, `boat`), any `*.local` name, or a name listed in
+`httpd.allowed_hosts`. Anything else gets `403 forbidden_host`.
 
 That closes **DNS rebinding**. A web page can point its own name at the
 device's address; the browser then treats the device as the page's own

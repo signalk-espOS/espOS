@@ -476,35 +476,34 @@ TEST_CASE("rebinding: with a key set, Host does not matter", "[auth][host]")
     TEST_ASSERT_EQUAL(ESPOS_HTTPD_AUTH_BEARER, m);
 }
 
-TEST_CASE("host names: addresses, the hostname, .local and the extra list", "[auth][host]")
+TEST_CASE("host names: addresses, local names and the extra list pass, public names do not", "[auth][host]")
 {
-    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device(NULL, "boat", ""));
-    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("", "boat", ""));
-    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("192.168.1.42", NULL, NULL));
-    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("192.168.1.42:8080", NULL, NULL));
-    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("[fe80::1]:80", NULL, NULL));
-    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("localhost:8080", NULL, NULL));
-    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("boat", "boat", NULL));
-    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("Boat.Local", "boat", NULL));
-    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("boat.local.:80", "boat", NULL));
-    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("cockpit.fritz.box", "boat", "x.lan, cockpit.fritz.box"));
-    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("COCKPIT.fritz.box:80", "boat", "cockpit.fritz.box."));
+    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device(NULL, ""));
+    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("", ""));
+    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("192.168.1.42", NULL));
+    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("192.168.1.42:8080", NULL));
+    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("1.2.3.4.", NULL));
+    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("[fe80::1]:80", NULL));
+    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("localhost:8080", NULL));
+    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("boat", NULL));
+    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("Boat.Local", NULL));
+    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("boat-2.local.:80", NULL)); /* renamed after an mDNS conflict */
+    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("cockpit.fritz.box", "x.lan, cockpit.fritz.box"));
+    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("COCKPIT.fritz.box:80", "cockpit.fritz.box."));
 
-    TEST_ASSERT_FALSE(espos_httpd_auth_host_is_device("evil.example", "boat", ""));
-    TEST_ASSERT_FALSE(espos_httpd_auth_host_is_device("boat.evil.example", "boat", NULL));
-    TEST_ASSERT_FALSE(espos_httpd_auth_host_is_device("boat.localx", "boat", NULL));
-    TEST_ASSERT_FALSE(espos_httpd_auth_host_is_device("xboat.local", "boat", NULL));
-    TEST_ASSERT_FALSE(espos_httpd_auth_host_is_device("boat.local", NULL, NULL));
-    TEST_ASSERT_FALSE(espos_httpd_auth_host_is_device("fritz.box", "boat", "cockpit.fritz.box"));
-    TEST_ASSERT_FALSE(espos_httpd_auth_host_is_device("cockpit.fritz.box", "boat", ",,"));
+    TEST_ASSERT_FALSE(espos_httpd_auth_host_is_device("evil.example", ""));
+    TEST_ASSERT_FALSE(espos_httpd_auth_host_is_device("boat.evil.example", NULL));
+    TEST_ASSERT_FALSE(espos_httpd_auth_host_is_device("boat.localx", NULL));
+    TEST_ASSERT_FALSE(espos_httpd_auth_host_is_device("local.evil.example", NULL));
+    TEST_ASSERT_FALSE(espos_httpd_auth_host_is_device(".local", NULL));
+    TEST_ASSERT_FALSE(espos_httpd_auth_host_is_device("fritz.box", "cockpit.fritz.box"));
+    TEST_ASSERT_FALSE(espos_httpd_auth_host_is_device("cockpit.fritz.box", ",,"));
     /* names that only look like addresses: DNS labels may be all digits */
-    TEST_ASSERT_FALSE(espos_httpd_auth_host_is_device("1234", NULL, NULL));
-    TEST_ASSERT_FALSE(espos_httpd_auth_host_is_device("1.2.3", NULL, NULL));
-    TEST_ASSERT_FALSE(espos_httpd_auth_host_is_device("1.2.3.4.evil.example", NULL, NULL));
-    TEST_ASSERT_FALSE(espos_httpd_auth_host_is_device("1.2.3.256", NULL, NULL));
-    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("1.2.3.4.", NULL, NULL));
-    TEST_ASSERT_FALSE(espos_httpd_auth_host_is_device(":80", "boat", NULL));
-    TEST_ASSERT_FALSE(espos_httpd_auth_host_is_device("[fe80::1", NULL, NULL));
+    TEST_ASSERT_FALSE(espos_httpd_auth_host_is_device("1.2.3", NULL));
+    TEST_ASSERT_FALSE(espos_httpd_auth_host_is_device("1.2.3.4.evil.example", NULL));
+    TEST_ASSERT_FALSE(espos_httpd_auth_host_is_device("1.2.3.256", NULL));
+    TEST_ASSERT_FALSE(espos_httpd_auth_host_is_device(":80", NULL));
+    TEST_ASSERT_FALSE(espos_httpd_auth_host_is_device("[fe80::1", NULL));
 }
 
 /* ---------------------------------------------------------------- throttle */

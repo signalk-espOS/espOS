@@ -194,18 +194,20 @@ espos_httpd_auth_verdict_t espos_httpd_auth_policy_decide(espos_httpd_auth_polic
 bool espos_httpd_auth_origin_matches(const char *origin_or_referer, const char *host);
 
 /**
- * Does a Host header name this device? True for an IPv4 or bracketed IPv6
- * literal, for localhost, for `hostname` and `hostname`.local, and for any
- * name in `extra` (comma- or space-separated), each case-insensitively,
- * with or without a port and a trailing dot. True when `host` is missing or empty: a browser
+ * Could a Host header be this device, rather than a site on the internet?
+ * True for an IPv4 or bracketed IPv6 literal, for a name of one label
+ * (`localhost`, `boat`), for any `*.local` name, and for a name in `extra`
+ * (comma- or space-separated), each case-insensitively, with or without a
+ * port and a trailing dot. True when `host` is missing or empty: a browser
  * always sends one, so its absence is not a web page.
  *
  * A request that needs no credential (an open device, the setup network)
  * must pass this. Otherwise a web page can point its own DNS name at the
  * device (DNS rebinding) and, being same-origin with itself, use the whole
- * API with no CORS preflight to stop it.
+ * API with no CORS preflight to stop it. The names accepted are ones no
+ * public DNS server answers for.
  */
-bool espos_httpd_auth_host_is_device(const char *host, const char *hostname, const char *extra);
+bool espos_httpd_auth_host_is_device(const char *host, const char *extra);
 
 const char *espos_httpd_auth_method_str(espos_httpd_auth_method_t m);
 
