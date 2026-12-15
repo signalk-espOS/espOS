@@ -51,7 +51,9 @@ could use the whole API. The `Host` header still carries the page's name,
 and that is what gets refused.
 
 If your router gives the device a DNS name (`cockpit.fritz.box`), add it to
-`httpd.allowed_hosts`, comma-separated, or set an API key: once a key is
+`httpd.allowed_hosts` (empty by default; up to 128 characters of names
+separated by commas or spaces, matched without regard to case, port or a
+trailing dot), or set an API key: once a key is
 set, the key decides and `Host` doesn't matter, because a page has no key
 to present.
 
