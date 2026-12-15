@@ -11,8 +11,9 @@
  * that once a late result of one meets a scan of the other.
  *
  * Should a SCAN_DONE be lost after all, its entry would take the next scan's
- * result; so each entry counts as lost once owed longer than its owner gives
- * up on it, the same window after which that owner lets the other scan.
+ * result; so each entry counts as lost once owed longer than its lost_ms,
+ * which the port sets just below the time after which espos_wifi stops
+ * waiting for that scan and lets the other owner scan.
  */
 
 #include "wifi_scanq.h"
@@ -30,8 +31,7 @@ static void drop(espos_wifi_scanq_t *q, uint8_t i)
     q->n--;
 }
 
-void espos_wifi_scanq_push(espos_wifi_scanq_t *q, espos_wifi_scan_owner_t owner, uint32_t tag, uint32_t now_ms,
-                           uint32_t lost_ms)
+static void expire(espos_wifi_scanq_t *q, uint32_t now_ms)
 {
     for (uint8_t i = 0; i < q->n;) {
         if (now_ms - q->e[i].ms >= q->e[i].lost_ms) {
@@ -40,6 +40,12 @@ void espos_wifi_scanq_push(espos_wifi_scanq_t *q, espos_wifi_scan_owner_t owner,
             i++;
         }
     }
+}
+
+void espos_wifi_scanq_push(espos_wifi_scanq_t *q, espos_wifi_scan_owner_t owner, uint32_t tag, uint32_t now_ms,
+                           uint32_t lost_ms)
+{
+    expire(q, now_ms);
     if (q->n == ESPOS_WIFI_SCANQ_LEN) {
         drop(q, 0);
     }
@@ -53,8 +59,9 @@ void espos_wifi_scanq_unpush(espos_wifi_scanq_t *q)
     }
 }
 
-espos_wifi_scan_owner_t espos_wifi_scanq_pop(espos_wifi_scanq_t *q, uint32_t *tag)
+espos_wifi_scan_owner_t espos_wifi_scanq_pop(espos_wifi_scanq_t *q, uint32_t now_ms, uint32_t *tag)
 {
+    expire(q, now_ms);
     if (!q->n) {
         return ESPOS_WIFI_SCAN_NONE;
     }

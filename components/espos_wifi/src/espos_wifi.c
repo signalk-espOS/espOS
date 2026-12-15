@@ -124,6 +124,7 @@ static struct {
 } s;
 
 static bool scan_running(void);
+static bool band_running(void);
 
 static void lock(void)
 {
@@ -559,7 +560,7 @@ static void drain_all(void)
             /* Only on a connection, and never across a scan of the web UI's. */
             lock();
             bool go = s.sm_ready && s.sm.st.state == ESPOS_WIFI_ST_CONNECTED && !scan_running() &&
-                      !s.band_scanning && s.drv->band_scan;
+                      !band_running() && s.drv->band_scan;
             if (go) {
                 s.band_scanning = true;
                 s.band_scan_ms = s.drv->sm_port->now_ms(NULL);
@@ -870,30 +871,31 @@ static bool scan_running(void)
     return s.scanning && s.drv->sm_port->now_ms(NULL) - s.scan_ms < ESPOS_WIFI_SCAN_STALE_MS;
 }
 
+/* Under the lock. The band scan takes about 120 ms; one still marked running
+ * long after that has lost its result, and must keep neither the setup
+ * portal from listing networks nor the next check from running. By then the
+ * port no longer gives the next result to it (wifi_scanq.c). */
+static bool band_running(void)
+{
+    return s.band_scanning && s.drv->sm_port->now_ms(NULL) - s.band_scan_ms < ESPOS_WIFI_BAND_SCAN_STALE_MS;
+}
+
 esp_err_t espos_wifi_scan_start(void)
 {
     if (!s.lock || !s.drv->scan_start) {
         return ESP_ERR_INVALID_STATE;
     }
     lock();
-    uint32_t now = s.drv->sm_port->now_ms(NULL);
     if (scan_running()) {
         unlock();
         return ESP_OK;
     }
-    if (s.band_scanning) {
-        /* The band scan takes about 120 ms. One still marked running long
-         * after that has lost its result and must not keep the setup portal
-         * from listing networks; by then the port no longer gives the next
-         * result to it (wifi_scanq.c). */
-        if (now - s.band_scan_ms < ESPOS_WIFI_BAND_SCAN_STALE_MS) {
-            unlock();
-            return ESP_ERR_INVALID_STATE;
-        }
-        s.band_scanning = false;
+    if (band_running()) {
+        unlock();
+        return ESP_ERR_INVALID_STATE;
     }
     s.scanning = true;
-    s.scan_ms = now;
+    s.scan_ms = s.drv->sm_port->now_ms(NULL);
     unlock();
     esp_err_t err = s.drv->scan_start();
     if (err != ESP_OK) {
