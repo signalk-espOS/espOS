@@ -204,12 +204,19 @@ static const char s_band_base[] = "ESPOS_WIFI_BAND";
 static atomic_uint s_assoc_channel;
 static atomic_bool s_assoc_pinned;
 static atomic_bool s_attempt_pinned;
-/* Our scan is out: the driver owes it one SCAN_DONE. Scans complete in the
- * order they started (a scan another overrides reports too), so while this
- * is set the next SCAN_DONE is the band check's, not the web UI's. */
-static atomic_bool s_band_scan;
+/* Our scan is out: the driver owes it one SCAN_DONE. Scans report in the
+ * order they started (IDF's Wi-Fi driver guide, WIFI_EVENT_SCAN_DONE: a scan
+ * another overrides reports too), so while this is set the next SCAN_DONE is
+ * the band check's, not the web UI's. */
+enum {
+    BAND_SCAN_NONE,
+    BAND_SCAN_OWED,
+    BAND_SCAN_YIELDING, /* d_scan_start is starting a scan of the web UI's */
+};
+static atomic_int s_band_scan;
 static atomic_uint s_band_scan_ms; /* when it started, hold_now_ms() */
-/* Counts associations ending; a band result from an earlier one is void. */
+/* Moves on with every association, drop and stop: a band result or move
+ * from an earlier association is void. */
 static atomic_uint s_assoc_gen;
 static atomic_uint s_band_scan_gen;
 /* band_move left the 2.4 GHz AP; taken by the next association. */
@@ -542,7 +549,7 @@ static void band_start(uint32_t s)
  * where no band scan of this association can still be running. */
 static void band_scan_abandon(void)
 {
-    if (atomic_exchange(&s_band_scan, false)) {
+    if (atomic_exchange(&s_band_scan, BAND_SCAN_NONE) != BAND_SCAN_NONE) {
         espos_wifi_band_scan_end();
     }
 }
@@ -691,10 +698,10 @@ static esp_err_t d_band_scan(void)
     sc.scan_time.passive = 120;
     atomic_store(&s_band_scan_ms, (unsigned)hold_now_ms());
     atomic_store(&s_band_scan_gen, atomic_load(&s_assoc_gen));
-    atomic_store(&s_band_scan, true);
+    atomic_store(&s_band_scan, BAND_SCAN_OWED);
     esp_err_t err = esp_wifi_scan_start(&sc, false);
     if (err != ESP_OK) {
-        atomic_store(&s_band_scan, false);
+        atomic_store(&s_band_scan, BAND_SCAN_NONE);
         ESP_LOGW(TAG, "5 GHz check: esp_wifi_scan_start: %s", esp_err_to_name(err));
     }
     return err;
@@ -766,6 +773,9 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         }
         band_stop();
         atomic_store(&s_assoc_channel, e->channel);
+#if BAND_RETURN
+        atomic_fetch_add(&s_assoc_gen, 1);
+#endif
         atomic_store(&s_assoc_pinned, atomic_load(&s_attempt_pinned));
         if (atomic_exchange(&s_band_moved, false)) {
             espos_wifi_band_on_move(&s_band);
@@ -820,6 +830,7 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
          * scan of the web UI's nor the next check may wait on it. */
         band_stop();
         band_scan_abandon();
+        atomic_fetch_add(&s_assoc_gen, 1);
 #endif
         /* IDF's handler stops the station's netif, which releases a held
          * lease and clears the address itself: only the hold ends here. */
@@ -834,7 +845,9 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
 #if BAND_RETURN
         band_stop();
         atomic_store(&s_assoc_channel, 0);
+#if BAND_RETURN
         atomic_fetch_add(&s_assoc_gen, 1);
+#endif
 #endif
         if (espos_wifi_fresh_on_disconnected(&s_fresh, reason == WIFI_REASON_ASSOC_LEAVE)) {
             /* Checked before s_disconnect_requested, which a disconnect of the
@@ -882,7 +895,7 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
     case WIFI_EVENT_SCAN_DONE: {
         const wifi_event_sta_scan_done_t *e = data;
 #if BAND_RETURN
-        if (atomic_exchange(&s_band_scan, false)) {
+        if (atomic_exchange(&s_band_scan, BAND_SCAN_NONE) != BAND_SCAN_NONE) {
             band_scan_done(e && e->status == 0);
             break;
         }
@@ -1419,15 +1432,23 @@ static int8_t d_rssi(void)
 static esp_err_t d_scan_start(void)
 {
 #if BAND_RETURN
-    /* espos_wifi lets this scan past a band scan only once that one is
-     * ESPOS_WIFI_BAND_SCAN_STALE_MS old: far longer than it takes, so its
-     * SCAN_DONE is lost, and must not take this scan's. */
-    if (atomic_load(&s_band_scan) &&
-        (unsigned)hold_now_ms() - atomic_load(&s_band_scan_ms) >= ESPOS_WIFI_BAND_SCAN_STALE_MS) {
-        atomic_store(&s_band_scan, false);
-    }
+    /* espos_wifi starts this scan only with no band scan marked running, so
+     * a band scan still owed a SCAN_DONE here is one it gave up on as lost
+     * (ESPOS_WIFI_BAND_SCAN_STALE_MS): once this scan is out, the claim must
+     * not take its result. Its clock decides that, not a second reading of
+     * ours. A SCAN_DONE while this start is under way is still the band
+     * scan's, and a start the driver refuses (it is still scanning) leaves
+     * the claim standing. */
+    int yielding = BAND_SCAN_OWED;
+    bool band_owed = atomic_compare_exchange_strong(&s_band_scan, &yielding, BAND_SCAN_YIELDING);
 #endif
     esp_err_t err = esp_wifi_scan_start(NULL, false);
+#if BAND_RETURN
+    if (band_owed) {
+        yielding = BAND_SCAN_YIELDING;
+        atomic_compare_exchange_strong(&s_band_scan, &yielding, err == ESP_OK ? BAND_SCAN_NONE : BAND_SCAN_OWED);
+    }
+#endif
     if (err == ESP_ERR_WIFI_STATE) {
         return ESP_ERR_INVALID_STATE;
     }
