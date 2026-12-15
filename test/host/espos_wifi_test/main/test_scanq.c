@@ -8,8 +8,8 @@
 #include "unity.h"
 #include "wifi_scanq.h"
 
-#define BAND_LOST 4000u
-#define WEB_LOST  19000u
+#define BAND_LOST ESPOS_WIFI_SCANQ_BAND_LOST_MS
+#define WEB_LOST  ESPOS_WIFI_SCANQ_WEB_LOST_MS
 
 TEST_CASE("each SCAN_DONE goes to the scan that started first", "[scanq]")
 {
@@ -62,6 +62,21 @@ TEST_CASE("a lost SCAN_DONE stops taking later scans' results", "[scanq]")
     TEST_ASSERT_EQUAL(ESPOS_WIFI_SCAN_BAND, espos_wifi_scanq_pop(&q, WEB_LOST, &tag));
     TEST_ASSERT_EQUAL_UINT32(4, tag);
     TEST_ASSERT_EQUAL(ESPOS_WIFI_SCAN_NONE, espos_wifi_scanq_pop(&q, WEB_LOST, NULL));
+}
+
+TEST_CASE("a web UI scan behind another is the older one's to wait for", "[scanq]")
+{
+    espos_wifi_scanq_t q;
+    espos_wifi_scanq_reset(&q);
+    espos_wifi_scanq_push(&q, ESPOS_WIFI_SCAN_WEB, 0, 1000, WEB_LOST);
+    espos_wifi_scanq_push(&q, ESPOS_WIFI_SCAN_WEB, 0, 2000, WEB_LOST);
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_SCAN_WEB, espos_wifi_scanq_pop(&q, 3000, NULL));
+    TEST_ASSERT_TRUE(espos_wifi_scanq_has(&q, ESPOS_WIFI_SCAN_WEB));
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_SCAN_WEB, espos_wifi_scanq_pop(&q, 3000, NULL));
+    TEST_ASSERT_FALSE(espos_wifi_scanq_has(&q, ESPOS_WIFI_SCAN_WEB));
+    /* the windows sit below espos_wifi's, which they must undercut */
+    TEST_ASSERT_LESS_THAN_UINT32(ESPOS_WIFI_BAND_SCAN_STALE_MS, BAND_LOST);
+    TEST_ASSERT_LESS_THAN_UINT32(ESPOS_WIFI_SCAN_STALE_MS, WEB_LOST);
 }
 
 TEST_CASE("a full queue forgets its oldest scan", "[scanq]")

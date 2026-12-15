@@ -193,11 +193,6 @@ static atomic_bool s_attempt_fast;
 static espos_wifi_scanq_t s_scanq;
 static portMUX_TYPE s_scanq_mux = portMUX_INITIALIZER_UNLOCKED;
 
-/* A web UI scan is lost a second before espos_wifi stops waiting for it and
- * lets a band scan run, which must then get its own result; the margin
- * covers the two layers' clocks. */
-#define SCANQ_WEB_LOST_MS (ESPOS_WIFI_SCAN_STALE_MS - 1000u)
-
 static void scanq_push(espos_wifi_scan_owner_t owner, uint32_t tag, uint32_t lost_ms)
 {
     uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
@@ -723,9 +718,7 @@ static esp_err_t d_band_scan(void)
      * the driver's 360 ms would be long for 802.15.4, and one beacon
      * interval (102 ms) with a margin is enough to hear the AP. */
     sc.scan_time.passive = 120;
-    /* Lost a second before espos_wifi lets a web UI scan past it, which must
-     * then get its own result; the margin covers the two layers' clocks. */
-    scanq_push(ESPOS_WIFI_SCAN_BAND, atomic_load(&s_assoc_gen), ESPOS_WIFI_BAND_SCAN_STALE_MS - 1000u);
+    scanq_push(ESPOS_WIFI_SCAN_BAND, atomic_load(&s_assoc_gen), ESPOS_WIFI_SCANQ_BAND_LOST_MS);
     esp_err_t err = esp_wifi_scan_start(&sc, false);
     if (err != ESP_OK) {
         scanq_unpush();
@@ -1461,7 +1454,7 @@ static int8_t d_rssi(void)
 
 static esp_err_t d_scan_start(void)
 {
-    scanq_push(ESPOS_WIFI_SCAN_WEB, 0, SCANQ_WEB_LOST_MS);
+    scanq_push(ESPOS_WIFI_SCAN_WEB, 0, ESPOS_WIFI_SCANQ_WEB_LOST_MS);
     esp_err_t err = esp_wifi_scan_start(NULL, false);
     if (err != ESP_OK) {
         scanq_unpush();

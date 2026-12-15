@@ -20,6 +20,19 @@ typedef enum {
 
 #define ESPOS_WIFI_SCANQ_LEN 4
 
+/* A band scan still marked running this long after it started has lost its
+ * result: espos_wifi lets the web UI's scan and the next check go ahead. */
+#define ESPOS_WIFI_BAND_SCAN_STALE_MS 5000u
+/* The same for a scan of the web UI's: well above a full dual-band scan
+ * (about 8 s with DFS channels scanned passively, longer while the station
+ * connects). */
+#define ESPOS_WIFI_SCAN_STALE_MS 30000u
+/* The port's lost_ms for each: a second below, so that by the time
+ * espos_wifi lets the other owner scan, that scan gets its own result. The
+ * margin covers the two layers' clocks. */
+#define ESPOS_WIFI_SCANQ_BAND_LOST_MS (ESPOS_WIFI_BAND_SCAN_STALE_MS - 1000u)
+#define ESPOS_WIFI_SCANQ_WEB_LOST_MS  (ESPOS_WIFI_SCAN_STALE_MS - 1000u)
+
 typedef struct {
     uint8_t owner;
     uint32_t tag;     /* the owner's, handed back by pop */

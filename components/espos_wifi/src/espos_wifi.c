@@ -868,7 +868,10 @@ esp_err_t espos_wifi_status_json(char **out_json)
  * UI, nor to the band check, which waits for it. */
 static bool scan_running(void)
 {
-    return s.scanning && s.drv->sm_port->now_ms(NULL) - s.scan_ms < ESPOS_WIFI_SCAN_STALE_MS;
+    if (s.scanning && s.drv->sm_port->now_ms(NULL) - s.scan_ms >= ESPOS_WIFI_SCAN_STALE_MS) {
+        s.scanning = false; /* and stays so past a clock wrap */
+    }
+    return s.scanning;
 }
 
 /* Under the lock. The band scan takes about 120 ms; one still marked running
@@ -877,7 +880,10 @@ static bool scan_running(void)
  * port no longer gives the next result to it (wifi_scanq.c). */
 static bool band_running(void)
 {
-    return s.band_scanning && s.drv->sm_port->now_ms(NULL) - s.band_scan_ms < ESPOS_WIFI_BAND_SCAN_STALE_MS;
+    if (s.band_scanning && s.drv->sm_port->now_ms(NULL) - s.band_scan_ms >= ESPOS_WIFI_BAND_SCAN_STALE_MS) {
+        s.band_scanning = false;
+    }
+    return s.band_scanning;
 }
 
 esp_err_t espos_wifi_scan_start(void)
