@@ -46,7 +46,12 @@ TEST_CASE("5 GHz wins while it is within the preference", "[band]")
 TEST_CASE("a move that lands on 2.4 GHz again doubles the wait, capped", "[band]")
 {
     espos_wifi_band_t b = { .base_s = 300 };
-    for (int i = 0; i < 5; i++) {
+    espos_wifi_band_on_move(&b);
+    espos_wifi_band_on_join(&b, 11);
+    espos_wifi_band_on_move(&b);
+    espos_wifi_band_on_join(&b, 11);
+    TEST_ASSERT_EQUAL_UINT32(1200, b.interval_s); /* doubled twice */
+    for (int i = 0; i < 3; i++) {
         espos_wifi_band_on_move(&b);
         espos_wifi_band_on_join(&b, 11);
     }
