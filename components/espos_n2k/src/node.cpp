@@ -6,6 +6,7 @@
 #include <cstring>
 #include <mutex>
 
+#include "espos_cfg_keys.h"
 #include "espos_config.h"
 
 #include "esp_app_desc.h"
@@ -28,7 +29,8 @@ namespace espos_n2k {
 namespace {
 
 constexpr const char* kTag = "n2k_node";
-constexpr const char* kNs = "n2k";
+constexpr const char* kNs = ESPOS_CFG_NS_N2K;
+constexpr TickType_t kStoreRetryTicks = pdMS_TO_TICKS(5000);
 constexpr const char* kNvsNs = "espos_n2k";
 constexpr const char* kNvsAddress = "addr";
 constexpr TickType_t kLoopTicks = pdMS_TO_TICKS(10);
@@ -118,7 +120,8 @@ class Node::Impl : public tNMEA2000::tMsgHandler {
   static void on_config(const char* ns, const char* key, void* arg);
   void loop();
   void apply_settings();
-  void store_instances();
+  bool store_instances(bool log);
+  bool store_instance(const char* key, int32_t value, bool log);
   void publish_state();
   esp_err_t undo_start(esp_err_t err);
 
@@ -145,6 +148,10 @@ class Node::Impl : public tNMEA2000::tMsgHandler {
   std::atomic<uint8_t> device_instance{0};
   std::atomic<uint8_t> system_instance{0};
   std::atomic<uint32_t> frames_dropped{0};
+  // Node task only: an instance change whose save failed, retried until
+  // the store reads again.
+  bool store_pending = false;
+  TickType_t store_retry_at = 0;
 };
 
 // Releases what a failed start() had acquired, so a retry starts clean. The
@@ -179,8 +186,8 @@ void Node::Impl::on_config(const char* ns, const char*, void* arg) {
 // instance; it does so on every call, so it is called only on a change.
 void Node::Impl::apply_settings() {
   int32_t di = 0, si = 0;
-  espos_config_get_i32(kNs, "device_instance", &di);
-  espos_config_get_i32(kNs, "system_instance", &si);
+  espos_config_get_i32(kNs, ESPOS_CFG_N2K_DEVICE_INSTANCE, &di);
+  espos_config_get_i32(kNs, ESPOS_CFG_N2K_SYSTEM_INSTANCE, &si);
   const tNMEA2000::tDeviceInformation cur = bus.GetDeviceInformation();
   if (cur.GetDeviceInstance() == di && cur.GetSystemInstance() == si) return;
   const auto inst = static_cast<uint8_t>(di);
@@ -191,17 +198,27 @@ void Node::Impl::apply_settings() {
 
 // NAME -> settings: an MFD that set the instance through a group function
 // changed the library's copy, and the next boot must come up with it.
-void Node::Impl::store_instances() {
+// A setting that cannot be read is not written: the library may hold the
+// default it got from that failed read at start, and writing it back would
+// replace the stored instance for good. The loop tries again later.
+bool Node::Impl::store_instances(bool log) {
   const tNMEA2000::tDeviceInformation di = bus.GetDeviceInformation();
+  const bool d = store_instance(ESPOS_CFG_N2K_DEVICE_INSTANCE,
+                                di.GetDeviceInstance(), log);
+  const bool s = store_instance(ESPOS_CFG_N2K_SYSTEM_INSTANCE,
+                                di.GetSystemInstance(), log);
+  return d && s;
+}
+
+bool Node::Impl::store_instance(const char* key, int32_t value, bool log) {
   int32_t cur = -1;
-  if (espos_config_get_i32(kNs, "device_instance", &cur) != ESP_OK ||
-      cur != di.GetDeviceInstance()) {
-    espos_config_set_i32(kNs, "device_instance", di.GetDeviceInstance());
+  esp_err_t err = espos_config_get_i32(kNs, key, &cur);
+  if (err == ESP_OK && cur != value)
+    err = espos_config_set_i32(kNs, key, value);
+  if (err != ESP_OK && log) {
+    ESP_LOGW(kTag, "%s not saved (%s); retrying", key, esp_err_to_name(err));
   }
-  if (espos_config_get_i32(kNs, "system_instance", &cur) != ESP_OK ||
-      cur != di.GetSystemInstance()) {
-    espos_config_set_i32(kNs, "system_instance", di.GetSystemInstance());
-  }
+  return err == ESP_OK;
 }
 
 void Node::Impl::publish_state() {
@@ -251,11 +268,18 @@ void Node::Impl::loop() {
       const uint8_t di = device_instance.load(), si = system_instance.load();
       publish_state();
       if (device_instance.load() != di || system_instance.load() != si) {
-        store_instances();
+        store_pending = !store_instances(true);
+        store_retry_at = xTaskGetTickCount() + kStoreRetryTicks;
         ESP_LOGI(kTag, "device instance %u, system instance %u",
                  (unsigned)device_instance.load(),
                  (unsigned)system_instance.load());
       }
+    }
+
+    if (store_pending &&
+        static_cast<int32_t>(xTaskGetTickCount() - store_retry_at) >= 0) {
+      store_pending = !store_instances(false);
+      store_retry_at = xTaskGetTickCount() + kStoreRetryTicks;
     }
 
     const uint8_t src = bus.GetN2kSource();
