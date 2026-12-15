@@ -292,13 +292,21 @@ espos_httpd_auth_verdict_t espos_httpd_auth_policy_decide(espos_httpd_auth_polic
     espos_httpd_auth_method_t m = ESPOS_HTTPD_AUTH_NONE;
     espos_httpd_auth_verdict_t v;
     if (rq->from_portal && portal_exempt(p)) {
-        m = ESPOS_HTTPD_AUTH_PORTAL;
-        v = ESPOS_HTTPD_AUTH_ALLOW;
+        /* No credential stands between this request and the API, so the
+         * page that sent it must be the device's own (DNS rebinding). */
+        if (rq->host_foreign) {
+            v = ESPOS_HTTPD_AUTH_FORBIDDEN_HOST;
+        } else {
+            m = ESPOS_HTTPD_AUTH_PORTAL;
+            v = ESPOS_HTTPD_AUTH_ALLOW;
+        }
     } else if (!espos_httpd_auth_policy_configured(p)) {
         /* Open device. A stray Bearer header is not judged: the designer
          * configured with a key must keep working against a device that
          * has none yet. */
-        v = p->require_key ? ESPOS_HTTPD_AUTH_UNCONFIGURED : ESPOS_HTTPD_AUTH_ALLOW;
+        v = p->require_key     ? ESPOS_HTTPD_AUTH_UNCONFIGURED
+            : rq->host_foreign ? ESPOS_HTTPD_AUTH_FORBIDDEN_HOST
+                               : ESPOS_HTTPD_AUTH_ALLOW;
     } else if (rq->bearer) {
         v = espos_httpd_auth_policy_check_key(p, rq->bearer);
         if (v == ESPOS_HTTPD_AUTH_ALLOW) {
@@ -319,6 +327,19 @@ espos_httpd_auth_verdict_t espos_httpd_auth_policy_decide(espos_httpd_auth_polic
         *method = m;
     }
     return v;
+}
+
+static bool name_eq(const char *a, size_t alen, const char *b, size_t blen)
+{
+    if (alen != blen) {
+        return false;
+    }
+    for (size_t i = 0; i < alen; i++) {
+        if (tolower((unsigned char)a[i]) != tolower((unsigned char)b[i])) {
+            return false;
+        }
+    }
+    return true;
 }
 
 /* [start, start+len) of an authority, with a default ":80" dropped. */
@@ -343,15 +364,72 @@ bool espos_httpd_auth_origin_matches(const char *origin_or_referer, const char *
     size_t alen, blen;
     authority(origin_or_referer, &a, &alen);
     authority(host, &b, &blen);
-    if (alen == 0 || alen != blen) {
-        return false;
-    }
-    for (size_t i = 0; i < alen; i++) {
-        if (tolower((unsigned char)a[i]) != tolower((unsigned char)b[i])) {
+    return alen != 0 && name_eq(a, alen, b, blen);
+}
+
+/* Four dot-separated decimal parts of 0..255. A name of digits alone is not
+ * one: a DNS label may be all digits, and an attacker chooses the name. */
+static bool ipv4_literal(const char *s, size_t n)
+{
+    unsigned parts = 0, val = 0, digits = 0;
+    for (size_t i = 0; i <= n; i++) {
+        if (i == n || s[i] == '.') {
+            if (digits == 0 || val > 255) {
+                return false;
+            }
+            parts++;
+            val = 0;
+            digits = 0;
+        } else if (isdigit((unsigned char)s[i]) && digits < 3) {
+            val = val * 10 + (unsigned)(s[i] - '0');
+            digits++;
+        } else {
             return false;
         }
     }
-    return true;
+    return parts == 4;
+}
+
+bool espos_httpd_auth_host_is_device(const char *host, const char *hostname, const char *extra)
+{
+    if (!host || !*host) {
+        return true;
+    }
+    if (host[0] == '[') {
+        /* An IPv6 literal: a page cannot rebind a name that is no name. */
+        return strchr(host, ']') != NULL;
+    }
+    size_t n = strcspn(host, ":");
+    if (n > 0 && host[n - 1] == '.') {
+        n--;
+    }
+    if (n == 0) {
+        return false;
+    }
+    /* localhost too: a page can only make a browser send its own name, and
+     * no site's own name is localhost. The host tests address the server so. */
+    if (ipv4_literal(host, n) || name_eq(host, n, "localhost", 9)) {
+        return true;
+    }
+    if (hostname && *hostname) {
+        size_t hn = strlen(hostname);
+        if (name_eq(host, n, hostname, hn)) {
+            return true;
+        }
+        if (n == hn + 6 && name_eq(host, hn, hostname, hn) && name_eq(host + hn, 6, ".local", 6)) {
+            return true;
+        }
+    }
+    for (const char *e = extra; e && *e;) {
+        e += strspn(e, ", ");
+        size_t en = strcspn(e, ", ");
+        size_t cmp = en > 0 && e[en - 1] == '.' ? en - 1 : en;
+        if (cmp > 0 && name_eq(host, n, e, cmp)) {
+            return true;
+        }
+        e += en;
+    }
+    return false;
 }
 
 const char *espos_httpd_auth_method_str(espos_httpd_auth_method_t m)

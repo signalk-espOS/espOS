@@ -671,6 +671,36 @@ class ApiTests(unittest.TestCase):
         st, _, _, _ = req("GET", "/api/v1/system/ping")
         self.assertEqual(st, 200)
 
+    def test_17_open_device_refuses_a_foreign_host(self):
+        # DNS rebinding (docs/security.md "Addressing the device"): a page that
+        # points its own name at an open device is same-origin with itself, so
+        # only the Host header shows that it is not the device's own page.
+        evil = {"Host": "evil.example"}
+        for method, path, body in (("GET", "/api/v1/config", None),
+                                   ("PUT", "/api/v1/config", {"app": {"label": "rebound"}}),
+                                   ("POST", "/api/v1/system/reboot", {})):
+            st, _, _, js = req(method, path, body, headers=evil)
+            self.assertEqual(st, 403, (method, path, js))
+            self.assertEqual(js["error"], "forbidden_host")
+        # public routes are not the API: the UI and its login still load
+        st, _, _, _ = req("GET", "/api/v1/system/ping", headers=evil)
+        self.assertEqual(st, 200)
+        for host in (f"127.0.0.1:{PORT}", "localhost", "[::1]"):
+            st, _, _, _ = req("GET", "/api/v1/config?ns=app", headers={"Host": host})
+            self.assertEqual(st, 200, host)
+        # a name the router gives the device can be listed
+        st, _, _, js = req("PUT", "/api/v1/config", {"httpd": {"allowed_hosts": "cockpit.fritz.box"}})
+        self.assertEqual(st, 200, js)
+        try:
+            st, _, _, _ = req("GET", "/api/v1/config?ns=app", headers={"Host": "Cockpit.Fritz.Box:80"})
+            self.assertEqual(st, 200)
+            st, _, _, _ = req("GET", "/api/v1/config?ns=app", headers=evil)
+            self.assertEqual(st, 403)
+        finally:
+            req("PUT", "/api/v1/config", {"httpd": {"allowed_hosts": ""}})
+        _, _, _, cfg = req("GET", "/api/v1/config?ns=app")
+        self.assertNotEqual(cfg["app"].get("label"), "rebound")
+
 
 # ------------------------------------------------------------ authentication
 
@@ -802,7 +832,7 @@ class AuthTests(unittest.TestCase):
         waited for, and either way the connection closes (docs/rest-api.md "Authentication")."""
         body = b'{"app":{"label":"nope"}}'
         with socket.create_connection(("127.0.0.1", PORT), timeout=5) as s:
-            s.sendall(b"PUT /api/v1/config HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+            s.sendall(b"PUT /api/v1/config HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"
                       b"Content-Length: %d\r\n\r\n" % len(body) + body)
             data, _ = self.read_until_closed(s, 5)
         head = data.split(b"\r\n\r\n", 1)[0].decode()
@@ -810,7 +840,7 @@ class AuthTests(unittest.TestCase):
         self.assertIn("connection: close", head.lower())
         # a body that never arrives in full
         with socket.create_connection(("127.0.0.1", PORT), timeout=5) as s:
-            s.sendall(b"PUT /api/v1/config HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+            s.sendall(b"PUT /api/v1/config HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"
                       b"Content-Length: 100000\r\n\r\n{\"app\":")
             start = time.time()
             st, _, _, _ = req("GET", "/api/v1/system/ping")
@@ -826,6 +856,11 @@ class AuthTests(unittest.TestCase):
     def test_03_bearer(self):
         st, _, _, js = req("GET", "/api/v1/config", headers=self.BEARER)
         self.assertEqual(st, 200)
+        # with a key, the key decides: a name the device is not told about works
+        st, _, _, js = req("GET", "/api/v1/config", headers={**self.BEARER, "Host": "boat.example"})
+        self.assertEqual(st, 200)
+        st, _, _, js = req("GET", "/api/v1/config", headers={"Host": "boat.example"})
+        self.assertEqual(st, 401)
         st, _, _, js = req("GET", "/api/v1/auth/status", headers=self.BEARER)
         self.assertEqual((js["authenticated"], js["method"]), (True, "bearer"))
         # a state change with Bearer needs no Origin: it is not a browser credential
@@ -1381,7 +1416,7 @@ class SseReader:
     def __init__(self, path="/api/v1/events", timeout=5.0, headers=None):
         self.sock = socket.create_connection(("127.0.0.1", PORT), timeout=timeout)
         extra = "".join(f"{k}: {v}\r\n" for k, v in (headers or {}).items())
-        self.sock.sendall(f"GET {path} HTTP/1.1\r\nHost: x\r\nAccept: text/event-stream\r\n{extra}\r\n".encode())
+        self.sock.sendall(f"GET {path} HTTP/1.1\r\nHost: localhost\r\nAccept: text/event-stream\r\n{extra}\r\n".encode())
         self.buf = b""
         # headers
         while b"\r\n\r\n" not in self.buf:

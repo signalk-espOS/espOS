@@ -74,6 +74,7 @@ typedef enum {
     ESPOS_HTTPD_AUTH_FORBIDDEN_ORIGIN = 2, /* 403: cookie session, state change, Origin does not match Host */
     ESPOS_HTTPD_AUTH_UNCONFIGURED = 3,     /* 403: the build requires a key and none is configured */
     ESPOS_HTTPD_AUTH_THROTTLED = 4,        /* 429: too many failed key checks */
+    ESPOS_HTTPD_AUTH_FORBIDDEN_HOST = 5,   /* 403: allowed without a credential, but Host names another site */
     ESPOS_HTTPD_AUTH_VERDICT_MAX
 } espos_httpd_auth_verdict_t;
 
@@ -99,7 +100,8 @@ typedef struct {
     const char *host;       /* the Host header */
     const char *origin;     /* the Origin header, else the Referer header */
     bool state_changing;    /* anything but GET, HEAD and OPTIONS */
-    bool from_portal;       /* the local socket address is the soft-AP's */
+    bool from_portal;       /* the local socket address is the soft-AP's, and so is the peer's network */
+    bool host_foreign;      /* Host names neither this device nor an address: espos_httpd_auth_host_is_device() */
 } espos_httpd_auth_request_t;
 
 typedef struct espos_httpd_auth_policy {
@@ -190,6 +192,20 @@ espos_httpd_auth_verdict_t espos_httpd_auth_policy_decide(espos_httpd_auth_polic
  * request without one is not a browser doing what its user meant.
  */
 bool espos_httpd_auth_origin_matches(const char *origin_or_referer, const char *host);
+
+/**
+ * Does a Host header name this device? True for an IPv4 or bracketed IPv6
+ * literal, for localhost, for `hostname` and `hostname`.local, and for any
+ * name in `extra` (comma- or space-separated), each case-insensitively,
+ * with or without a port and a trailing dot. True when `host` is missing or empty: a browser
+ * always sends one, so its absence is not a web page.
+ *
+ * A request that needs no credential (an open device, the setup network)
+ * must pass this. Otherwise a web page can point its own DNS name at the
+ * device (DNS rebinding) and, being same-origin with itself, use the whole
+ * API with no CORS preflight to stop it.
+ */
+bool espos_httpd_auth_host_is_device(const char *host, const char *hostname, const char *extra);
 
 const char *espos_httpd_auth_method_str(espos_httpd_auth_method_t m);
 

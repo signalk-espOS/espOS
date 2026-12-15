@@ -77,8 +77,11 @@ static const char *TAG = "espos_auth";
 /* scheme + host + port; a Referer is cut here too — only its authority matters */
 #define ORIGIN_MAX 112
 
+#define HOSTS_MAX 129 /* httpd.allowed_hosts maxLength + NUL */
+
 static struct {
     SemaphoreHandle_t lock;
+    char allowed_hosts[HOSTS_MAX];
     espos_httpd_auth_policy_t policy;
     espos_httpd_auth_session_t sessions[CONFIG_ESPOS_HTTPD_MAX_SESSIONS];
 } s;
@@ -134,6 +137,15 @@ static void load_key(void)
     } else {
         ESP_LOGI(TAG, "API key set: protected endpoints need Bearer or a login");
     }
+}
+
+static void load_hosts(void)
+{
+    char hosts[HOSTS_MAX] = { 0 };
+    (void)espos_config_get_str(ESPOS_CFG_NS_HTTPD, ESPOS_CFG_HTTPD_ALLOWED_HOSTS, hosts, sizeof(hosts), NULL);
+    lock();
+    memcpy(s.allowed_hosts, hosts, sizeof(hosts));
+    unlock();
 }
 
 static void load_ttl(void)
@@ -315,6 +327,7 @@ esp_err_t espos_httpd_auth_init(void)
     }
     load_key();
     load_ttl();
+    load_hosts();
 #if RECOVERY
     /* After load_key(), which is what decides whether counting applies. */
     recovery_boot_check();
@@ -331,6 +344,8 @@ void espos_httpd_auth_config_changed(const char *ns, const char *key)
         load_key();
     } else if (strcmp(key, ESPOS_CFG_HTTPD_SESSION_TTL_S) == 0) {
         load_ttl();
+    } else if (strcmp(key, ESPOS_CFG_HTTPD_ALLOWED_HOSTS) == 0) {
+        load_hosts();
     }
 }
 
@@ -352,6 +367,52 @@ bool espos_httpd_auth_required(void)
  * does not depend on espos_wifi; a firmware without a portal has no such
  * netif and the exemption never applies. Off on the host: the harness must
  * see the real refusals. */
+#if !CONFIG_IDF_TARGET_LINUX
+/* The IPv4 address of a socket address, 0 when it has none. */
+static uint32_t ipv4_of(const struct sockaddr_storage *ss)
+{
+    uint32_t a4 = 0;
+    if (ss->ss_family == AF_INET) {
+        a4 = ((const struct sockaddr_in *)ss)->sin_addr.s_addr;
+    }
+#if CONFIG_LWIP_IPV6
+    else if (ss->ss_family == AF_INET6) {
+        /* The listening socket is dual-stack; a v4 peer shows as ::ffff:a.b.c.d. */
+        const uint8_t *a = ((const struct sockaddr_in6 *)ss)->sin6_addr.s6_addr;
+        static const uint8_t mapped[12] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff };
+        if (memcmp(a, mapped, sizeof(mapped)) == 0) {
+            memcpy(&a4, a + 12, 4);
+        }
+    }
+#endif
+    return a4;
+}
+
+/* The name the device answers to (<hostname>.local), as espos_net set it on
+ * its interfaces; read from them so espos_httpd needs no espos_net. */
+static const char *device_hostname(void)
+{
+    static const char *const IFKEYS[] = { "WIFI_STA_DEF", "ETH_DEF", "WIFI_AP_DEF" };
+    const char *name = NULL;
+    esp_netif_t *def = esp_netif_get_default_netif();
+    if (def && esp_netif_get_hostname(def, &name) == ESP_OK && name && *name) {
+        return name;
+    }
+    for (size_t i = 0; i < sizeof(IFKEYS) / sizeof(IFKEYS[0]); i++) {
+        esp_netif_t *n = esp_netif_get_handle_from_ifkey(IFKEYS[i]);
+        if (n && esp_netif_get_hostname(n, &name) == ESP_OK && name && *name) {
+            return name;
+        }
+    }
+    return NULL;
+}
+#else
+static const char *device_hostname(void)
+{
+    return NULL;
+}
+#endif
+
 static bool from_portal(httpd_req_t *req)
 {
 #if CONFIG_IDF_TARGET_LINUX
@@ -372,21 +433,23 @@ static bool from_portal(httpd_req_t *req)
     if (fd < 0 || getsockname(fd, (struct sockaddr *)&ss, &len) != 0) {
         return false;
     }
-    uint32_t local = 0;
-    if (ss.ss_family == AF_INET) {
-        local = ((struct sockaddr_in *)&ss)->sin_addr.s_addr;
+    uint32_t local = ipv4_of(&ss);
+    if (local == 0 || local != info.ip.addr) {
+        return false;
     }
-#if CONFIG_LWIP_IPV6
-    else if (ss.ss_family == AF_INET6) {
-        /* The listening socket is dual-stack; a v4 peer shows as ::ffff:a.b.c.d. */
-        const uint8_t *a = ((struct sockaddr_in6 *)&ss)->sin6_addr.s6_addr;
-        static const uint8_t mapped[12] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff };
-        if (memcmp(a, mapped, sizeof(mapped)) == 0) {
-            memcpy(&local, a + 12, 4);
-        }
+    /* The local address alone does not say which interface a request came
+     * in on. lwIP takes a packet addressed to any of the device's own
+     * addresses on every interface (the weak host model), so a machine on
+     * the station network or Ethernet that routes the AP address via the
+     * device lands here too. Its own address is not on the AP's network,
+     * and one that claims to be gets its answers sent out over the AP, so
+     * the TCP handshake never completes for it. */
+    len = sizeof(ss);
+    if (getpeername(fd, (struct sockaddr *)&ss, &len) != 0) {
+        return false;
     }
-#endif
-    return local != 0 && local == info.ip.addr;
+    uint32_t peer = ipv4_of(&ss);
+    return peer != 0 && info.netmask.addr != 0 && (peer & info.netmask.addr) == (info.ip.addr & info.netmask.addr);
 #endif
 }
 
@@ -423,10 +486,15 @@ static void gather(httpd_req_t *req, gathered_t *g)
     if (httpd_req_get_cookie_val(req, COOKIE_NAME, g->sid, &n) == ESP_OK) {
         g->rq.cookie_sid = g->sid;
     }
+    /* A Host too long for the buffer is no name of this device's. */
+    err = httpd_req_get_hdr_value_str(req, "Host", g->host, sizeof(g->host));
+    if (err == ESP_OK) {
+        g->rq.host = g->host;
+    }
+    if (err == ESP_ERR_HTTPD_RESULT_TRUNC) {
+        g->rq.host_foreign = true;
+    }
     if (g->rq.state_changing) {
-        if (httpd_req_get_hdr_value_str(req, "Host", g->host, sizeof(g->host)) == ESP_OK) {
-            g->rq.host = g->host;
-        }
         err = httpd_req_get_hdr_value_str(req, "Origin", g->origin, sizeof(g->origin));
         if (err != ESP_OK && err != ESP_ERR_HTTPD_RESULT_TRUNC) {
             err = httpd_req_get_hdr_value_str(req, "Referer", g->origin, sizeof(g->origin));
@@ -441,7 +509,11 @@ static espos_httpd_auth_verdict_t decide(httpd_req_t *req, espos_httpd_auth_meth
 {
     gathered_t g;
     gather(req, &g);
+    const char *hostname = device_hostname();
     lock();
+    if (g.rq.host) {
+        g.rq.host_foreign = !espos_httpd_auth_host_is_device(g.rq.host, hostname, s.allowed_hosts);
+    }
     espos_httpd_auth_verdict_t v = espos_httpd_auth_policy_decide(&s.policy, &g.rq, method);
     unlock();
     return v;
@@ -457,6 +529,10 @@ static esp_err_t send_verdict(httpd_req_t *req, espos_httpd_auth_verdict_t v)
     case ESPOS_HTTPD_AUTH_FORBIDDEN_ORIGIN:
         return espos_httpd_send_error(req, "403 Forbidden", "forbidden",
                                       "cross-site request: Origin does not match Host");
+    case ESPOS_HTTPD_AUTH_FORBIDDEN_HOST:
+        return espos_httpd_send_error(req, "403 Forbidden", "forbidden_host",
+                                      "address the device by IP or <hostname>.local, add the name to "
+                                      "httpd.allowed_hosts, or set httpd.api_key");
     case ESPOS_HTTPD_AUTH_UNCONFIGURED:
         return espos_httpd_send_error(req, "403 Forbidden", "auth_unconfigured",
                                       "this build requires an API key and none is set; set httpd.api_key from the setup portal");
@@ -520,6 +596,7 @@ bool espos_httpd_auth_enforce(httpd_req_t *req)
         ESP_LOGW(TAG, "%s refused: %s", req->uri,
                  v == ESPOS_HTTPD_AUTH_THROTTLED          ? "too many failed keys"
                  : v == ESPOS_HTTPD_AUTH_FORBIDDEN_ORIGIN ? "cross-site request"
+                 : v == ESPOS_HTTPD_AUTH_FORBIDDEN_HOST   ? "Host is not a name of this device (httpd.allowed_hosts)"
                                                           : "no API key configured");
     }
     if (req->content_len > 0) {
