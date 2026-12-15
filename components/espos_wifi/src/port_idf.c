@@ -530,6 +530,16 @@ static void band_start(uint32_t s)
     }
 }
 
+/* A band scan whose SCAN_DONE never came (the link went, or the driver
+ * dropped it) must not block the web UI's scans or the next check. Called
+ * where no band scan of this association can still be running. */
+static void band_scan_abandon(void)
+{
+    if (atomic_exchange(&s_band_scan, false)) {
+        espos_wifi_band_scan_end();
+    }
+}
+
 /* Is there a 5 GHz AP of this network to look for? */
 static bool band_probe_ready(void)
 {
@@ -541,6 +551,7 @@ static bool band_probe_ready(void)
  * station is on 2.4 GHz and 5 GHz is worth looking for. */
 static void band_arm(void)
 {
+    band_scan_abandon();
     uint8_t ch = (uint8_t)atomic_load(&s_assoc_channel);
     uint32_t next = espos_wifi_band_next_check_s(&s_band, ch, BAND_PREF, true);
     if (next == 0) {
@@ -576,6 +587,7 @@ static void on_band_timer(void *arg, esp_event_base_t base, int32_t id, void *da
     (void)base;
     (void)id;
     (void)data;
+    band_scan_abandon(); /* the last one is minutes old */
     uint8_t ch = (uint8_t)atomic_load(&s_assoc_channel);
     uint32_t next = espos_wifi_band_next_check_s(&s_band, ch, BAND_PREF, false);
     if (next == 0 || !band_probe_ready()) {
@@ -655,6 +667,10 @@ static esp_err_t d_band_scan(void)
     sc.scan_type = WIFI_SCAN_TYPE_ACTIVE;
     sc.scan_time.active.min = 0;
     sc.scan_time.active.max = 100;
+    /* DFS channels (52-144) are scanned passively whatever scan_type says;
+     * the driver's 360 ms would be long for 802.15.4, and one beacon
+     * interval (102 ms) with a margin is enough to hear the AP. */
+    sc.scan_time.passive = 120;
     atomic_store(&s_band_scan, true);
     esp_err_t err = esp_wifi_scan_start(&sc, false);
     if (err != ESP_OK) {
@@ -777,9 +793,7 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         /* A stop may end the band scan without a SCAN_DONE: neither a later
          * scan of the web UI's nor the next check may wait on it. */
         band_stop();
-        if (atomic_exchange(&s_band_scan, false)) {
-            espos_wifi_band_scan_end();
-        }
+        band_scan_abandon();
 #endif
         /* IDF's handler stops the station's netif, which releases a held
          * lease and clears the address itself: only the hold ends here. */

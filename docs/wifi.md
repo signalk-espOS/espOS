@@ -119,8 +119,8 @@ Zigbee or Thread channel (espos-zigbee-coordinator #49). So while the station
 is on 2.4 GHz and its network was last joined on 5 GHz since power-on, it
 scans that one 5 GHz channel for the same SSID, 30 s after the join and then
 every `CONFIG_ESPOS_WIFI_BAND_RETURN_S` (300 s by default, 0 turns it off).
-The scan is active and lasts about 100 ms, so 802.15.4 loses the radio only
-that long. When the access point is back within the preference, the station
+The scan lasts about 100 ms (120 ms on a DFS channel, which is scanned
+passively), so 802.15.4 loses the radio only that long. When the access point is back within the preference, the station
 leaves the 2.4 GHz one and joins it. The address hold
 ([Short drops](#short-drops)) treats that like any drop, so the address and
 the connections on it stay; with `CONFIG_ESPOS_WIFI_KEEP_IP_S` at 0 they end

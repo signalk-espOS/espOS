@@ -710,7 +710,9 @@ means the policy decides.
 ### `POST /wifi/scan` — M2 · protected
 
 Starts an asynchronous scan. `202 {"status": "scanning"}`; `409 busy` if
-the driver cannot scan right now. Requires the JSON content type.
+the driver cannot scan right now, or for the moment the station is checking
+whether its 5 GHz access point is back ([wifi.md](wifi.md#two-bands)).
+Requires the JSON content type.
 
 ### `GET /wifi/scan` — M2 · protected
 
