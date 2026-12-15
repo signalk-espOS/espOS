@@ -499,6 +499,8 @@ TEST_CASE("host names: addresses, local names and the extra list pass, public na
     TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("boat-2.local.:80", NULL)); /* renamed after an mDNS conflict */
     TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("cockpit.fritz.box", "x.lan, cockpit.fritz.box"));
     TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("COCKPIT.fritz.box:80", "cockpit.fritz.box."));
+    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("bridge.example:8080", "bridge.example:8080"));
+    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("bridge.example", "x.lan,bridge.example.:80"));
 
     TEST_ASSERT_FALSE(espos_httpd_auth_host_is_device("evil.example", ""));
     TEST_ASSERT_FALSE(espos_httpd_auth_host_is_device("boat.evil.example", NULL));

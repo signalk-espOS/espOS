@@ -418,7 +418,14 @@ bool espos_httpd_auth_host_is_device(const char *host, const char *extra)
     for (const char *e = extra; e && *e;) {
         e += strspn(e, ", ");
         size_t en = strcspn(e, ", ");
-        size_t cmp = en > 0 && e[en - 1] == '.' ? en - 1 : en;
+        /* An entry may carry a port, as Host does; the name is what counts. */
+        size_t cmp = 0;
+        while (cmp < en && e[cmp] != ':') {
+            cmp++;
+        }
+        if (cmp > 0 && e[cmp - 1] == '.') {
+            cmp--;
+        }
         if (cmp > 0 && name_eq(host, n, e, cmp)) {
             return true;
         }
