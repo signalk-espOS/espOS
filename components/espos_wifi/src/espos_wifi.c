@@ -582,6 +582,7 @@ static void drain_all(void)
         case ACT_DEINIT: {
             esp_err_t e = s.drv->deinit ? s.drv->deinit() : ESP_OK;
             lock();
+            s.band_scanning = false; /* a scan the stop cut short reports nothing */
             s.stop_err = e;
             s.stop_done = s.stop_seq;
             s.stopping = false;

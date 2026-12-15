@@ -668,14 +668,20 @@ static esp_err_t d_band_scan(void)
  * The drop is not one of ours to the address hold, so the address and the
  * TCP connections on it are kept through the switch, and the state machine
  * reconnects at once, through the remembered AP, which is now the 5 GHz one.
- * Should that refuse the station, the fast attempts run out and a scan of
- * all channels decides as at any other drop. */
+ * It gets that one attempt, never given back: should the AP refuse the
+ * station, a scan of all channels decides as at any other drop, well within
+ * the hold, instead of retrying the refusing AP until the hold runs out. */
 static esp_err_t d_band_move(void)
 {
     espos_wifi_last_ap_store(&s_last_ap, s_band_target.ssid, s_band_target.bssid, s_band_target.channel,
                              BAND_PREF);
-    atomic_store(&s_fast_attempts_left, FAST_RECONNECT_ATTEMPTS);
+    atomic_store(&s_fast_attempts_left, 1);
     atomic_store(&s_band_moved, true);
+    /* ACT_BAND_MOVE runs only while no disconnect of the state machine's is
+     * queued, so a marker still set is from one whose echo never came, and
+     * would swallow this drop's echo: the state machine would never hear of
+     * the drop and never reconnect. */
+    atomic_store(&s_disconnect_requested, false);
     esp_err_t err = esp_wifi_disconnect();
     if (err != ESP_OK) {
         atomic_store(&s_band_moved, false);
@@ -767,6 +773,14 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         break;
     }
     case WIFI_EVENT_STA_STOP:
+#if BAND_RETURN
+        /* A stop may end the band scan without a SCAN_DONE: neither a later
+         * scan of the web UI's nor the next check may wait on it. */
+        band_stop();
+        if (atomic_exchange(&s_band_scan, false)) {
+            espos_wifi_band_scan_end();
+        }
+#endif
         /* IDF's handler stops the station's netif, which releases a held
          * lease and clears the address itself: only the hold ends here. */
         if (espos_wifi_hold_on_stop(&s_hold)) {
@@ -811,7 +825,13 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
          * retries it at once whatever it is told. The refund comes before the
          * state machine hears of the failure, so its next attempt sees it. */
         bool held = atomic_load(&s_holding);
-        if (espos_wifi_last_ap_refund(reason, atomic_exchange(&s_attempt_fast, false), held) &&
+#if BAND_RETURN
+        /* the move's one attempt is not given back (d_band_move) */
+        bool refundable = !atomic_load(&s_band_moved);
+#else
+        bool refundable = true;
+#endif
+        if (espos_wifi_last_ap_refund(reason, atomic_exchange(&s_attempt_fast, false), held) && refundable &&
             atomic_load(&s_fast_attempts_left) < FAST_RECONNECT_ATTEMPTS) {
             atomic_fetch_add(&s_fast_attempts_left, 1);
         }
