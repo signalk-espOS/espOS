@@ -22,6 +22,7 @@
  * not survive one.
  */
 #include <fcntl.h>
+#include <stdatomic.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/socket.h>
@@ -86,6 +87,28 @@ static struct {
     espos_httpd_auth_session_t sessions[CONFIG_ESPOS_HTTPD_MAX_SESSIONS];
 } s;
 
+/* Settings whose last read failed. A config write that changes nothing
+ * notifies no one, so requests retry them instead, at most every
+ * RELOAD_RETRY_S. Changed only under the lock, so the bits match the last
+ * read; decide() peeks without it. */
+enum { RELOAD_KEY = 1u << 0,
+       RELOAD_TTL = 1u << 1,
+       RELOAD_HOSTS = 1u << 2 };
+#define RELOAD_RETRY_S 5
+static atomic_uint s_reload;
+static _Atomic uint32_t s_reload_at;
+
+/* Under the lock. True when this read failed and the one before did not:
+ * the failure is logged once, not on every retry. */
+static bool reload_mark(unsigned bit, esp_err_t err)
+{
+    if (err == ESP_OK) {
+        atomic_fetch_and(&s_reload, ~bit);
+        return false;
+    }
+    return (atomic_fetch_or(&s_reload, bit) & bit) == 0;
+}
+
 /* ----------------------------------------------------------------- port */
 
 static uint32_t port_now_s(void *ctx)
@@ -125,8 +148,9 @@ static void unlock(void)
 /* The loaders read the store under the lock, so that two changes in quick
  * succession cannot apply in the wrong order; espos_config calls subscribers
  * outside its own lock, so this nests no locks. A failed read keeps what is
- * loaded: an empty key on a read error would open the device. At start there
- * is nothing loaded yet, so espos_httpd_auth_init() fails instead. */
+ * loaded: an empty key on a read error would open the device. The next
+ * request reads it again (s_reload). At start there is nothing loaded yet,
+ * so espos_httpd_auth_init() fails instead. */
 static esp_err_t load_key(void)
 {
     char key[ESPOS_HTTPD_AUTH_KEY_MAX + 1] = { 0 };
@@ -135,9 +159,12 @@ static esp_err_t load_key(void)
     if (err == ESP_OK) {
         espos_httpd_auth_policy_set_key(&s.policy, key);
     }
+    bool newly = reload_mark(RELOAD_KEY, err);
     unlock();
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "reading httpd.api_key failed (%s); keeping the key loaded before", esp_err_to_name(err));
+        if (newly) {
+            ESP_LOGE(TAG, "reading httpd.api_key failed (%s); keeping the key loaded before", esp_err_to_name(err));
+        }
         return err;
     }
     size_t n = strlen(key);
@@ -160,8 +187,9 @@ static void load_hosts(void)
     if (err == ESP_OK) {
         memcpy(s.allowed_hosts, hosts, sizeof(hosts));
     }
+    bool newly = reload_mark(RELOAD_HOSTS, err);
     unlock();
-    if (err != ESP_OK) {
+    if (newly) {
         ESP_LOGE(TAG, "reading httpd.allowed_hosts failed (%s); keeping the names loaded before", esp_err_to_name(err));
     }
 }
@@ -174,8 +202,9 @@ static void load_ttl(void)
     if (err == ESP_OK) {
         espos_httpd_auth_policy_set_ttl(&s.policy, (uint32_t)ttl);
     }
+    bool newly = reload_mark(RELOAD_TTL, err);
     unlock();
-    if (err != ESP_OK) {
+    if (newly) {
         ESP_LOGE(TAG, "reading httpd.session_ttl_s failed (%s); keeping the lifetime loaded before",
                  esp_err_to_name(err));
     }
@@ -511,6 +540,22 @@ static void gather(httpd_req_t *req, gathered_t *g)
 
 static espos_httpd_auth_verdict_t decide(httpd_req_t *req, espos_httpd_auth_method_t *method)
 {
+    unsigned pending = atomic_load(&s_reload);
+    uint32_t now = port_now_s(NULL);
+    if (pending && (int32_t)(now - atomic_load(&s_reload_at)) >= 0) {
+        atomic_store(&s_reload_at, now + RELOAD_RETRY_S);
+    } else {
+        pending = 0;
+    }
+    if (pending & RELOAD_KEY) {
+        (void)load_key();
+    }
+    if (pending & RELOAD_TTL) {
+        load_ttl();
+    }
+    if (pending & RELOAD_HOSTS) {
+        load_hosts();
+    }
     gathered_t g;
     gather(req, &g);
     lock();
