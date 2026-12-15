@@ -559,8 +559,8 @@ static void band_arm(void)
     if (next == 0) {
         return;
     }
-    if (atomic_load(&s_assoc_pinned)) {
-        return; /* the operator chose this AP */
+    if (atomic_load(&s_assoc_pinned) || !s_band_timer) {
+        return; /* the operator chose this AP, or there is no check to arm */
     }
     if (!band_probe_ready()) {
         ESP_LOGI(TAG, "on 2.4 GHz, and no 5 GHz access point of \"%s\" seen since power-on: staying until the "
@@ -1362,6 +1362,7 @@ static esp_err_t d_init(void)
         const esp_timer_create_args_t args = { .callback = band_timer_cb, .name = "espos_wifi_band" };
         if (esp_timer_create(&args, &s_band_timer) != ESP_OK) {
             s_band_timer = NULL;
+            ESP_LOGW(TAG, "5 GHz check timer not created: no return from 2.4 GHz");
         }
     }
 #endif
