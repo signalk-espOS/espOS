@@ -125,8 +125,9 @@ static void unlock(void)
 /* The loaders read the store under the lock, so that two changes in quick
  * succession cannot apply in the wrong order; espos_config calls subscribers
  * outside its own lock, so this nests no locks. A failed read keeps what is
- * loaded: an empty key on a read error would open the device. */
-static void load_key(void)
+ * loaded: an empty key on a read error would open the device. At start there
+ * is nothing loaded yet, so espos_httpd_auth_init() fails instead. */
+static esp_err_t load_key(void)
 {
     char key[ESPOS_HTTPD_AUTH_KEY_MAX + 1] = { 0 };
     lock();
@@ -137,7 +138,7 @@ static void load_key(void)
     unlock();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "reading httpd.api_key failed (%s); keeping the key loaded before", esp_err_to_name(err));
-        return;
+        return err;
     }
     size_t n = strlen(key);
     if (n == 0) {
@@ -147,6 +148,7 @@ static void load_key(void)
     } else {
         ESP_LOGI(TAG, "API key set: protected endpoints need Bearer or a login");
     }
+    return ESP_OK;
 }
 
 static void load_hosts(void)
@@ -347,7 +349,10 @@ esp_err_t espos_httpd_auth_init(void)
         espos_httpd_auth_policy_init(&s.policy, &PORT, NULL, s.sessions, CONFIG_ESPOS_HTTPD_MAX_SESSIONS, 86400,
                                      AUTH_REQUIRED);
     }
-    load_key();
+    esp_err_t err = load_key();
+    if (err != ESP_OK) {
+        return err;
+    }
     load_ttl();
     load_hosts();
 #if RECOVERY
@@ -363,7 +368,7 @@ void espos_httpd_auth_config_changed(const char *ns, const char *key)
         return;
     }
     if (strcmp(key, ESPOS_CFG_HTTPD_API_KEY) == 0) {
-        load_key();
+        (void)load_key();
     } else if (strcmp(key, ESPOS_CFG_HTTPD_SESSION_TTL_S) == 0) {
         load_ttl();
     } else if (strcmp(key, ESPOS_CFG_HTTPD_ALLOWED_HOSTS) == 0) {

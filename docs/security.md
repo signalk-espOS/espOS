@@ -221,7 +221,7 @@ send:
 
 | Port | Component | Anyone on the network can |
 |---|---|---|
-| 2599 (TCP) | `espos_n2k` candump server | read the NMEA 2000 bus, and send frames onto it. An NMEA 2000 node on the device refuses only client frames with its own source address |
+| 2599 (TCP) | `espos_n2k` candump server | read the NMEA 2000 bus, and send frames onto it. Firmware that installs `Node::tx_filter()` on the server refuses only client frames with the node's own source address |
 | 10700 (TCP) | `espos_voice` Wyoming satellite | play audio on the speaker, receive the speech of a push-to-talk or wake-word utterance, and take the one client slot from the orchestrator |
 
 Both are the protocols' own model (signalk-server's candump input, Home
