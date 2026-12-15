@@ -54,10 +54,11 @@ void espos_wifi_scanq_push(espos_wifi_scanq_t *q, espos_wifi_scan_owner_t owner,
 /* The scan just pushed did not start: take it back. */
 void espos_wifi_scanq_unpush(espos_wifi_scanq_t *q);
 /* A SCAN_DONE came: whose scan it reports (and its tag), or
- * ESPOS_WIFI_SCAN_NONE. Entries owed past their lost_ms go first. */
-espos_wifi_scan_owner_t espos_wifi_scanq_pop(espos_wifi_scanq_t *q, uint32_t now_ms, uint32_t *tag);
-/* Is a scan of this owner still owed? */
-bool espos_wifi_scanq_has(const espos_wifi_scanq_t *q, espos_wifi_scan_owner_t owner);
+ * ESPOS_WIFI_SCAN_NONE. Only a push expires entries: a result that comes
+ * while no other scan started is its scan's, however late. */
+espos_wifi_scan_owner_t espos_wifi_scanq_pop(espos_wifi_scanq_t *q, uint32_t *tag);
+/* Is a scan of this owner still owed, and not yet lost? */
+bool espos_wifi_scanq_has(const espos_wifi_scanq_t *q, espos_wifi_scan_owner_t owner, uint32_t now_ms);
 
 #ifdef __cplusplus
 }

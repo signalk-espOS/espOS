@@ -116,8 +116,9 @@ A drop during which only 2.4 GHz answers (an access point that restarts and
 brings 2.4 GHz up first, say) would leave the station on 2.4 GHz until the
 next drop, and on a chip with 802.15.4 every 2.4 GHz frame is noise on the
 Zigbee or Thread channel. So while the station
-is on 2.4 GHz and its network was last joined on 5 GHz since power-on, it
-scans that one 5 GHz channel for the same SSID: 30 s after the join (or after
+is on 2.4 GHz and its network is the one last joined on 5 GHz since power-on
+(one such access point is remembered, as for the fast reconnect), it scans
+that one 5 GHz channel for the same SSID: 30 s after the join (or after
 `CONFIG_ESPOS_WIFI_BAND_RETURN_S`, if that is shorter) and then every
 `CONFIG_ESPOS_WIFI_BAND_RETURN_S` (300 s by default, 0 turns it off). After a
 move that failed (below), the longer wait holds, also for the first check after

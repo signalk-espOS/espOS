@@ -213,8 +213,8 @@ static espos_wifi_scan_owner_t scanq_pop(uint32_t *tag, bool *newer)
 {
     uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
     taskENTER_CRITICAL(&s_scanq_mux);
-    espos_wifi_scan_owner_t owner = espos_wifi_scanq_pop(&s_scanq, now, tag);
-    *newer = owner != ESPOS_WIFI_SCAN_NONE && espos_wifi_scanq_has(&s_scanq, owner);
+    espos_wifi_scan_owner_t owner = espos_wifi_scanq_pop(&s_scanq, tag);
+    *newer = owner != ESPOS_WIFI_SCAN_NONE && espos_wifi_scanq_has(&s_scanq, owner, now);
     taskEXIT_CRITICAL(&s_scanq_mux);
     return owner;
 }

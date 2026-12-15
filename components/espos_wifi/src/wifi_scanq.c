@@ -59,9 +59,8 @@ void espos_wifi_scanq_unpush(espos_wifi_scanq_t *q)
     }
 }
 
-espos_wifi_scan_owner_t espos_wifi_scanq_pop(espos_wifi_scanq_t *q, uint32_t now_ms, uint32_t *tag)
+espos_wifi_scan_owner_t espos_wifi_scanq_pop(espos_wifi_scanq_t *q, uint32_t *tag)
 {
-    expire(q, now_ms);
     if (!q->n) {
         return ESPOS_WIFI_SCAN_NONE;
     }
@@ -73,10 +72,10 @@ espos_wifi_scan_owner_t espos_wifi_scanq_pop(espos_wifi_scanq_t *q, uint32_t now
     return owner;
 }
 
-bool espos_wifi_scanq_has(const espos_wifi_scanq_t *q, espos_wifi_scan_owner_t owner)
+bool espos_wifi_scanq_has(const espos_wifi_scanq_t *q, espos_wifi_scan_owner_t owner, uint32_t now_ms)
 {
     for (uint8_t i = 0; i < q->n; i++) {
-        if (q->e[i].owner == owner) {
+        if (q->e[i].owner == owner && now_ms - q->e[i].ms < q->e[i].lost_ms) {
             return true;
         }
     }
