@@ -623,15 +623,17 @@ static void band_scan_done(bool ok)
     wifi_ap_record_t *recs = n ? calloc(n, sizeof(*recs)) : NULL;
     if (recs) {
         uint16_t got = n;
-        if (esp_wifi_scan_get_ap_records(&got, recs) == ESP_OK) { /* also frees the driver list */
-            for (uint16_t i = 0; i < got; i++) {
-                bool secure = recs[i].authmode != WIFI_AUTH_OPEN && recs[i].authmode != WIFI_AUTH_WEP &&
-                              recs[i].authmode != WIFI_AUTH_OWE;
-                if (strncmp((const char *)recs[i].ssid, ssid, sizeof(recs[i].ssid)) == 0 &&
-                    (secure || !need_wpa) && (!found || recs[i].rssi > best.rssi)) {
-                    best = recs[i];
-                    found = true;
-                }
+        if (esp_wifi_scan_get_ap_records(&got, recs) != ESP_OK) { /* success frees the driver list */
+            esp_wifi_clear_ap_list();                               /* a failure leaves it */
+            got = 0;
+        }
+        for (uint16_t i = 0; i < got; i++) {
+            bool secure = recs[i].authmode != WIFI_AUTH_OPEN && recs[i].authmode != WIFI_AUTH_WEP &&
+                          recs[i].authmode != WIFI_AUTH_OWE;
+            if (strncmp((const char *)recs[i].ssid, ssid, sizeof(recs[i].ssid)) == 0 && (secure || !need_wpa) &&
+                (!found || recs[i].rssi > best.rssi)) {
+                best = recs[i];
+                found = true;
             }
         }
         free(recs);
@@ -869,7 +871,10 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
 #if BAND_RETURN
         if (atomic_exchange(&s_band_scan, false)) {
             /* Past ESPOS_WIFI_BAND_SCAN_STALE_MS the band scan counts as lost
-             * and a scan of the web UI's may be running: this is that one's. */
+             * and a scan of the web UI's may be running: this is that one's.
+             * Should it be the band scan's after all, its event held up that
+             * long, the web UI lists what that scan found until its own
+             * results arrive: both are completed scans of the same radio. */
             if ((unsigned)hold_now_ms() - atomic_load(&s_band_scan_ms) < ESPOS_WIFI_BAND_SCAN_STALE_MS) {
                 band_scan_done(e && e->status == 0);
                 break;
@@ -894,15 +899,18 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         size_t count = 0;
         if (recs && out && n) {
             uint16_t got = n;
-            if (esp_wifi_scan_get_ap_records(&got, recs) == ESP_OK) { /* also frees the driver list */
-                for (uint16_t i = 0; i < got && count < n; i++) {
-                    espos_wifi_scan_entry_t *o = &out[count++];
-                    strncpy(o->ssid, (const char *)recs[i].ssid, 32);
-                    memcpy(o->bssid, recs[i].bssid, 6);
-                    o->rssi = recs[i].rssi;
-                    o->channel = recs[i].primary;
-                    o->authmode = (uint8_t)recs[i].authmode;
-                }
+            esp_err_t rec_err = esp_wifi_scan_get_ap_records(&got, recs); /* frees the driver list */
+            if (rec_err != ESP_OK) {
+                esp_wifi_clear_ap_list(); /* which a failed read leaves */
+                got = 0;
+            }
+            for (uint16_t i = 0; i < got && count < n; i++) {
+                espos_wifi_scan_entry_t *o = &out[count++];
+                strncpy(o->ssid, (const char *)recs[i].ssid, 32);
+                memcpy(o->bssid, recs[i].bssid, 6);
+                o->rssi = recs[i].rssi;
+                o->channel = recs[i].primary;
+                o->authmode = (uint8_t)recs[i].authmode;
             }
         } else {
             esp_wifi_clear_ap_list();

@@ -1599,18 +1599,14 @@ class WifiTests(unittest.TestCase):
         # could never list networks again.
         _, _, _, before = req("GET", "/__harness/wifi/band_scan")
         req("POST", "/__harness/wifi/band_scan", {})
-        deadline = time.time() + 2
-        while time.time() < deadline:
-            _, _, _, now = req("GET", "/__harness/wifi/band_scan")
-            if now["started"] > before["started"]:
-                break
-            time.sleep(0.05)
+        started = wait_for(lambda: req("GET", "/__harness/wifi/band_scan")[3]["started"] > before["started"],
+                           timeout=2, step=0.05)
+        self.assertTrue(started, "the band scan never started")
         try:
             st, _, _, _ = req("POST", "/api/v1/wifi/scan", None)
             self.assertEqual(st, 409)
-            time.sleep(2.2)
-            st, _, _, js = req("POST", "/api/v1/wifi/scan", None)
-            self.assertEqual(st, 202, js)
+            st = wait_for(lambda: req("POST", "/api/v1/wifi/scan", None)[0] == 202, timeout=5, step=0.25)
+            self.assertTrue(st, "a band scan that never reported back still blocks scans")
         finally:
             req("POST", "/__harness/wifi/band_scan?end", {})
 

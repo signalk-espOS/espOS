@@ -26,6 +26,7 @@
 #include "espos_httpd_sse.h"
 #include "espos_net.h"
 #include "espos_wifi.h"
+#include "espos_wifi_priv.h"
 #include "espos_sk.h"
 #include "espos_ota.h"
 #include "espos_power.h"
@@ -380,9 +381,7 @@ static esp_err_t coproc_clear(httpd_req_t *req)
     return espos_httpd_send_json(req, NULL, "{\"status\":\"cleared\"}");
 }
 
-/* espos_wifi_priv.h, which the harness cannot include from here. */
-void espos_wifi_request_band(bool move);
-void espos_wifi_band_scan_end(void);
+/* port_sim.c's count of band scans; the hooks come from espos_wifi_priv.h. */
 extern int espos_wifi_sim_band_scans;
 
 /* Start the band check's scan, or end it, as the device port does from its
