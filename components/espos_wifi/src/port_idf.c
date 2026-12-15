@@ -249,9 +249,10 @@ static esp_err_t d_fresh_reconnect(void)
         if (cfg_err != ESP_OK) {
             /* the connect still runs, with a scan instead of the pinned AP */
             ESP_LOGW(TAG, "esp_wifi_set_config: %s", esp_err_to_name(cfg_err));
+        } else if (atomic_load(&s_join_how) != JOIN_PINNED) {
+            atomic_store(&s_join_how, JOIN_LAST_AP);
         }
     }
-    atomic_store(&s_join_how, JOIN_LAST_AP);
     esp_err_t err = esp_wifi_connect();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "esp_wifi_connect: %s", esp_err_to_name(err));
@@ -607,6 +608,10 @@ static void band_scan_done(bool ok)
     uint8_t ch = s_band_probe.channel;
     wifi_ap_record_t best = { 0 };
     bool found = false;
+    /* The floor p_connect() sets: with a password, no open or WEP AP. One
+     * that p_connect() would refuse is no reason to leave a working link. */
+    wifi_config_t sta_cfg;
+    bool need_wpa = esp_wifi_get_config(WIFI_IF_STA, &sta_cfg) == ESP_OK && sta_cfg.sta.password[0] != 0;
     uint16_t n = 0;
     if (ok) {
         (void)esp_wifi_scan_get_ap_num(&n);
@@ -619,8 +624,10 @@ static void band_scan_done(bool ok)
         uint16_t got = n;
         if (esp_wifi_scan_get_ap_records(&got, recs) == ESP_OK) { /* also frees the driver list */
             for (uint16_t i = 0; i < got; i++) {
+                bool secure = recs[i].authmode != WIFI_AUTH_OPEN && recs[i].authmode != WIFI_AUTH_WEP &&
+                              recs[i].authmode != WIFI_AUTH_OWE;
                 if (strncmp((const char *)recs[i].ssid, ssid, sizeof(recs[i].ssid)) == 0 &&
-                    (!found || recs[i].rssi > best.rssi)) {
+                    (secure || !need_wpa) && (!found || recs[i].rssi > best.rssi)) {
                     best = recs[i];
                     found = true;
                 }

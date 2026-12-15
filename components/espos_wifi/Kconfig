@@ -85,10 +85,11 @@ menu "espOS WiFi"
             the station would stay on 2.4 GHz until the next drop. While it
             is there, and its network was last joined on 5 GHz, it scans
             that one 5 GHz channel at this interval (the first time 30 s
-            after the join) and moves back when the access point is within
-            the preference. The address is kept through the move as through
-            any drop (ESPOS_WIFI_KEEP_IP_S). A move that ends on 2.4 GHz again doubles the interval,
-            up to 8 times this. A network pinned by BSSID is never moved.
-            0 turns this off.
+            after the join, or this interval if shorter) and moves back when
+            the access point is within the preference. The move is a drop
+            like any other to ESPOS_WIFI_KEEP_IP_S, which keeps the address
+            through it. A move that ends on 2.4 GHz again doubles the
+            interval, up to 8 times this. A network pinned by BSSID is never
+            moved. 0 turns this off.
 
 endmenu

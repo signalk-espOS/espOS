@@ -30,7 +30,8 @@ static inline bool espos_wifi_band_is_5g(uint8_t channel)
 
 /* Seconds until the next check, after a join on `channel` or after a check
  * that stayed (`after_join` false). 0: no check, because the station is not
- * on 2.4 GHz, has no 5 GHz preference, or the feature is off. */
+ * on 2.4 GHz or the feature is off. A preference of 0 still checks: it takes
+ * the stronger signal, which may be on 5 GHz. */
 uint32_t espos_wifi_band_next_check_s(espos_wifi_band_t *b, uint8_t channel, uint8_t band_pref, bool after_join);
 
 /* Move to the 5 GHz AP that a check found with `rssi_5g` while the station

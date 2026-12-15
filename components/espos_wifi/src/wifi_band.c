@@ -20,7 +20,8 @@
 
 uint32_t espos_wifi_band_next_check_s(espos_wifi_band_t *b, uint8_t channel, uint8_t band_pref, bool after_join)
 {
-    if (!b || b->base_s == 0 || band_pref == 0 || channel == 0 || espos_wifi_band_is_5g(channel)) {
+    (void)band_pref; /* 0 still prefers the stronger signal, which may be 5 GHz */
+    if (!b || b->base_s == 0 || channel == 0 || espos_wifi_band_is_5g(channel)) {
         return 0;
     }
     if (after_join) {
@@ -36,7 +37,7 @@ uint32_t espos_wifi_band_next_check_s(espos_wifi_band_t *b, uint8_t channel, uin
 
 bool espos_wifi_band_should_move(int8_t rssi_5g, int8_t rssi_now, uint8_t band_pref)
 {
-    if (band_pref == 0 || rssi_5g == 0) {
+    if (rssi_5g == 0) {
         return false; /* 0 is "no reading", not a strong signal */
     }
     return (int)rssi_5g + (int)band_pref >= (int)rssi_now;

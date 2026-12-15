@@ -19,12 +19,13 @@ TEST_CASE("the first check comes soon after a join on 2.4 GHz", "[band]")
     TEST_ASSERT_EQUAL_UINT32(10, espos_wifi_band_next_check_s(&quick, 1, 20, true));
 }
 
-TEST_CASE("no check on 5 GHz, without a preference, or when turned off", "[band]")
+TEST_CASE("no check on 5 GHz or when turned off", "[band]")
 {
     espos_wifi_band_t b = { .base_s = 300 };
     TEST_ASSERT_EQUAL_UINT32(0, espos_wifi_band_next_check_s(&b, 149, 20, true));
     TEST_ASSERT_EQUAL_UINT32(0, espos_wifi_band_next_check_s(&b, 36, 20, false));
-    TEST_ASSERT_EQUAL_UINT32(0, espos_wifi_band_next_check_s(&b, 11, 0, true));
+    /* a preference of 0 still checks: 5 GHz may simply be stronger */
+    TEST_ASSERT_EQUAL_UINT32(ESPOS_WIFI_BAND_FIRST_CHECK_S, espos_wifi_band_next_check_s(&b, 11, 0, true));
     TEST_ASSERT_EQUAL_UINT32(0, espos_wifi_band_next_check_s(&b, 0, 20, true));
     espos_wifi_band_t off = { .base_s = 0 };
     TEST_ASSERT_EQUAL_UINT32(0, espos_wifi_band_next_check_s(&off, 11, 20, true));
@@ -37,7 +38,8 @@ TEST_CASE("5 GHz wins while it is within the preference", "[band]")
     TEST_ASSERT_TRUE(espos_wifi_band_should_move(-46, -57, 20));
     TEST_ASSERT_TRUE(espos_wifi_band_should_move(-77, -57, 20)); /* exactly 20 dB weaker */
     TEST_ASSERT_FALSE(espos_wifi_band_should_move(-78, -57, 20));
-    TEST_ASSERT_FALSE(espos_wifi_band_should_move(-46, -57, 0)); /* no preference: no checks */
+    TEST_ASSERT_TRUE(espos_wifi_band_should_move(-40, -60, 0));  /* 0: the stronger signal */
+    TEST_ASSERT_FALSE(espos_wifi_band_should_move(-61, -60, 0));
     TEST_ASSERT_FALSE(espos_wifi_band_should_move(0, -57, 20));  /* no reading */
 }
 
