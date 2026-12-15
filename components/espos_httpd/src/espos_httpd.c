@@ -273,8 +273,14 @@ esp_err_t espos_httpd_start(void)
      * between the read and the subscription is not missed. The key and
      * session lifetime must be known before the first protected handler
      * exists, or a request in the gap would see an open device. */
-    if (espos_config_subscribe(config_changed, NULL) != ESP_OK) {
-        ESP_LOGE(TAG, "no config subscription: a new httpd.api_key applies only after a reboot");
+    err = espos_config_subscribe(config_changed, NULL);
+    if (err != ESP_OK) {
+        /* Without it a changed httpd.api_key would not apply until a
+         * reboot, and the old key would keep working. */
+        ESP_LOGE(TAG, "no config subscription (%s); not serving", esp_err_to_name(err));
+        httpd_stop(s_server);
+        s_server = NULL;
+        return err;
     }
     err = espos_httpd_auth_init();
     if (err != ESP_OK) {
