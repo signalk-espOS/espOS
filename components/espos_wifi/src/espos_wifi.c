@@ -49,6 +49,10 @@ static struct {
     size_t scan_count;
     bool scanning;
     uint32_t scan_done_ms;
+    /* The port's short scan for the 5 GHz AP (wifi_band.c) runs: a scan
+     * asked for meanwhile is refused as busy, since its results would go to
+     * the band check instead. */
+    bool band_scanning;
     TimerHandle_t cfg_debounce;
     espos_wifi_txp_t txp;  /* wifi.tx_power on its way to the driver (wifi_txp.c) */
     /* Driver actions requested by the SM are queued under the lock and run
@@ -62,7 +66,9 @@ static struct {
                ACT_PORTAL_STOP,
                ACT_FRESH_RECONNECT,
                ACT_TX_POWER,
-               ACT_DEINIT } type;
+               ACT_DEINIT,
+               ACT_BAND_SCAN,
+               ACT_BAND_MOVE } type;
         espos_wifi_net_t net;
         uint32_t radio_gen;  /* radio_gen when queued */
         uint32_t portal_gen; /* portal_gen when queued */
@@ -545,6 +551,34 @@ static void drain_all(void)
             unlock();
             break;
         }
+        case ACT_BAND_SCAN: {
+            /* Only on a connection, and never across a scan of the web UI's. */
+            lock();
+            bool go = s.sm_ready && s.sm.st.state == ESPOS_WIFI_ST_CONNECTED && !s.scanning &&
+                      !s.band_scanning && s.drv->band_scan;
+            if (go) {
+                s.band_scanning = true;
+            }
+            unlock();
+            if (go && s.drv->band_scan() != ESP_OK) {
+                lock();
+                s.band_scanning = false;
+                unlock();
+            }
+            break;
+        }
+        case ACT_BAND_MOVE: {
+            /* A connect or disconnect the machine queued since the check has
+             * the radio now: the move would act behind its back. */
+            lock();
+            bool go = s.sm_ready && s.radio_gen == queued_gen && s.sm.st.state == ESPOS_WIFI_ST_CONNECTED &&
+                      s.drv->band_move;
+            unlock();
+            if (go) {
+                (void)s.drv->band_move();
+            }
+            break;
+        }
         case ACT_DEINIT: {
             esp_err_t e = s.drv->deinit ? s.drv->deinit() : ESP_OK;
             lock();
@@ -584,6 +618,29 @@ void espos_wifi_request_fresh_reconnect(void)
     }
     unlock();
     drain();
+}
+
+void espos_wifi_request_band(bool move)
+{
+    if (!s.lock) {
+        return;
+    }
+    lock();
+    if (s.sm_ready) {
+        queue_action(move ? ACT_BAND_MOVE : ACT_BAND_SCAN, NULL);
+    }
+    unlock();
+    drain();
+}
+
+void espos_wifi_band_scan_end(void)
+{
+    if (!s.lock) {
+        return;
+    }
+    lock();
+    s.band_scanning = false;
+    unlock();
 }
 
 /* A PUT touching several wifi keys notifies once per key; coalesce them so
@@ -808,6 +865,10 @@ esp_err_t espos_wifi_scan_start(void)
     if (s.scanning) {
         unlock();
         return ESP_OK;
+    }
+    if (s.band_scanning) {
+        unlock();
+        return ESP_ERR_INVALID_STATE; /* busy for a few hundred ms at most */
     }
     s.scanning = true;
     unlock();

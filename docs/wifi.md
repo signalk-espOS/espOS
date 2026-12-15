@@ -112,6 +112,33 @@ firmware with another preference scans again. A network pinned with
 `bssidN` always joins that access point. An access point with a different SSID per
 band is chosen through the network slots instead.
 
+A drop during which only 2.4 GHz answers (an access point that restarts and
+brings 2.4 GHz up first, say) would leave the station on 2.4 GHz until the
+next drop, and on a chip with 802.15.4 every 2.4 GHz frame is noise on the
+Zigbee or Thread channel (espos-zigbee-coordinator #49). So while the station
+is on 2.4 GHz and its network was last joined on 5 GHz since power-on, it
+scans that one 5 GHz channel for the same SSID, 30 s after the join and then
+every `CONFIG_ESPOS_WIFI_BAND_RETURN_S` (300 s by default, 0 turns it off).
+The scan is active and lasts about 100 ms, so 802.15.4 loses the radio only
+that long. When the access point is back within the preference, the station
+leaves the 2.4 GHz one and joins it. The address hold
+([Short drops](#short-drops)) treats that like
+any drop, so the address and the connections on it stay. If the move ends on
+2.4 GHz again, the wait doubles, up to eight times the setting. A network
+pinned with `bssidN` is never moved. A scan from the web UI during the check
+answers 409 busy.
+
+Each association logs its band and how the access point was chosen: after a
+scan of all channels, the last known access point, or a pin. The driver's own
+scan does not report what it found, so the check right after a 2.4 GHz join
+is what logs whether 5 GHz was there:
+
+```
+associated with aa:bb:cc:dd:ee:f1 on channel 11 (2.4 GHz), RSSI -57 dBm, the best after a scan of all channels (5 GHz wins unless more than 20 dB weaker)
+on 2.4 GHz: looking for aa:bb:cc:dd:ee:f0 on 5 GHz channel 149 in 30 s
+5 GHz check: aa:bb:cc:dd:ee:f0 on channel 149 is back at -46 dBm (channel 11: -57 dBm); moving to it
+```
+
 ## Access points that keep a restarted station
 
 A device that restarts without saying goodbye (a power cut, a crash, a flash

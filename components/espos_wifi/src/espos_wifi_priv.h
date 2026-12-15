@@ -35,6 +35,13 @@ typedef struct {
      * drainer, in order with the state machine's own connects and
      * disconnects; an error counts as a failed attempt. NULL = none. */
     esp_err_t (*fresh_reconnect)(void);
+    /* The way back to 5 GHz (wifi_band.c), run by the drainer while the
+     * station is connected. band_scan starts the short scan for the 5 GHz
+     * AP, whose end the port reports with espos_wifi_band_scan_end(); an
+     * error means no scan started. band_move leaves the 2.4 GHz AP for it.
+     * NULL = none. */
+    esp_err_t (*band_scan)(void);
+    esp_err_t (*band_move)(void);
 } espos_wifi_driver_t;
 
 const espos_wifi_driver_t *espos_wifi_driver(void);   /* the linked port */
@@ -43,6 +50,11 @@ const espos_wifi_driver_t *espos_wifi_driver(void);   /* the linked port */
 void espos_wifi_dispatch(espos_wifi_event_t ev, const void *arg);
 /* Queue the driver's fresh_reconnect behind the radio actions already queued. */
 void espos_wifi_request_fresh_reconnect(void);
+/* Queue the driver's band_scan (move false) or band_move behind the radio
+ * actions already queued. */
+void espos_wifi_request_band(bool move);
+/* The port's band scan has ended (or never started). */
+void espos_wifi_band_scan_end(void);
 void espos_wifi_scan_done(const espos_wifi_scan_entry_t *entries, size_t n);
 /* Effective portal SSID/PSK for the port to bring the AP up with. */
 void espos_wifi_portal_credentials(char ssid[33], char psk[65]);
