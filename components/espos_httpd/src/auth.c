@@ -159,12 +159,18 @@ static esp_err_t load_key(void)
     esp_err_t err = espos_config_get_str(ESPOS_CFG_NS_HTTPD, ESPOS_CFG_HTTPD_API_KEY, key, sizeof(key), NULL);
     if (err == ESP_OK) {
         espos_httpd_auth_policy_set_key(&s.policy, key);
+    } else {
+        /* The key may have changed, and a session outlives a key change
+         * only by mistake. Logins while the read keeps failing are cleared
+         * again at the next retry. */
+        espos_httpd_auth_policy_sessions_clear(&s.policy);
     }
     bool newly = reload_mark(RELOAD_KEY, err);
     unlock();
     if (err != ESP_OK) {
         if (newly) {
-            ESP_LOGE(TAG, "reading httpd.api_key failed (%s); keeping the key loaded before", esp_err_to_name(err));
+            ESP_LOGE(TAG, "reading httpd.api_key failed (%s); keeping the key loaded before, sessions ended",
+                     esp_err_to_name(err));
         }
         return err;
     }

@@ -984,7 +984,7 @@ class AuthTests(unittest.TestCase):
 
     def test_06a_a_key_that_cannot_be_read_is_retried(self):
         # The new key is stored, but reading it back fails: the loaded key
-        # stays, with its sessions, until a later request reads it again.
+        # stays until a later request reads it again, but its sessions end.
         new = self.KEY + "-3"
         st, _, _, _ = req("POST", "/__harness/config/fail_key", headers=self.BEARER)
         self.assertEqual(st, 200)
@@ -994,7 +994,7 @@ class AuthTests(unittest.TestCase):
             st, _, _, _ = req("GET", "/api/v1/config", headers=self.BEARER)
             self.assertEqual(st, 200)
             st, _, _, _ = req("GET", "/api/v1/config", headers=self.cookie)
-            self.assertEqual(st, 200)
+            self.assertEqual(st, 401)
             st, _, _, _ = req("GET", "/api/v1/config", headers={"Authorization": "Bearer " + new})
             self.assertEqual(st, 401)
         finally:
