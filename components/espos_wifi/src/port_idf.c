@@ -835,6 +835,10 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         int reason = e->reason;
 #if BAND_RETURN
         band_stop();
+        /* Whether the driver reports a scan the drop cut short is not
+         * documented; one it does not report must not take the next scan's
+         * result, and one it does is dropped below as nobody's. */
+        band_scan_abandon();
         atomic_store(&s_assoc_channel, 0);
         atomic_fetch_add(&s_assoc_gen, 1);
 #endif
@@ -889,6 +893,10 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
             break;
         }
 #endif
+        if (!espos_wifi_scan_pending()) {
+            esp_wifi_clear_ap_list(); /* a scan nobody waits for: a band scan given up on */
+            break;
+        }
         if (e && e->status != 0) {
             ESP_LOGW(TAG, "scan failed (status %" PRIu32 ")", (uint32_t)e->status);
             esp_wifi_clear_ap_list();

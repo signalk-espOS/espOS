@@ -123,6 +123,8 @@ static struct {
     bool api_registered;
 } s;
 
+static bool scan_running(void);
+
 static void lock(void)
 {
     xSemaphoreTake(s.lock, portMAX_DELAY);
@@ -556,7 +558,7 @@ static void drain_all(void)
         case ACT_BAND_SCAN: {
             /* Only on a connection, and never across a scan of the web UI's. */
             lock();
-            bool go = s.sm_ready && s.sm.st.state == ESPOS_WIFI_ST_CONNECTED && !s.scanning &&
+            bool go = s.sm_ready && s.sm.st.state == ESPOS_WIFI_ST_CONNECTED && !scan_running() &&
                       !s.band_scanning && s.drv->band_scan;
             if (go) {
                 s.band_scanning = true;
@@ -860,6 +862,25 @@ esp_err_t espos_wifi_status_json(char **out_json)
 
 /* ---------------------------------------------------------------- scan */
 
+/* Under the lock. A scan whose result never came (its SCAN_DONE went to a
+ * band scan that had lost its own, say) must not read as running for good:
+ * not to the web UI, nor to the band check, which waits for it. */
+static bool scan_running(void)
+{
+    return s.scanning && s.drv->sm_port->now_ms(NULL) - s.scan_ms < ESPOS_WIFI_SCAN_STALE_MS;
+}
+
+bool espos_wifi_scan_pending(void)
+{
+    if (!s.lock) {
+        return false;
+    }
+    lock();
+    bool pending = scan_running();
+    unlock();
+    return pending;
+}
+
 esp_err_t espos_wifi_scan_start(void)
 {
     if (!s.lock || !s.drv->scan_start) {
@@ -867,9 +888,7 @@ esp_err_t espos_wifi_scan_start(void)
     }
     lock();
     uint32_t now = s.drv->sm_port->now_ms(NULL);
-    /* A scan whose result never came (the port gave its SCAN_DONE to a band
-     * scan that had lost its own, say) must not answer "scanning" for good. */
-    if (s.scanning && now - s.scan_ms < ESPOS_WIFI_SCAN_STALE_MS) {
+    if (scan_running()) {
         unlock();
         return ESP_OK;
     }
@@ -945,7 +964,7 @@ esp_err_t espos_wifi_scan_json(char **out_json)
         return ESP_ERR_NO_MEM;
     }
     lock();
-    cJSON_AddBoolToObject(root, "scanning", s.scanning);
+    cJSON_AddBoolToObject(root, "scanning", scan_running());
     if (s.scan_done_ms) {
         cJSON_AddNumberToObject(root, "age_s", (s.drv->sm_port->now_ms(NULL) - s.scan_done_ms) / 1000);
     } else {
