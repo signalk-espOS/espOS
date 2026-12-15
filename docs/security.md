@@ -30,6 +30,25 @@ It does not protect against someone **capturing traffic** on the network
 **the USB port** (a development build has no Secure Boot and no flash
 encryption), or the Signal K server, which the device trusts by design.
 
+## Addressing the device
+
+A request that needs no key (on a device without one, or on the setup
+network while it is exempt) must still name the device in its `Host`
+header: by an IP address, as `localhost`, as `<hostname>` or
+`<hostname>.local`, or by a name listed in `httpd.allowed_hosts`. Anything
+else gets `403 forbidden_host`.
+
+That closes **DNS rebinding**. A web page can point its own name at the
+device's address; the browser then treats the device as the page's own
+site, so the `Content-Type` rule below never comes into play and the page
+could use the whole API. The `Host` header still carries the page's name,
+and that is what gets refused.
+
+If your router gives the device a DNS name (`cockpit.fritz.box`), add it to
+`httpd.allowed_hosts`, comma-separated, or set an API key: once a key is
+set, the key decides and `Host` doesn't matter, because a page has no key
+to present.
+
 ## REST authentication
 
 Every endpoint is protected unless it is one of the few public ones
@@ -85,9 +104,14 @@ version, and whether a key is needed), the captive-portal probe URLs, and
 While **no key is set**, a request that arrives on the device's own setup
 network needs no authentication. That is what the setup network is for:
 `http://192.168.4.1` on a new or factory-reset device is where you enter the
-first `httpd.api_key`. The device checks the local address the request came
-in on, so a remote client can't fake it, and it never applies to requests
-over the station WiFi or Ethernet.
+first `httpd.api_key`. The device checks both ends of the connection: the
+request must arrive at the access point's address and come from an address
+on the access point's network. The first alone is not enough, because the
+network stack accepts a packet for any of the device's addresses on any
+interface, so a machine on the station WiFi or Ethernet that routes
+192.168.4.1 through the device would otherwise count as being on the setup
+network. A client that fakes a source address on that network never gets an
+answer back, so it can't open a connection.
 
 Once a key is set, the setup network is treated like any other: a Bearer key
 or a login, the origin rule, the throttle. Being on it proves nothing about
@@ -181,6 +205,21 @@ the device and the server. On a boat's own network that is an accepted
 trade-off; the same network carries NMEA with no authentication at all. On a
 shared marina network, treat the key as seen and change it when you are back
 on your own network.
+
+## Other ports
+
+The API key protects the web server only. Some components open ports of
+their own, with no key, because the clients on the other end have none to
+send:
+
+| Port | Component | Anyone on the network can |
+|---|---|---|
+| 2599 (TCP) | `espos_n2k` candump server | read the NMEA 2000 bus, and send frames onto it unless the firmware sets a TX filter |
+| 10700 (TCP) | `espos_voice` Wyoming satellite | play audio on the speaker, receive the speech of a push-to-talk or wake-word utterance, and take the one client slot from the orchestrator |
+
+Both are the protocols' own model (signalk-server's candump input, Home
+Assistant's satellites). Keep them on the boat's own network, and leave them
+out of a firmware that has no use for them.
 
 ## Transport
 
