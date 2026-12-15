@@ -711,8 +711,9 @@ means the policy decides.
 
 Starts an asynchronous scan. `202 {"status": "scanning"}`; `409 busy` if
 the driver cannot scan right now, or while the station checks whether its
-5 GHz access point is back ([wifi.md](wifi.md#two-bands)), which takes at
-most 2 s: retry after a moment. Requires the JSON content type.
+5 GHz access point is back ([wifi.md](wifi.md#two-bands)), which takes
+about a tenth of a second (a check that never reports back stops blocking
+after 5 s): retry after a moment. Requires the JSON content type.
 
 ### `GET /wifi/scan` — M2 · protected
 

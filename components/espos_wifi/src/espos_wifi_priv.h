@@ -55,12 +55,10 @@ void espos_wifi_request_fresh_reconnect(void);
 void espos_wifi_request_band(bool move);
 /* A band scan still marked running this long after it started has ended
  * without a word: a scan the web UI asks for then goes ahead. */
-#define ESPOS_WIFI_BAND_SCAN_STALE_MS 2000u
+#define ESPOS_WIFI_BAND_SCAN_STALE_MS 5000u
 /* The port's band scan has ended (or never started). */
 void espos_wifi_band_scan_end(void);
 void espos_wifi_scan_done(const espos_wifi_scan_entry_t *entries, size_t n);
-/* A web UI scan is out: started, its result not yet delivered. */
-bool espos_wifi_scan_pending(void);
 /* Effective portal SSID/PSK for the port to bring the AP up with. */
 void espos_wifi_portal_credentials(char ssid[33], char psk[65]);
 
