@@ -8,6 +8,7 @@
  */
 #include <inttypes.h>
 #include <stdatomic.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "freertos/FreeRTOS.h"
@@ -31,6 +32,8 @@
 #include "espos_config.h"
 #include "espos_net.h"
 #include "espos_wifi_priv.h"
+#include "wifi_band.h"
+#include "wifi_scanq.h"
 #include "wifi_fresh.h"
 #include "wifi_hold.h"
 #include "wifi_ps.h"
@@ -143,7 +146,10 @@ static atomic_uint s_fresh_gen;
 static RTC_NOINIT_ATTR espos_wifi_last_ap_t s_last_ap;
 
 #if CONFIG_SOC_WIFI_SUPPORT_5G
-#define BAND_PREF CONFIG_ESPOS_WIFI_RSSI_5G_ADJUSTMENT
+#define BAND_PREF     CONFIG_ESPOS_WIFI_RSSI_5G_ADJUSTMENT
+#define BAND_STR2(x)  #x
+#define BAND_STR(x)   BAND_STR2(x)
+#define BAND_PREF_STR BAND_STR(CONFIG_ESPOS_WIFI_RSSI_5G_ADJUSTMENT)
 #else
 #define BAND_PREF 0
 #endif
@@ -182,6 +188,81 @@ static atomic_uint s_fast_attempts_left = FAST_RECONNECT_ATTEMPTS;
  * is held may give the attempt back (espos_wifi_last_ap_refund()). */
 static atomic_bool s_attempt_fast;
 
+/* Owners of the scans still owed a SCAN_DONE (wifi_scanq.c): pushed by the
+ * drainer as a scan starts, popped on the event loop. */
+static espos_wifi_scanq_t s_scanq;
+static portMUX_TYPE s_scanq_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static void scanq_push(espos_wifi_scan_owner_t owner, uint32_t tag, uint32_t lost_ms)
+{
+    uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+    taskENTER_CRITICAL(&s_scanq_mux);
+    espos_wifi_scanq_push(&s_scanq, owner, tag, now, lost_ms);
+    taskEXIT_CRITICAL(&s_scanq_mux);
+}
+
+static void scanq_unpush(void)
+{
+    taskENTER_CRITICAL(&s_scanq_mux);
+    espos_wifi_scanq_unpush(&s_scanq);
+    taskEXIT_CRITICAL(&s_scanq_mux);
+}
+
+/* *newer: another scan of the same owner is owed after this one. */
+static espos_wifi_scan_owner_t scanq_pop(uint32_t *tag, bool *newer)
+{
+    uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+    taskENTER_CRITICAL(&s_scanq_mux);
+    espos_wifi_scan_owner_t owner = espos_wifi_scanq_pop(&s_scanq, tag);
+    *newer = owner != ESPOS_WIFI_SCAN_NONE && espos_wifi_scanq_has(&s_scanq, owner, now);
+    taskEXIT_CRITICAL(&s_scanq_mux);
+    return owner;
+}
+
+static void scanq_reset(void)
+{
+    taskENTER_CRITICAL(&s_scanq_mux);
+    espos_wifi_scanq_reset(&s_scanq);
+    taskEXIT_CRITICAL(&s_scanq_mux);
+}
+
+#if CONFIG_SOC_WIFI_SUPPORT_5G && CONFIG_ESPOS_WIFI_BAND_RETURN_S > 0
+#define BAND_RETURN 1
+/* The 5 GHz AP this station was last on, per SSID like s_last_ap, and kept
+ * apart from it: s_last_ap follows every join, so after a join on 2.4 GHz it
+ * no longer says where 5 GHz was. The band check scans that one channel
+ * (wifi_band.c). RTC_NOINIT for the same reasons as s_last_ap. */
+static RTC_NOINIT_ATTR espos_wifi_last_ap_t s_last_5g;
+/* Owned by the default event loop, as the hold is. */
+static espos_wifi_band_t s_band = { .base_s = CONFIG_ESPOS_WIFI_BAND_RETURN_S };
+static esp_timer_handle_t s_band_timer;
+static const char s_band_base[] = "ESPOS_WIFI_BAND";
+/* Channel of the current association, and whether the operator pinned its
+ * BSSID: a pin means that AP and no other. Written on the event loop and by
+ * p_connect, read on the event loop. */
+static atomic_uint s_assoc_channel;
+static atomic_bool s_assoc_pinned;
+static atomic_bool s_attempt_pinned;
+/* Moves on with every association, drop and stop: a band result or move
+ * from an earlier association is void. */
+static atomic_uint s_assoc_gen;
+static atomic_uint s_band_scan_gen;
+/* band_move left the 2.4 GHz AP; taken by the next association. */
+static atomic_bool s_band_moved;
+/* The 5 GHz AP the last check found, for band_move. Written on the event
+ * loop before the move is queued, read by the drainer after it. */
+static espos_wifi_last_ap_t s_band_target;
+#else
+#define BAND_RETURN 0
+#endif
+
+/* How the attempt in flight chose its access point, for the association's
+ * log line: whether the driver weighed both bands or went where it was told. */
+enum { JOIN_SCAN,
+       JOIN_LAST_AP,
+       JOIN_PINNED };
+static atomic_uint s_join_how;
+
 esp_err_t espos_wifi_portal_dns_start(const char *ip);
 void espos_wifi_portal_dns_stop(void);
 
@@ -209,6 +290,8 @@ static esp_err_t d_fresh_reconnect(void)
         if (cfg_err != ESP_OK) {
             /* the connect still runs, with a scan instead of the pinned AP */
             ESP_LOGW(TAG, "esp_wifi_set_config: %s", esp_err_to_name(cfg_err));
+        } else if (atomic_load(&s_join_how) != JOIN_PINNED) {
+            atomic_store(&s_join_how, JOIN_LAST_AP);
         }
     }
     esp_err_t err = esp_wifi_connect();
@@ -441,6 +524,242 @@ static void hold_on_association(const char *ssid)
     hold_publish();
 }
 
+/* ------------------------------------------------ the band it joined */
+
+static const char *band_name(uint8_t channel)
+{
+    return espos_wifi_band_is_5g(channel) ? "5 GHz" : "2.4 GHz";
+}
+
+static const char *join_how(void)
+{
+    switch (atomic_load(&s_join_how)) {
+    case JOIN_PINNED:
+        return ", pinned by BSSID";
+    case JOIN_LAST_AP:
+        return ", the last known access point";
+    default:
+#if CONFIG_SOC_WIFI_SUPPORT_5G
+        /* The driver's scan reports nothing of what it found, so say the rule. */
+        return BAND_PREF ? ", the best after a scan of all channels (5 GHz wins unless more than " BAND_PREF_STR " dB weaker)"
+                         : ", the strongest after a scan of all channels";
+#else
+        return ", the strongest after a scan of all channels";
+#endif
+    }
+}
+
+#if BAND_RETURN
+/* The 5 GHz AP the next band scan looks for. Written on the event loop
+ * before the scan is queued, read by the drainer after it. */
+static espos_wifi_last_ap_t s_band_probe;
+
+static void band_stop(void)
+{
+    if (s_band_timer) {
+        (void)esp_timer_stop(s_band_timer); /* ESP_ERR_INVALID_STATE: not running */
+    }
+}
+
+static void band_start(uint32_t s)
+{
+    if (!s_band_timer || s == 0) {
+        return;
+    }
+    band_stop();
+    if (esp_timer_start_once(s_band_timer, (uint64_t)s * 1000 * 1000) != ESP_OK) {
+        ESP_LOGW(TAG, "5 GHz check not armed");
+    }
+}
+
+/* Is there a 5 GHz AP of this network to look for? */
+static bool band_probe_ready(void)
+{
+    return !atomic_load(&s_assoc_pinned) &&
+           espos_wifi_last_ap_usable(&s_last_5g, s_ssid, 1, false, BAND_PREF);
+}
+
+/* After a lease on the current association: the first check soon, if the
+ * station is on 2.4 GHz and 5 GHz is worth looking for. */
+static void band_arm(void)
+{
+    uint8_t ch = (uint8_t)atomic_load(&s_assoc_channel);
+    uint32_t next = espos_wifi_band_next_check_s(&s_band, ch, BAND_PREF, true);
+    if (next == 0) {
+        return;
+    }
+    if (atomic_load(&s_assoc_pinned) || !s_band_timer) {
+        return; /* the operator chose this AP, or there is no check to arm */
+    }
+    if (!band_probe_ready()) {
+        ESP_LOGI(TAG, "on 2.4 GHz, and no 5 GHz access point of \"%s\" seen since power-on: staying until the "
+                      "next scan of all channels",
+                 s_ssid);
+        return;
+    }
+    ESP_LOGI(TAG, "on 2.4 GHz: looking for " MACSTR " on 5 GHz channel %u in %" PRIu32 " s",
+             MAC2STR(s_last_5g.bssid), (unsigned)s_last_5g.channel, next);
+    band_start(next);
+}
+
+/* esp_timer task: hand over to the event loop, which owns the band state. */
+static void band_timer_cb(void *arg)
+{
+    (void)arg;
+    if (esp_event_post(s_band_base, 0, NULL, 0, 0) != ESP_OK &&
+        esp_timer_start_once(s_band_timer, 1000 * 1000) != ESP_OK) {
+        ESP_LOGW(TAG, "5 GHz check not re-armed");
+    }
+}
+
+static void on_band_timer(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    (void)arg;
+    (void)base;
+    (void)id;
+    (void)data;
+    uint8_t ch = (uint8_t)atomic_load(&s_assoc_channel);
+    uint32_t next = espos_wifi_band_next_check_s(&s_band, ch, BAND_PREF, false);
+    if (next == 0 || !band_probe_ready()) {
+        return; /* left 2.4 GHz meanwhile, or nothing to look for */
+    }
+    /* The next check is armed now: one that cannot run this time (a scan of
+     * the web UI's, a reconnect) is not lost. */
+    band_start(next);
+    s_band_probe = s_last_5g;
+    espos_wifi_request_band(false);
+}
+
+/* Event loop: the result of the scan d_band_scan started. */
+/* gen: s_assoc_gen when the scan started. newer: a later band scan is out,
+ * whose result is the one to act on. */
+static void band_scan_done(bool ok, uint32_t gen, bool newer)
+{
+    const char *ssid = s_band_probe.ssid;
+    uint8_t ch = s_band_probe.channel;
+    wifi_ap_record_t best = { 0 };
+    bool found = false;
+    /* The floor p_connect() sets: with a password, no open or WEP AP. One
+     * that p_connect() would refuse is no reason to leave a working link. */
+    wifi_config_t sta_cfg;
+    bool need_wpa = esp_wifi_get_config(WIFI_IF_STA, &sta_cfg) == ESP_OK && sta_cfg.sta.password[0] != 0;
+    uint16_t n = 0;
+    if (ok) {
+        (void)esp_wifi_scan_get_ap_num(&n);
+    }
+    if (n > 8) {
+        n = 8;
+    }
+    wifi_ap_record_t *recs = n ? calloc(n, sizeof(*recs)) : NULL;
+    if (recs) {
+        uint16_t got = n;
+        if (esp_wifi_scan_get_ap_records(&got, recs) != ESP_OK) { /* success frees the driver list */
+            esp_wifi_clear_ap_list();                               /* a failure leaves it */
+            got = 0;
+        }
+        for (uint16_t i = 0; i < got; i++) {
+            bool secure = recs[i].authmode != WIFI_AUTH_OPEN && recs[i].authmode != WIFI_AUTH_WEP &&
+                          recs[i].authmode != WIFI_AUTH_OWE;
+            if (strncmp((const char *)recs[i].ssid, ssid, sizeof(recs[i].ssid)) == 0 && (secure || !need_wpa) &&
+                (!found || recs[i].rssi > best.rssi)) {
+                best = recs[i];
+                found = true;
+            }
+        }
+        free(recs);
+    } else {
+        esp_wifi_clear_ap_list();
+    }
+    if (newer) {
+        return; /* the probe and the busy mark are that scan's now */
+    }
+    espos_wifi_band_scan_end();
+    if (!ok) {
+        ESP_LOGW(TAG, "5 GHz check: scan failed");
+        return;
+    }
+    if (atomic_load(&s_assoc_gen) != gen || atomic_load(&s_assoc_pinned)) {
+        return; /* scanned for an association that has ended since */
+    }
+    wifi_ap_record_t cur;
+    if (esp_wifi_sta_get_ap_info(&cur) != ESP_OK || espos_wifi_band_is_5g(cur.primary)) {
+        return; /* the link went, or moved, while it scanned */
+    }
+    if (!found) {
+        ESP_LOGI(TAG, "5 GHz check: \"%s\" not heard on channel %u; staying on channel %u at %d dBm", ssid,
+                 (unsigned)ch, (unsigned)cur.primary, cur.rssi);
+        return;
+    }
+    if (!espos_wifi_band_should_move(best.rssi, cur.rssi, BAND_PREF)) {
+        ESP_LOGI(TAG, "5 GHz check: " MACSTR " on channel %u at %d dBm, more than %d dB below channel %u at %d dBm; "
+                      "staying",
+                 MAC2STR(best.bssid), (unsigned)best.primary, best.rssi, BAND_PREF,
+                 (unsigned)cur.primary, cur.rssi);
+        return;
+    }
+    ESP_LOGI(TAG, "5 GHz check: " MACSTR " on channel %u is back at %d dBm (channel %u: %d dBm); moving to it",
+             MAC2STR(best.bssid), (unsigned)best.primary, best.rssi, (unsigned)cur.primary, cur.rssi);
+    espos_wifi_last_ap_store(&s_band_target, ssid, best.bssid, best.primary, BAND_PREF);
+    atomic_store(&s_band_scan_gen, gen);
+    espos_wifi_request_band(true);
+}
+
+/* Drainer: one channel, briefly. The radio is 802.15.4's while it is not
+ * Wi-Fi's, so the scan stays short and on the one channel that matters. */
+static esp_err_t d_band_scan(void)
+{
+    wifi_scan_config_t sc = { 0 };
+    sc.ssid = (uint8_t *)s_band_probe.ssid;
+    sc.channel = s_band_probe.channel;
+    sc.scan_type = WIFI_SCAN_TYPE_ACTIVE;
+    sc.scan_time.active.min = 0;
+    sc.scan_time.active.max = 100;
+    /* DFS channels (52-144) are scanned passively whatever scan_type says;
+     * the driver's 360 ms would be long for 802.15.4, and one beacon
+     * interval (102 ms) with a margin is enough to hear the AP. */
+    sc.scan_time.passive = 120;
+    scanq_push(ESPOS_WIFI_SCAN_BAND, atomic_load(&s_assoc_gen), ESPOS_WIFI_SCANQ_BAND_LOST_MS);
+    esp_err_t err = esp_wifi_scan_start(&sc, false);
+    if (err != ESP_OK) {
+        scanq_unpush();
+        ESP_LOGW(TAG, "5 GHz check: esp_wifi_scan_start: %s", esp_err_to_name(err));
+    }
+    return err;
+}
+
+/* Drainer: leave the 2.4 GHz AP so the state machine joins the 5 GHz one.
+ * The drop is not one of ours to the address hold, so the address and the
+ * TCP connections on it are kept through the switch, and the state machine
+ * reconnects at once, through the remembered AP, which is now the 5 GHz one.
+ * It gets that one attempt, never given back: should the AP refuse the
+ * station, a scan of all channels decides as at any other drop, well within
+ * the hold, instead of retrying the refusing AP until the hold runs out. */
+static esp_err_t d_band_move(void)
+{
+    if (atomic_load(&s_assoc_gen) != atomic_load(&s_band_scan_gen)) {
+        return ESP_OK; /* the association the check was for has ended */
+    }
+    espos_wifi_last_ap_store(&s_last_ap, s_band_target.ssid, s_band_target.bssid, s_band_target.channel,
+                             BAND_PREF);
+    atomic_store(&s_fast_attempts_left, 1);
+    atomic_store(&s_band_moved, true);
+    if (!s_hold_timer) {
+        ESP_LOGI(TAG, "5 GHz move: no address hold (CONFIG_ESPOS_WIFI_KEEP_IP_S is 0), so connections end");
+    }
+    /* ACT_BAND_MOVE runs only while no disconnect of the state machine's is
+     * queued, so a marker still set is from one whose echo never came, and
+     * would swallow this drop's echo: the state machine would never hear of
+     * the drop and never reconnect. */
+    atomic_store(&s_disconnect_requested, false);
+    esp_err_t err = esp_wifi_disconnect();
+    if (err != ESP_OK) {
+        atomic_store(&s_band_moved, false);
+        ESP_LOGW(TAG, "5 GHz move: esp_wifi_disconnect: %s", esp_err_to_name(err));
+    }
+    return err;
+}
+#endif
+
 static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     (void)arg;
@@ -468,6 +787,19 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
          * path forever and never falls back to the full scan that might find a
          * usable AP. Associating is not the same as working. */
         espos_wifi_last_ap_store(&s_last_ap, link.ssid, e->bssid, e->channel, BAND_PREF);
+#if BAND_RETURN
+        if (espos_wifi_band_is_5g(e->channel)) {
+            espos_wifi_last_ap_store(&s_last_5g, link.ssid, e->bssid, e->channel, BAND_PREF);
+        }
+        band_stop();
+        atomic_store(&s_assoc_channel, e->channel);
+        atomic_fetch_add(&s_assoc_gen, 1);
+        atomic_store(&s_assoc_pinned, atomic_load(&s_attempt_pinned));
+        if (atomic_exchange(&s_band_moved, false)) {
+            espos_wifi_band_on_move(&s_band);
+        }
+        espos_wifi_band_on_join(&s_band, e->channel);
+#endif
         /* The attempt got in: nothing to give back, whatever ends it later. */
         atomic_store(&s_attempt_fast, false);
         /* The state machine is not told about this association (wifi_fresh.c). */
@@ -498,11 +830,11 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
          * when the lookup failed (the link already gone, say): 0 would read as
          * a very strong signal. */
         if (have_rssi) {
-            ESP_LOGI(TAG, "associated with " MACSTR " on channel %u, RSSI %d dBm", MAC2STR(e->bssid),
-                     (unsigned)e->channel, link.rssi);
+            ESP_LOGI(TAG, "associated with " MACSTR " on channel %u (%s), RSSI %d dBm%s", MAC2STR(e->bssid),
+                     (unsigned)e->channel, band_name(e->channel), link.rssi, join_how());
         } else {
-            ESP_LOGI(TAG, "associated with " MACSTR " on channel %u", MAC2STR(e->bssid),
-                     (unsigned)e->channel);
+            ESP_LOGI(TAG, "associated with " MACSTR " on channel %u (%s)%s", MAC2STR(e->bssid),
+                     (unsigned)e->channel, band_name(e->channel), join_how());
         }
         /* After the fresh drop above: the association it drops is not the one
          * the address comes back on, and its echo continues a running hold. */
@@ -511,6 +843,10 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         break;
     }
     case WIFI_EVENT_STA_STOP:
+#if BAND_RETURN
+        band_stop();
+        atomic_fetch_add(&s_assoc_gen, 1);
+#endif
         /* IDF's handler stops the station's netif, which releases a held
          * lease and clears the address itself: only the hold ends here. */
         if (espos_wifi_hold_on_stop(&s_hold)) {
@@ -521,6 +857,11 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
     case WIFI_EVENT_STA_DISCONNECTED: {
         const wifi_event_sta_disconnected_t *e = data;
         int reason = e->reason;
+#if BAND_RETURN
+        band_stop();
+        atomic_store(&s_assoc_channel, 0);
+        atomic_fetch_add(&s_assoc_gen, 1);
+#endif
         if (espos_wifi_fresh_on_disconnected(&s_fresh, reason == WIFI_REASON_ASSOC_LEAVE)) {
             /* Checked before s_disconnect_requested, which a disconnect of the
              * state machine's that never echoed can leave set: the drop's echo
@@ -551,7 +892,13 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
          * retries it at once whatever it is told. The refund comes before the
          * state machine hears of the failure, so its next attempt sees it. */
         bool held = atomic_load(&s_holding);
-        if (espos_wifi_last_ap_refund(reason, atomic_exchange(&s_attempt_fast, false), held) &&
+#if BAND_RETURN
+        /* the move's one attempt is not given back (d_band_move) */
+        bool refundable = !atomic_load(&s_band_moved);
+#else
+        bool refundable = true;
+#endif
+        if (espos_wifi_last_ap_refund(reason, atomic_exchange(&s_attempt_fast, false), held) && refundable &&
             atomic_load(&s_fast_attempts_left) < FAST_RECONNECT_ATTEMPTS) {
             atomic_fetch_add(&s_fast_attempts_left, 1);
         }
@@ -560,6 +907,19 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
     }
     case WIFI_EVENT_SCAN_DONE: {
         const wifi_event_sta_scan_done_t *e = data;
+        uint32_t tag = 0;
+        bool newer = false;
+        espos_wifi_scan_owner_t owner = scanq_pop(&tag, &newer);
+#if BAND_RETURN
+        if (owner == ESPOS_WIFI_SCAN_BAND) {
+            band_scan_done(e && e->status == 0, tag, newer);
+            break;
+        }
+#endif
+        if (owner != ESPOS_WIFI_SCAN_WEB) {
+            esp_wifi_clear_ap_list(); /* a scan nobody here started, or one written off as lost */
+            break;
+        }
         if (e && e->status != 0) {
             ESP_LOGW(TAG, "scan failed (status %" PRIu32 ")", (uint32_t)e->status);
             esp_wifi_clear_ap_list();
@@ -577,15 +937,18 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         size_t count = 0;
         if (recs && out && n) {
             uint16_t got = n;
-            if (esp_wifi_scan_get_ap_records(&got, recs) == ESP_OK) { /* also frees the driver list */
-                for (uint16_t i = 0; i < got && count < n; i++) {
-                    espos_wifi_scan_entry_t *o = &out[count++];
-                    strncpy(o->ssid, (const char *)recs[i].ssid, 32);
-                    memcpy(o->bssid, recs[i].bssid, 6);
-                    o->rssi = recs[i].rssi;
-                    o->channel = recs[i].primary;
-                    o->authmode = (uint8_t)recs[i].authmode;
-                }
+            esp_err_t rec_err = esp_wifi_scan_get_ap_records(&got, recs); /* frees the driver list */
+            if (rec_err != ESP_OK) {
+                esp_wifi_clear_ap_list(); /* which a failed read leaves */
+                got = 0;
+            }
+            for (uint16_t i = 0; i < got && count < n; i++) {
+                espos_wifi_scan_entry_t *o = &out[count++];
+                strncpy(o->ssid, (const char *)recs[i].ssid, 32);
+                memcpy(o->bssid, recs[i].bssid, 6);
+                o->rssi = recs[i].rssi;
+                o->channel = recs[i].primary;
+                o->authmode = (uint8_t)recs[i].authmode;
             }
         } else {
             esp_wifi_clear_ap_list();
@@ -637,6 +1000,9 @@ static void on_ip_event(void *arg, esp_event_base_t base, int32_t id, void *data
             hostname = "espos";
         }
         ESP_LOGI(TAG, "connected to \"%s\" as %s — web UI: http://%s.local", s_ssid, ip.ip, hostname);
+#if BAND_RETURN
+        band_arm();
+#endif
         /* The machine takes the link up under its lock here; the report to
          * espos_net follows on the espos_wifi task, and espos_net posts
          * NETWORK_UP only after recording it, so a NETWORK_UP handler sees
@@ -784,6 +1150,11 @@ static esp_err_t p_connect(void *ctx, const espos_wifi_net_t *net)
     }
     /* Before the call: its failure may be reported before it returns. */
     atomic_store(&s_attempt_fast, fast);
+    atomic_store(&s_join_how, net->has_bssid ? JOIN_PINNED : fast ? JOIN_LAST_AP
+                                                                  : JOIN_SCAN);
+#if BAND_RETURN
+    atomic_store(&s_attempt_pinned, net->has_bssid);
+#endif
     err = esp_wifi_connect();
     if (err != ESP_OK) {
         atomic_store(&s_attempt_fast, false); /* no attempt, no event */
@@ -1004,6 +1375,9 @@ static esp_err_t d_init(void)
         ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_LOST_IP, on_ip_event, NULL));
         ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_ASSIGNED_IP_TO_CLIENT, on_ip_event, NULL));
         ESP_ERROR_CHECK(esp_event_handler_register(s_hold_base, ESP_EVENT_ANY_ID, on_hold_timer, NULL));
+#if BAND_RETURN
+        ESP_ERROR_CHECK(esp_event_handler_register(s_band_base, ESP_EVENT_ANY_ID, on_band_timer, NULL));
+#endif
         (void)espos_config_subscribe(on_fresh_change, NULL);
         handlers_registered = true;
     }
@@ -1014,6 +1388,16 @@ static esp_err_t d_init(void)
             return ESP_ERR_NO_MEM;
         }
     }
+#if BAND_RETURN
+    if (!s_band_timer) {
+        /* Without it there is no check: the station stays where it joined. */
+        const esp_timer_create_args_t args = { .callback = band_timer_cb, .name = "espos_wifi_band" };
+        if (esp_timer_create(&args, &s_band_timer) != ESP_OK) {
+            s_band_timer = NULL;
+            ESP_LOGW(TAG, "5 GHz check timer not created: no return from 2.4 GHz");
+        }
+    }
+#endif
     if (!s_hold_timer && CONFIG_ESPOS_WIFI_KEEP_IP_S > 0) {
         /* Without it no address is held (hold_on_drop): not worth failing for. */
         const esp_timer_create_args_t args = { .callback = hold_timer_cb, .name = "espos_wifi_hold" };
@@ -1052,6 +1436,9 @@ static esp_err_t d_deinit(void)
     p_portal_stop(NULL);
     esp_wifi_stop();
     esp_wifi_deinit(); /* d_init re-inits; netifs, handlers and the timer stay */
+    /* A stopped driver reports none of its scans. Here rather than on
+     * STA_STOP, which the event loop may handle after the next scan began. */
+    scanq_reset();
     s_inited = false;
     return ESP_OK;
 }
@@ -1067,7 +1454,11 @@ static int8_t d_rssi(void)
 
 static esp_err_t d_scan_start(void)
 {
+    scanq_push(ESPOS_WIFI_SCAN_WEB, 0, ESPOS_WIFI_SCANQ_WEB_LOST_MS);
     esp_err_t err = esp_wifi_scan_start(NULL, false);
+    if (err != ESP_OK) {
+        scanq_unpush();
+    }
     if (err == ESP_ERR_WIFI_STATE) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -1108,6 +1499,10 @@ static const espos_wifi_driver_t k_driver = {
     .portal_ip = PORTAL_IP,
     .stall_latch = &s_stall_latch,
     .fresh_reconnect = d_fresh_reconnect,
+#if BAND_RETURN
+    .band_scan = d_band_scan,
+    .band_move = d_band_move,
+#endif
 };
 
 const espos_wifi_driver_t *espos_wifi_driver(void)

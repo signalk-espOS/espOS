@@ -206,6 +206,16 @@ static esp_err_t d_set_tx_power(int dbm)
 
 static uint32_t s_stall_latch;
 
+/* The band check's scan: it stays out until the test ends it with
+ * espos_wifi_band_scan_end(), so a REST test can meet it running. */
+int espos_wifi_sim_band_scans;
+
+static esp_err_t d_band_scan(void)
+{
+    espos_wifi_sim_band_scans++;
+    return ESP_OK;
+}
+
 static const espos_wifi_driver_t k_driver = {
     .init = d_init,
     .deinit = d_deinit,
@@ -216,6 +226,7 @@ static const espos_wifi_driver_t k_driver = {
     .set_tx_power = d_set_tx_power,
     .portal_ip = "192.168.4.1",
     .stall_latch = &s_stall_latch,
+    .band_scan = d_band_scan,
 };
 
 const espos_wifi_driver_t *espos_wifi_driver(void)

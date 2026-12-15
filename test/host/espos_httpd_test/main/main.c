@@ -26,6 +26,7 @@
 #include "espos_httpd_sse.h"
 #include "espos_net.h"
 #include "espos_wifi.h"
+#include "espos_wifi_priv.h"
 #include "espos_sk.h"
 #include "espos_ota.h"
 #include "espos_power.h"
@@ -380,6 +381,29 @@ static esp_err_t coproc_clear(httpd_req_t *req)
     return espos_httpd_send_json(req, NULL, "{\"status\":\"cleared\"}");
 }
 
+/* port_sim.c's count of band scans; the hooks come from espos_wifi_priv.h. */
+extern int espos_wifi_sim_band_scans;
+
+/* Start the band check's scan, or end it, as the device port does from its
+ * timer and its SCAN_DONE. GET answers how many scans the port started. */
+static esp_err_t band_scan_post(httpd_req_t *req)
+{
+    char q[16] = { 0 };
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK && strcmp(q, "end") == 0) {
+        espos_wifi_band_scan_end();
+    } else {
+        espos_wifi_request_band(false);
+    }
+    return espos_httpd_send_json(req, NULL, "{\"status\":\"ok\"}");
+}
+
+static esp_err_t band_scan_get(httpd_req_t *req)
+{
+    char out[32];
+    snprintf(out, sizeof(out), "{\"started\":%d}", espos_wifi_sim_band_scans);
+    return espos_httpd_send_json(req, NULL, out);
+}
+
 static void harness_sk_inbound_init(void)
 {
     s_rx_lock = xSemaphoreCreateMutex();
@@ -394,6 +418,8 @@ static void harness_sk_inbound_init(void)
         { .uri = "/__harness/sse/cbs", .method = HTTP_GET, .handler = sse_probe_get },
         { .uri = "/__harness/coproc", .method = HTTP_POST, .handler = coproc_post },
         { .uri = "/__harness/coproc", .method = HTTP_DELETE, .handler = coproc_clear },
+        { .uri = "/__harness/wifi/band_scan", .method = HTTP_POST, .handler = band_scan_post },
+        { .uri = "/__harness/wifi/band_scan", .method = HTTP_GET, .handler = band_scan_get },
     };
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
         ESP_ERROR_CHECK(espos_httpd_register(&uris[i]));

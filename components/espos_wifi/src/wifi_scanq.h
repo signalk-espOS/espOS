@@ -1,0 +1,65 @@
+// SPDX-FileCopyrightText: 2026 Dirk Wahrheit
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Who started each scan still owed a SCAN_DONE (wifi_scanq.c). Pure, not
+ * thread-safe: the port holds a lock around every call. */
+
+typedef enum {
+    ESPOS_WIFI_SCAN_NONE = 0, /* no scan owed: one nobody here started */
+    ESPOS_WIFI_SCAN_WEB,      /* espos_wifi_scan_start(), for the web UI */
+    ESPOS_WIFI_SCAN_BAND,     /* the 5 GHz check's one-channel scan */
+} espos_wifi_scan_owner_t;
+
+#define ESPOS_WIFI_SCANQ_LEN 4
+
+/* A band scan still marked running this long after it started has lost its
+ * result: espos_wifi lets the web UI's scan and the next check go ahead. */
+#define ESPOS_WIFI_BAND_SCAN_STALE_MS 5000u
+/* The same for a scan of the web UI's: well above a full dual-band scan
+ * (about 8 s with DFS channels scanned passively, longer while the station
+ * connects). */
+#define ESPOS_WIFI_SCAN_STALE_MS 30000u
+/* The port's lost_ms for each: a second below, so that by the time
+ * espos_wifi lets the other owner scan, that scan gets its own result. The
+ * margin covers the two layers' clocks. */
+#define ESPOS_WIFI_SCANQ_BAND_LOST_MS (ESPOS_WIFI_BAND_SCAN_STALE_MS - 1000u)
+#define ESPOS_WIFI_SCANQ_WEB_LOST_MS  (ESPOS_WIFI_SCAN_STALE_MS - 1000u)
+
+typedef struct {
+    uint8_t owner;
+    uint32_t tag;     /* the owner's, handed back by pop */
+    uint32_t ms;      /* when it started */
+    uint32_t lost_ms; /* owed this long, its SCAN_DONE counts as lost */
+} espos_wifi_scanq_entry_t;
+
+typedef struct {
+    espos_wifi_scanq_entry_t e[ESPOS_WIFI_SCANQ_LEN]; /* oldest first */
+    uint8_t n;
+} espos_wifi_scanq_t;
+
+/* All owed scans forgotten: the driver was stopped, which reports none. */
+void espos_wifi_scanq_reset(espos_wifi_scanq_t *q);
+/* A scan is about to start. Entries owed past their lost_ms go first, then
+ * the oldest if the queue is still full. */
+void espos_wifi_scanq_push(espos_wifi_scanq_t *q, espos_wifi_scan_owner_t owner, uint32_t tag, uint32_t now_ms,
+                           uint32_t lost_ms);
+/* The scan just pushed did not start: take it back. */
+void espos_wifi_scanq_unpush(espos_wifi_scanq_t *q);
+/* A SCAN_DONE came: whose scan it reports (and its tag), or
+ * ESPOS_WIFI_SCAN_NONE. Only a push expires entries: a result that comes
+ * while no other scan started is its scan's, however late. */
+espos_wifi_scan_owner_t espos_wifi_scanq_pop(espos_wifi_scanq_t *q, uint32_t *tag);
+/* Is a scan of this owner still owed, and not yet lost? */
+bool espos_wifi_scanq_has(const espos_wifi_scanq_t *q, espos_wifi_scan_owner_t owner, uint32_t now_ms);
+
+#ifdef __cplusplus
+}
+#endif

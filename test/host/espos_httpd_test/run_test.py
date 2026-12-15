@@ -1569,6 +1569,47 @@ class WifiTests(unittest.TestCase):
             r.close()
         time.sleep(0.5)
 
+    def test_03b2_scan_busy_while_band_check_scans(self):
+        # The station is connected (test_03). While the check for the 5 GHz
+        # access point scans, a scan of the web UI's would get its results,
+        # so it is refused as busy, and accepted again once the check ends.
+        _, _, _, js = req("GET", "/api/v1/wifi/status")
+        self.assertEqual(js["state"], "connected")
+        _, _, _, before = req("GET", "/__harness/wifi/band_scan")
+        st, _, _, _ = req("POST", "/__harness/wifi/band_scan", {})
+        self.assertEqual(st, 200)
+        deadline = time.time() + 2
+        while time.time() < deadline:
+            _, _, _, now = req("GET", "/__harness/wifi/band_scan")
+            if now["started"] > before["started"]:
+                break
+            time.sleep(0.05)
+        self.assertGreater(now["started"], before["started"], "the band scan never started")
+        try:
+            st, _, _, js = req("POST", "/api/v1/wifi/scan", None)
+            self.assertEqual(st, 409, js)
+            self.assertEqual(js["error"], "busy")
+        finally:
+            req("POST", "/__harness/wifi/band_scan?end", {})
+        st, _, _, _ = req("POST", "/api/v1/wifi/scan", None)
+        self.assertEqual(st, 202)
+
+        # A band scan that never reports back (the link went mid-scan) stops
+        # blocking after ESPOS_WIFI_BAND_SCAN_STALE_MS, or the setup portal
+        # could never list networks again.
+        _, _, _, before = req("GET", "/__harness/wifi/band_scan")
+        req("POST", "/__harness/wifi/band_scan", {})
+        started = wait_for(lambda: req("GET", "/__harness/wifi/band_scan")[3]["started"] > before["started"],
+                           timeout=2, step=0.05)
+        self.assertTrue(started, "the band scan never started")
+        try:
+            st, _, _, _ = req("POST", "/api/v1/wifi/scan", None)
+            self.assertEqual(st, 409)
+            st = wait_for(lambda: req("POST", "/api/v1/wifi/scan", None)[0] == 202, timeout=8, step=0.25)
+            self.assertTrue(st, "a band scan that never reported back still blocks scans")
+        finally:
+            req("POST", "/__harness/wifi/band_scan?end", {})
+
     def test_03c_every_registered_connect_callback_reaches_a_new_client(self):
         """A fresh SSE client gets one snapshot per registered component.
 

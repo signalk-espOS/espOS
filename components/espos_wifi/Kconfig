@@ -74,4 +74,23 @@ menu "espOS WiFi"
             noise on its channel. Lower it where 5 GHz barely reaches the
             device. 0 takes the stronger signal whatever its band.
 
+    config ESPOS_WIFI_BAND_RETURN_S
+        int "Look for the 5 GHz access point again every this many seconds"
+        depends on SOC_WIFI_SUPPORT_5G
+        default 300
+        range 0 3600
+        help
+            The 5 GHz preference above applies only when the station scans
+            every channel. After a drop during which only 2.4 GHz answered,
+            the station would stay on 2.4 GHz until the next drop. While it
+            is there, and its network was last joined on 5 GHz, it scans
+            that one 5 GHz channel at this interval (the first time 30 s
+            after the join, or this interval if shorter) and moves back when
+            the access point is within the preference. The move is a drop
+            like any other to ESPOS_WIFI_KEEP_IP_S, which keeps the address
+            through it; with that at 0, every move ends the connections.
+            A move that ends on 2.4 GHz again doubles the
+            interval, up to 8 times this. A network pinned by BSSID is never
+            moved. 0 turns this off.
+
 endmenu

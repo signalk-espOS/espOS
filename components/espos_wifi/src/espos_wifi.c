@@ -49,6 +49,12 @@ static struct {
     size_t scan_count;
     bool scanning;
     uint32_t scan_done_ms;
+    uint32_t scan_ms; /* when the running scan started */
+    /* The port's short scan for the 5 GHz AP (wifi_band.c) runs: a scan
+     * asked for meanwhile is refused as busy, since its results would go to
+     * the band check instead. */
+    bool band_scanning;
+    uint32_t band_scan_ms; /* when it started (port clock) */
     TimerHandle_t cfg_debounce;
     espos_wifi_txp_t txp;  /* wifi.tx_power on its way to the driver (wifi_txp.c) */
     /* Driver actions requested by the SM are queued under the lock and run
@@ -62,7 +68,9 @@ static struct {
                ACT_PORTAL_STOP,
                ACT_FRESH_RECONNECT,
                ACT_TX_POWER,
-               ACT_DEINIT } type;
+               ACT_DEINIT,
+               ACT_BAND_SCAN,
+               ACT_BAND_MOVE } type;
         espos_wifi_net_t net;
         uint32_t radio_gen;  /* radio_gen when queued */
         uint32_t portal_gen; /* portal_gen when queued */
@@ -114,6 +122,9 @@ static struct {
     bool sm_ready;
     bool api_registered;
 } s;
+
+static bool scan_running(void);
+static bool band_running(void);
 
 static void lock(void)
 {
@@ -545,9 +556,39 @@ static void drain_all(void)
             unlock();
             break;
         }
+        case ACT_BAND_SCAN: {
+            /* Only on a connection, and never across a scan of the web UI's. */
+            lock();
+            bool go = s.sm_ready && s.sm.st.state == ESPOS_WIFI_ST_CONNECTED && !scan_running() &&
+                      !band_running() && s.drv->band_scan;
+            if (go) {
+                s.band_scanning = true;
+                s.band_scan_ms = s.drv->sm_port->now_ms(NULL);
+            }
+            unlock();
+            if (go && s.drv->band_scan() != ESP_OK) {
+                lock();
+                s.band_scanning = false;
+                unlock();
+            }
+            break;
+        }
+        case ACT_BAND_MOVE: {
+            /* A connect or disconnect the machine queued since the check has
+             * the radio now: the move would act behind its back. */
+            lock();
+            bool go = s.sm_ready && s.radio_gen == queued_gen && s.sm.st.state == ESPOS_WIFI_ST_CONNECTED &&
+                      s.drv->band_move;
+            unlock();
+            if (go) {
+                (void)s.drv->band_move();
+            }
+            break;
+        }
         case ACT_DEINIT: {
             esp_err_t e = s.drv->deinit ? s.drv->deinit() : ESP_OK;
             lock();
+            s.band_scanning = false; /* a scan the stop cut short reports nothing */
             s.stop_err = e;
             s.stop_done = s.stop_seq;
             s.stopping = false;
@@ -584,6 +625,29 @@ void espos_wifi_request_fresh_reconnect(void)
     }
     unlock();
     drain();
+}
+
+void espos_wifi_request_band(bool move)
+{
+    if (!s.lock) {
+        return;
+    }
+    lock();
+    if (s.sm_ready) {
+        queue_action(move ? ACT_BAND_MOVE : ACT_BAND_SCAN, NULL);
+    }
+    unlock();
+    drain();
+}
+
+void espos_wifi_band_scan_end(void)
+{
+    if (!s.lock) {
+        return;
+    }
+    lock();
+    s.band_scanning = false;
+    unlock();
 }
 
 /* A PUT touching several wifi keys notifies once per key; coalesce them so
@@ -799,17 +863,45 @@ esp_err_t espos_wifi_status_json(char **out_json)
 
 /* ---------------------------------------------------------------- scan */
 
+/* Under the lock. A scan whose result never came (the port wrote its
+ * SCAN_DONE off as lost) must not read as running for good: not to the web
+ * UI, nor to the band check, which waits for it. */
+static bool scan_running(void)
+{
+    if (s.scanning && s.drv->sm_port->now_ms(NULL) - s.scan_ms >= ESPOS_WIFI_SCAN_STALE_MS) {
+        s.scanning = false; /* and stays so past a clock wrap */
+    }
+    return s.scanning;
+}
+
+/* Under the lock. The band scan takes about 120 ms; one still marked running
+ * long after that has lost its result, and must keep neither the setup
+ * portal from listing networks nor the next check from running. By then the
+ * port no longer gives the next result to it (wifi_scanq.c). */
+static bool band_running(void)
+{
+    if (s.band_scanning && s.drv->sm_port->now_ms(NULL) - s.band_scan_ms >= ESPOS_WIFI_BAND_SCAN_STALE_MS) {
+        s.band_scanning = false;
+    }
+    return s.band_scanning;
+}
+
 esp_err_t espos_wifi_scan_start(void)
 {
     if (!s.lock || !s.drv->scan_start) {
         return ESP_ERR_INVALID_STATE;
     }
     lock();
-    if (s.scanning) {
+    if (scan_running()) {
         unlock();
         return ESP_OK;
     }
+    if (band_running()) {
+        unlock();
+        return ESP_ERR_INVALID_STATE;
+    }
     s.scanning = true;
+    s.scan_ms = s.drv->sm_port->now_ms(NULL);
     unlock();
     esp_err_t err = s.drv->scan_start();
     if (err != ESP_OK) {
@@ -870,7 +962,7 @@ esp_err_t espos_wifi_scan_json(char **out_json)
         return ESP_ERR_NO_MEM;
     }
     lock();
-    cJSON_AddBoolToObject(root, "scanning", s.scanning);
+    cJSON_AddBoolToObject(root, "scanning", scan_running());
     if (s.scan_done_ms) {
         cJSON_AddNumberToObject(root, "age_s", (s.drv->sm_port->now_ms(NULL) - s.scan_done_ms) / 1000);
     } else {

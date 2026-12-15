@@ -112,6 +112,45 @@ firmware with another preference scans again. A network pinned with
 `bssidN` always joins that access point. An access point with a different SSID per
 band is chosen through the network slots instead.
 
+A drop during which only 2.4 GHz answers (an access point that restarts and
+brings 2.4 GHz up first, say) would leave the station on 2.4 GHz until the
+next drop, and on a chip with 802.15.4 every 2.4 GHz frame is noise on the
+Zigbee or Thread channel. So while the station
+is on 2.4 GHz and its network is the one last joined on 5 GHz since power-on
+(one such access point is remembered, as for the fast reconnect), it scans
+that one 5 GHz channel for the same SSID: 30 s after the join (or after
+`CONFIG_ESPOS_WIFI_BAND_RETURN_S`, if that is shorter) and then every
+`CONFIG_ESPOS_WIFI_BAND_RETURN_S` (300 s by default, 0 turns it off). After a
+move that failed (below), the longer wait holds, also for the first check after
+a later 2.4 GHz join, until the station joins on 5 GHz again. The scan
+lasts about 100 ms (120 ms on a DFS channel, which is scanned passively), so
+802.15.4 loses the radio only that long. A preference of 0 still checks, and
+moves when 5 GHz is the stronger signal.
+
+When the access point is back within the preference, the station leaves the
+2.4 GHz one and joins it. To the address hold ([Short drops](#short-drops))
+that is a drop like any other: the address stays if the station is back on
+the same network within `CONFIG_ESPOS_WIFI_KEEP_IP_S`, and with it the open
+connections whose owners do not close them on `NETWORK_DOWN` (the Signal K
+stream does, and reconnects); with the hold run out, or at 0, they end. The status counts the move as a
+disconnect with reason 8. The 5 GHz access point gets one attempt: if it
+refuses the station, a scan of all channels decides, as after any drop. An
+access point the station would refuse anyway (open or WEP, for a network with
+a password) is not moved to. If the move ends on 2.4 GHz again, the wait
+doubles, up to eight times the setting. A network pinned with `bssidN` is
+never moved. A scan from the web UI during the check answers 409 busy.
+
+Each association logs its band and how the access point was chosen: after a
+scan of all channels, the last known access point, or a pin. The driver's own
+scan does not report what it found, so the check right after a 2.4 GHz join
+is what logs whether 5 GHz was there:
+
+```
+associated with aa:bb:cc:dd:ee:f1 on channel 11 (2.4 GHz), RSSI -57 dBm, the best after a scan of all channels (5 GHz wins unless more than 20 dB weaker)
+on 2.4 GHz: looking for aa:bb:cc:dd:ee:f0 on 5 GHz channel 149 in 30 s
+5 GHz check: aa:bb:cc:dd:ee:f0 on channel 149 is back at -46 dBm (channel 11: -57 dBm); moving to it
+```
+
 ## Access points that keep a restarted station
 
 A device that restarts without saying goodbye (a power cut, a crash, a flash
