@@ -68,17 +68,15 @@ class EventDecoder {
   using EventFn = bool (*)(void* ctx, const DecodedEvent& ev);
 
   // Guardrails (reference asyncio default header limit is 64 KiB; we cap
-  // the header line smaller and the data block generously, and stream the
-  // payload so it never has to fit a fixed cap).
+  // the header line smaller).
   static constexpr size_t kMaxHeaderBytes = 8 * 1024;
   static constexpr size_t kMaxDataBytes = 64 * 1024;
-  // A payload is streamed rather than capped to a working size, but it still
-  // has to be bounded: feed() adds the two lengths, and on a 32-bit target an
-  // unbounded payload_length wraps that sum to something small enough to look
-  // satisfied, dispatching a pointer past the buffer with a huge length.
-  // 2 GiB is exactly representable as a double (these arrive as JSON numbers)
-  // and leaves the sum well inside size_t on every target espOS builds for.
-  static constexpr size_t kMaxPayloadBytes = size_t{2} * 1024 * 1024 * 1024;
+  // feed() buffers an event's data and payload whole before dispatching it,
+  // and the port takes any client on the network without a key: a cap past
+  // what an event really carries lets one connection announce a huge payload
+  // and grow the buffer until the heap is gone and the allocation aborts.
+  // Wyoming audio chunks are a few KiB (piper sends 1024 samples, 2 KiB).
+  static constexpr size_t kMaxPayloadBytes = 64 * 1024;
 
   // feed() appends `chunk` and drains as many complete events as possible,
   // calling on_event(ctx, ev) for each. Returns false on framing error.

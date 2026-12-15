@@ -216,6 +216,31 @@ TEST_CASE("a payload_length that would wrap the byte count is rejected", "[frami
     TEST_ASSERT_EQUAL_UINT32(0, (uint32_t)sink.events.size());
 }
 
+/* The decoder holds an event whole before dispatching it, so the payload cap
+ * is also the most memory one client on the network can make it take. */
+TEST_CASE("a payload_length past the cap is rejected before anything is buffered", "[framing]")
+{
+    EventDecoder dec;
+    Sink sink;
+    const std::string line = "{\"type\":\"audio-chunk\",\"payload_length\":" +
+                             std::to_string(EventDecoder::kMaxPayloadBytes + 1) + "}\n";
+    const std::vector<uint8_t> wire = as_bytes(line);
+    TEST_ASSERT_FALSE(dec.feed(wire.data(), wire.size(), collect, &sink));
+    TEST_ASSERT_TRUE(dec.failed());
+    TEST_ASSERT_EQUAL_UINT32(0, (uint32_t)sink.events.size());
+}
+
+TEST_CASE("a payload of exactly the cap is delivered", "[framing]")
+{
+    EventDecoder dec;
+    Sink sink;
+    std::vector<uint8_t> wire = as_bytes("{\"type\":\"audio-chunk\",\"payload_length\":" +
+                                         std::to_string(EventDecoder::kMaxPayloadBytes) + "}\n");
+    wire.resize(wire.size() + EventDecoder::kMaxPayloadBytes, 0x55);
+    TEST_ASSERT_TRUE(dec.feed(wire.data(), wire.size(), collect, &sink));
+    TEST_ASSERT_EQUAL_UINT32(1, (uint32_t)sink.events.size());
+}
+
 TEST_CASE("a header line that never ends is rejected at the cap", "[framing]")
 {
     EventDecoder dec;
