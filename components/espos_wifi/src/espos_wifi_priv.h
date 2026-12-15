@@ -54,9 +54,13 @@ void espos_wifi_request_fresh_reconnect(void);
  * actions already queued. */
 void espos_wifi_request_band(bool move);
 /* A band scan still marked running this long after it started has ended
- * without a word: a scan the web UI asks for then goes ahead, and the port
- * stops waiting for the band scan's result. */
+ * without a word: a scan the web UI asks for then goes ahead. The port keeps
+ * the band scan's claim on the next SCAN_DONE regardless: scans report in
+ * the order they started, so a late one is still the band scan's. */
 #define ESPOS_WIFI_BAND_SCAN_STALE_MS 5000u
+/* The same for a scan of the web UI's: well above a full dual-band scan
+ * (about 8 s with DFS channels scanned passively). */
+#define ESPOS_WIFI_SCAN_STALE_MS 20000u
 /* The port's band scan has ended (or never started). */
 void espos_wifi_band_scan_end(void);
 void espos_wifi_scan_done(const espos_wifi_scan_entry_t *entries, size_t n);

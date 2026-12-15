@@ -49,6 +49,7 @@ static struct {
     size_t scan_count;
     bool scanning;
     uint32_t scan_done_ms;
+    uint32_t scan_ms; /* when the running scan started */
     /* The port's short scan for the 5 GHz AP (wifi_band.c) runs: a scan
      * asked for meanwhile is refused as busy, since its results would go to
      * the band check instead. */
@@ -865,23 +866,25 @@ esp_err_t espos_wifi_scan_start(void)
         return ESP_ERR_INVALID_STATE;
     }
     lock();
-    if (s.scanning) {
+    uint32_t now = s.drv->sm_port->now_ms(NULL);
+    /* A scan whose result never came (the port gave its SCAN_DONE to a band
+     * scan that had lost its own, say) must not answer "scanning" for good. */
+    if (s.scanning && now - s.scan_ms < ESPOS_WIFI_SCAN_STALE_MS) {
         unlock();
         return ESP_OK;
     }
     if (s.band_scanning) {
-        /* The band scan takes about 120 ms, 5 s even with the radio shared.
-         * One still marked running then ended without telling us (the link
-         * went mid-scan, say) and must not keep the setup portal from
-         * listing networks; d_scan_start drops its claim on the next
-         * SCAN_DONE, so keep the window well above any real scan. */
-        if (s.drv->sm_port->now_ms(NULL) - s.band_scan_ms < ESPOS_WIFI_BAND_SCAN_STALE_MS) {
+        /* The band scan takes about 120 ms. One still marked running long
+         * after that ended without telling us (the link went mid-scan, say),
+         * and must not keep the setup portal from listing networks. */
+        if (now - s.band_scan_ms < ESPOS_WIFI_BAND_SCAN_STALE_MS) {
             unlock();
             return ESP_ERR_INVALID_STATE;
         }
         s.band_scanning = false;
     }
     s.scanning = true;
+    s.scan_ms = now;
     unlock();
     esp_err_t err = s.drv->scan_start();
     if (err != ESP_OK) {
