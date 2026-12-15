@@ -119,16 +119,19 @@ Zigbee or Thread channel. So while the station
 is on 2.4 GHz and its network was last joined on 5 GHz since power-on, it
 scans that one 5 GHz channel for the same SSID: 30 s after the join (or after
 `CONFIG_ESPOS_WIFI_BAND_RETURN_S`, if that is shorter) and then every
-`CONFIG_ESPOS_WIFI_BAND_RETURN_S` (300 s by default, 0 turns it off). The scan
+`CONFIG_ESPOS_WIFI_BAND_RETURN_S` (300 s by default, 0 turns it off). After a
+move that failed (below), the longer wait holds, also for the first check after
+a later 2.4 GHz join, until the station joins on 5 GHz again. The scan
 lasts about 100 ms (120 ms on a DFS channel, which is scanned passively), so
 802.15.4 loses the radio only that long. A preference of 0 still checks, and
 moves when 5 GHz is the stronger signal.
 
 When the access point is back within the preference, the station leaves the
 2.4 GHz one and joins it. To the address hold ([Short drops](#short-drops))
-that is a drop like any other: the address and its connections stay if the
-station is back on the same network within `CONFIG_ESPOS_WIFI_KEEP_IP_S`, and
-end otherwise, or at once with the hold at 0. The status counts the move as a
+that is a drop like any other: the address stays if the station is back on
+the same network within `CONFIG_ESPOS_WIFI_KEEP_IP_S`, and with it the open
+connections whose owners do not close them on `NETWORK_DOWN` (the Signal K
+stream does, and reconnects); with the hold run out, or at 0, they end. The status counts the move as a
 disconnect with reason 8. The 5 GHz access point gets one attempt: if it
 refuses the station, a scan of all channels decides, as after any drop. An
 access point the station would refuse anyway (open or WEP, for a network with

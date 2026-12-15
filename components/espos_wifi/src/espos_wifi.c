@@ -890,6 +890,17 @@ esp_err_t espos_wifi_scan_start(void)
     return err;
 }
 
+bool espos_wifi_scan_pending(void)
+{
+    if (!s.lock) {
+        return false;
+    }
+    lock();
+    bool pending = s.scanning;
+    unlock();
+    return pending;
+}
+
 void espos_wifi_scan_done(const espos_wifi_scan_entry_t *entries, size_t n)
 {
     lock();

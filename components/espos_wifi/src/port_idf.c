@@ -870,16 +870,22 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         const wifi_event_sta_scan_done_t *e = data;
 #if BAND_RETURN
         if (atomic_exchange(&s_band_scan, false)) {
-            /* Past ESPOS_WIFI_BAND_SCAN_STALE_MS the band scan counts as lost
-             * and a scan of the web UI's may be running: this is that one's.
-             * Should it be the band scan's after all, its event held up that
-             * long, the web UI lists what that scan found until its own
-             * results arrive: both are completed scans of the same radio. */
             if ((unsigned)hold_now_ms() - atomic_load(&s_band_scan_ms) < ESPOS_WIFI_BAND_SCAN_STALE_MS) {
                 band_scan_done(e && e->status == 0);
                 break;
             }
+            /* Past ESPOS_WIFI_BAND_SCAN_STALE_MS the band scan counted as
+             * lost, and the web UI may have started a scan since. With none
+             * of its scans out, this is the band scan's, late: its one-channel
+             * list must not stand in for the web UI's. With one out, the
+             * event may be either; the web UI takes it, and should it be the
+             * band scan's, its own follows and replaces it. */
             espos_wifi_band_scan_end();
+            if (!espos_wifi_scan_pending()) {
+                ESP_LOGD(TAG, "5 GHz check: late scan result dropped");
+                esp_wifi_clear_ap_list();
+                break;
+            }
         }
 #endif
         if (e && e->status != 0) {
