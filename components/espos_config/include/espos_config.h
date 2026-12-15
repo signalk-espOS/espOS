@@ -102,7 +102,9 @@ esp_err_t espos_config_get_version(const char *ns, uint16_t *stored, uint16_t *c
 
 /* Reads: return ESP_OK with the stored value or the compiled-in default.
  * ESP_ERR_NOT_FOUND only if ns/key are not declared. Another error means the
- * store failed (NVS): *out then holds the default, as for a missing value. */
+ * store failed (NVS): *out then holds the default, as for a missing value.
+ * ESP_ERR_NO_MEM from the getter's own buffer, or a type mismatch
+ * (ESP_ERR_INVALID_ARG), leaves *out untouched. */
 esp_err_t espos_config_get_bool(const char *ns, const char *key, bool *out);
 esp_err_t espos_config_get_i32(const char *ns, const char *key, int32_t *out);
 esp_err_t espos_config_get_float(const char *ns, const char *key, float *out);
