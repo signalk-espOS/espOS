@@ -53,6 +53,7 @@ static struct {
      * asked for meanwhile is refused as busy, since its results would go to
      * the band check instead. */
     bool band_scanning;
+    uint32_t band_scan_ms; /* when it started (port clock) */
     TimerHandle_t cfg_debounce;
     espos_wifi_txp_t txp;  /* wifi.tx_power on its way to the driver (wifi_txp.c) */
     /* Driver actions requested by the SM are queued under the lock and run
@@ -558,6 +559,7 @@ static void drain_all(void)
                       !s.band_scanning && s.drv->band_scan;
             if (go) {
                 s.band_scanning = true;
+                s.band_scan_ms = s.drv->sm_port->now_ms(NULL);
             }
             unlock();
             if (go && s.drv->band_scan() != ESP_OK) {
@@ -868,8 +870,14 @@ esp_err_t espos_wifi_scan_start(void)
         return ESP_OK;
     }
     if (s.band_scanning) {
-        unlock();
-        return ESP_ERR_INVALID_STATE; /* busy for a few hundred ms at most */
+        /* The band scan takes 120 ms at most. One still marked running long
+         * after that ended without telling us (the link went mid-scan, say),
+         * and must not keep the setup portal from listing networks. */
+        if (s.drv->sm_port->now_ms(NULL) - s.band_scan_ms < ESPOS_WIFI_BAND_SCAN_STALE_MS) {
+            unlock();
+            return ESP_ERR_INVALID_STATE;
+        }
+        s.band_scanning = false;
     }
     s.scanning = true;
     unlock();

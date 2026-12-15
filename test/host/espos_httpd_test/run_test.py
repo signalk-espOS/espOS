@@ -1594,6 +1594,26 @@ class WifiTests(unittest.TestCase):
         st, _, _, _ = req("POST", "/api/v1/wifi/scan", None)
         self.assertEqual(st, 202)
 
+        # A band scan that never reports back (the link went mid-scan) stops
+        # blocking after ESPOS_WIFI_BAND_SCAN_STALE_MS, or the setup portal
+        # could never list networks again.
+        _, _, _, before = req("GET", "/__harness/wifi/band_scan")
+        req("POST", "/__harness/wifi/band_scan", {})
+        deadline = time.time() + 2
+        while time.time() < deadline:
+            _, _, _, now = req("GET", "/__harness/wifi/band_scan")
+            if now["started"] > before["started"]:
+                break
+            time.sleep(0.05)
+        try:
+            st, _, _, _ = req("POST", "/api/v1/wifi/scan", None)
+            self.assertEqual(st, 409)
+            time.sleep(2.2)
+            st, _, _, js = req("POST", "/api/v1/wifi/scan", None)
+            self.assertEqual(st, 202, js)
+        finally:
+            req("POST", "/__harness/wifi/band_scan?end", {})
+
     def test_03c_every_registered_connect_callback_reaches_a_new_client(self):
         """A fresh SSE client gets one snapshot per registered component.
 

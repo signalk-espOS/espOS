@@ -88,7 +88,8 @@ menu "espOS WiFi"
             after the join, or this interval if shorter) and moves back when
             the access point is within the preference. The move is a drop
             like any other to ESPOS_WIFI_KEEP_IP_S, which keeps the address
-            through it. A move that ends on 2.4 GHz again doubles the
+            through it; with that at 0, every move ends the connections.
+            A move that ends on 2.4 GHz again doubles the
             interval, up to 8 times this. A network pinned by BSSID is never
             moved. 0 turns this off.
 

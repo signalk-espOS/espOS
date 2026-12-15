@@ -53,6 +53,9 @@ void espos_wifi_request_fresh_reconnect(void);
 /* Queue the driver's band_scan (move false) or band_move behind the radio
  * actions already queued. */
 void espos_wifi_request_band(bool move);
+/* A band scan still marked running this long after it started has ended
+ * without a word: a scan the web UI asks for then goes ahead. */
+#define ESPOS_WIFI_BAND_SCAN_STALE_MS 2000u
 /* The port's band scan has ended (or never started). */
 void espos_wifi_band_scan_end(void);
 void espos_wifi_scan_done(const espos_wifi_scan_entry_t *entries, size_t n);

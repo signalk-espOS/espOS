@@ -206,6 +206,7 @@ static atomic_bool s_assoc_pinned;
 static atomic_bool s_attempt_pinned;
 /* Our scan is out: its SCAN_DONE is the band check's, not the web UI's. */
 static atomic_bool s_band_scan;
+static atomic_uint s_band_scan_ms; /* when it started, hold_now_ms() */
 /* band_move left the 2.4 GHz AP; taken by the next association. */
 static atomic_bool s_band_moved;
 /* The 5 GHz AP the last check found, for band_move. Written on the event
@@ -678,6 +679,7 @@ static esp_err_t d_band_scan(void)
      * the driver's 360 ms would be long for 802.15.4, and one beacon
      * interval (102 ms) with a margin is enough to hear the AP. */
     sc.scan_time.passive = 120;
+    atomic_store(&s_band_scan_ms, (unsigned)hold_now_ms());
     atomic_store(&s_band_scan, true);
     esp_err_t err = esp_wifi_scan_start(&sc, false);
     if (err != ESP_OK) {
@@ -700,6 +702,9 @@ static esp_err_t d_band_move(void)
                              BAND_PREF);
     atomic_store(&s_fast_attempts_left, 1);
     atomic_store(&s_band_moved, true);
+    if (!s_hold_timer) {
+        ESP_LOGI(TAG, "5 GHz move: no address hold (CONFIG_ESPOS_WIFI_KEEP_IP_S is 0), so connections end");
+    }
     /* ACT_BAND_MOVE runs only while no disconnect of the state machine's is
      * queued, so a marker still set is from one whose echo never came, and
      * would swallow this drop's echo: the state machine would never hear of
@@ -863,8 +868,13 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         const wifi_event_sta_scan_done_t *e = data;
 #if BAND_RETURN
         if (atomic_exchange(&s_band_scan, false)) {
-            band_scan_done(e && e->status == 0);
-            break;
+            /* Past ESPOS_WIFI_BAND_SCAN_STALE_MS the band scan counts as lost
+             * and a scan of the web UI's may be running: this is that one's. */
+            if ((unsigned)hold_now_ms() - atomic_load(&s_band_scan_ms) < ESPOS_WIFI_BAND_SCAN_STALE_MS) {
+                band_scan_done(e && e->status == 0);
+                break;
+            }
+            espos_wifi_band_scan_end();
         }
 #endif
         if (e && e->status != 0) {
