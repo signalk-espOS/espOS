@@ -276,7 +276,16 @@ esp_err_t espos_httpd_start(void)
     if (espos_config_subscribe(config_changed, NULL) != ESP_OK) {
         ESP_LOGE(TAG, "no config subscription: a new httpd.api_key applies only after a reboot");
     }
-    ESP_ERROR_CHECK(espos_httpd_auth_init());
+    err = espos_httpd_auth_init();
+    if (err != ESP_OK) {
+        /* No API rather than an open one: without the key, no protected
+         * handler may exist. */
+        ESP_LOGE(TAG, "auth settings unreadable (%s); not serving", esp_err_to_name(err));
+        espos_config_unsubscribe(config_changed, NULL);
+        httpd_stop(s_server);
+        s_server = NULL;
+        return err;
+    }
     ESP_ERROR_CHECK(espos_httpd_register_config_api());
     ESP_ERROR_CHECK(espos_httpd_register_system_api());
     ESP_ERROR_CHECK(espos_httpd_register_logs_api());

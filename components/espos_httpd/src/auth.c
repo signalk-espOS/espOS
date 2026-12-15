@@ -75,8 +75,9 @@ static const char *TAG = "espos_auth";
 /* "Bearer " + the longest key + room to notice a longer one */
 #define AUTH_HDR_MAX (7 + ESPOS_HTTPD_AUTH_KEY_MAX + 8)
 #define HOST_MAX     140 /* an httpd.allowed_hosts name (128) plus ":65535" */
-/* scheme + host + port; a Referer is cut here too — only its authority matters */
-#define ORIGIN_MAX 112
+/* "https://" + the longest Host; a Referer is cut here too, as only its
+ * authority matters */
+#define ORIGIN_MAX (8 + HOST_MAX)
 
 #define HOSTS_MAX 129 /* httpd.allowed_hosts maxLength + NUL */
 
