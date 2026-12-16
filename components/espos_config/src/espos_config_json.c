@@ -98,8 +98,12 @@ static cJSON *export_ns(const espos_cfg_ns_t *nd, bool include_secrets)
         espos_cfg_value_t v;
         size_t blen = 0;
         bool is_set = false;
-        if (espos_config_read_effective(nd, k, &v, sbuf, bbuf, &blen, &is_set) != ESP_OK) {
-            continue;
+        /* A key the store cannot read is exported as its default, unset. */
+        esp_err_t rerr = espos_config_read_effective(nd, k, &v, sbuf, bbuf, &blen, &is_set);
+        if (rerr != ESP_OK) {
+            ESP_LOGW(TAG, "export: reading %s.%s failed (%s); exported as the default", nd->name, k->name,
+                     esp_err_to_name(rerr));
+            is_set = false;
         }
         cJSON *jv = value_to_json(k, &v, is_set, include_secrets);
         if (!jv || !cJSON_AddItemToObject(obj, k->name, jv)) {

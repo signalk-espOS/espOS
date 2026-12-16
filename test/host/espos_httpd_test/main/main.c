@@ -22,6 +22,7 @@
 
 #include "espos_cfg_keys.h"
 #include "espos_config.h"
+#include "espos_config_backend.h"
 #include "espos_httpd.h"
 #include "espos_httpd_sse.h"
 #include "espos_net.h"
@@ -381,6 +382,32 @@ static esp_err_t coproc_clear(httpd_req_t *req)
     return espos_httpd_send_json(req, NULL, "{\"status\":\"cleared\"}");
 }
 
+/* The NVS store, with reads of httpd.api_key failing on request, so a test
+ * can see the auth reload keep the loaded key and retry (AuthTests). */
+static espos_config_backend_t s_faulty_nvs;
+static volatile bool s_fail_key_read;
+
+static esp_err_t faulty_get(void *ctx, espos_config_bh_t h, const char *key, espos_cfg_type_t type, void *buf,
+                            size_t *len)
+{
+    if (s_fail_key_read && strcmp(key, ESPOS_CFG_HTTPD_API_KEY) == 0) {
+        return ESP_FAIL;
+    }
+    return espos_config_backend_nvs()->get(ctx, h, key, type, buf, len);
+}
+
+static esp_err_t fail_key_post(httpd_req_t *req)
+{
+    s_fail_key_read = true;
+    return espos_httpd_send_json(req, NULL, "{\"status\":\"failing\"}");
+}
+
+static esp_err_t fail_key_clear(httpd_req_t *req)
+{
+    s_fail_key_read = false;
+    return espos_httpd_send_json(req, NULL, "{\"status\":\"cleared\"}");
+}
+
 /* port_sim.c's count of band scans; the hooks come from espos_wifi_priv.h. */
 extern int espos_wifi_sim_band_scans;
 
@@ -424,6 +451,14 @@ static void harness_sk_inbound_init(void)
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
         ESP_ERROR_CHECK(espos_httpd_register(&uris[i]));
     }
+    /* Public: while the key cannot be read, nothing protected answers. */
+    static const httpd_uri_t fault_uris[] = {
+        { .uri = "/__harness/config/fail_key", .method = HTTP_POST, .handler = fail_key_post },
+        { .uri = "/__harness/config/fail_key", .method = HTTP_DELETE, .handler = fail_key_clear },
+    };
+    for (size_t i = 0; i < sizeof(fault_uris) / sizeof(fault_uris[0]); i++) {
+        ESP_ERROR_CHECK(espos_httpd_register_ex(&fault_uris[i], ESPOS_HTTPD_PUBLIC));
+    }
 }
 
 void app_main(void)
@@ -441,7 +476,11 @@ void app_main(void)
     if (getenv("ESPOS_TEST_FRESH")) {
         (void)nvs_flash_erase_partition("nvs");
     }
-    ESP_ERROR_CHECK(espos_config_init(NULL, NULL));
+    /* The key unreadable from the start: the server must come up closed. */
+    s_fail_key_read = getenv("ESPOS_SIM_FAIL_KEY") != NULL;
+    s_faulty_nvs = *espos_config_backend_nvs();
+    s_faulty_nvs.get = faulty_get;
+    ESP_ERROR_CHECK(espos_config_init(&s_faulty_nvs, NULL));
     ESP_ERROR_CHECK(espos_config_subscribe(on_change, NULL));
     /* The harness overrides the configured port so the runner can pick one. */
     ESP_ERROR_CHECK(espos_config_set_i32(ESPOS_CFG_NS_HTTPD, ESPOS_CFG_HTTPD_PORT, port));

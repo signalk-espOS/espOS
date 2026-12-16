@@ -277,7 +277,7 @@ esp_err_t espos_prov_start(const espos_prov_cfg_t *cfg)
          * A PoP printed on the enclosure at manufacture would be better
          * still, and is what cfg->pop is for. */
         char stored[sizeof(s.pop)] = { 0 };
-        espos_config_get_str(ESPOS_CFG_NS_PROV, ESPOS_CFG_PROV_POP, stored, sizeof(stored), NULL);
+        esp_err_t pop_err = espos_config_get_str(ESPOS_CFG_NS_PROV, ESPOS_CFG_PROV_POP, stored, sizeof(stored), NULL);
         if (stored[0]) {
             snprintf(s.pop, sizeof(s.pop), "%s", stored);
         } else {
@@ -288,7 +288,14 @@ esp_err_t espos_prov_start(const espos_prov_cfg_t *cfg)
                 s.pop[i] = kAlphabet[rnd[i] % (sizeof(kAlphabet) - 1)];
             }
             s.pop[sizeof(rnd)] = '\0';
-            espos_config_set_str(ESPOS_CFG_NS_PROV, ESPOS_CFG_PROV_POP, s.pop);
+            /* A PoP that could not be read may still be stored: this one
+             * serves this boot only, rather than replacing it for good. */
+            if (pop_err == ESP_OK) {
+                espos_config_set_str(ESPOS_CFG_NS_PROV, ESPOS_CFG_PROV_POP, s.pop);
+            } else {
+                ESP_LOGW(TAG, "reading prov.pop failed (%s); using a PoP for this boot only",
+                         esp_err_to_name(pop_err));
+            }
         }
     }
 

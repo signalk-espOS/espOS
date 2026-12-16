@@ -27,6 +27,7 @@ typedef struct mem_ns {
 struct espos_config_mem {
     mem_ns_t *namespaces;
     esp_err_t write_fault;
+    esp_err_t read_fault;
     bool inited;
 };
 
@@ -71,6 +72,11 @@ void espos_config_mem_destroy(espos_config_mem_t *m)
 void espos_config_mem_set_write_fault(espos_config_mem_t *m, esp_err_t err)
 {
     m->write_fault = err;
+}
+
+void espos_config_mem_set_read_fault(espos_config_mem_t *m, esp_err_t err)
+{
+    m->read_fault = err;
 }
 
 static mem_ns_t *find_ns(espos_config_mem_t *m, const char *name, bool create)
@@ -215,7 +221,10 @@ static void be_close(void *ctx, espos_config_bh_t h)
 static esp_err_t be_get(void *ctx, espos_config_bh_t h, const char *key, espos_cfg_type_t type,
                         void *buf, size_t *len)
 {
-    (void)ctx;
+    espos_config_mem_t *m = ctx;
+    if (m->read_fault != ESP_OK) {
+        return m->read_fault;
+    }
     mem_ns_t *ns = h;
     entry_t *e = find_entry(ns, key);
     if (!e) {

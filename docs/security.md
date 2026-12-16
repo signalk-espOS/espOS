@@ -30,6 +30,67 @@ It does not protect against someone **capturing traffic** on the network
 **the USB port** (a development build has no Secure Boot and no flash
 encryption), or the Signal K server, which the device trusts by design.
 
+## Addressing the device
+
+A request to a protected endpoint that needs no key (on a device without
+one, or on the setup network while it is exempt) must name the device in
+its `Host` header in a way no public DNS server answers for: an IP address,
+a name of one label (`localhost`, `boat`), any `*.local` name, or a name
+listed in `httpd.allowed_hosts`. Anything else is judged as if it had
+arrived without the exemption: on a device without a key it gets
+`403 forbidden_host`; on the setup network while a key is set (the key
+recovery window) it needs that key like any other request, so it gets
+`401`; and a build with `CONFIG_ESPOS_HTTPD_AUTH_REQUIRED=y` and no key
+still answers `403 auth_unconfigured`. Public endpoints
+([REST API](rest-api.md) marks them) are not checked at all.
+
+That closes **DNS rebinding**. A web page can point its own name at the
+device's address; the browser then treats the device as the page's own
+site, so the `Content-Type` rule below never comes into play and the page
+could use the whole API. The `Host` header still carries the page's name,
+and that is what gets refused.
+
+If your router gives the device a DNS name (`cockpit.fritz.box`), add it to
+`httpd.allowed_hosts` (empty by default; up to 128 characters of names
+separated by commas or spaces, matched without regard to case, port or a
+trailing dot), or set an API key: once a key is
+set, the key decides and `Host` doesn't matter, because a page has no key
+to present.
+
+A change to `httpd.allowed_hosts` applies at once. One case is known not
+to: if the settings store fails to read while the list is emptied, the
+write still lands but compares as unchanged, so no one is told and names
+from before keep working until the next change or a reboot. Telling every
+subscriber about every failed read would be the fix, and it would make
+other components (WiFi among them) reload defaults over working settings
+whenever the store misbehaves. A store that fails reads is broken anyway,
+and a device without a key is open on the LAN whatever the list says.
+
+### When the settings store fails to read
+
+A read that fails is reported, not passed off as the default. The HTTP
+server fails closed and tries again every 5 s: while it cannot read the
+API key it ends every session and answers every protected request and
+login with `503 auth_unavailable`, whatever key comes with it and on the
+setup network too (an events stream opened before stays open until it
+disconnects); a key that cannot be read at start brings the server up
+in that state rather than not at all. While it cannot read
+`httpd.allowed_hosts` it trusts none of the names in it, and while it
+cannot read `httpd.session_ttl_s` no new session lasts longer than the
+default day. The N2K node keeps the instances the bus has, and
+provisioning uses a fresh PoP for that boot without saving it. An
+instance an MFD set is saved only if nobody wrote that setting after the
+bus pass that changed it began (`espos_config_set_i32_unless_written()`),
+so a person's edit wins even when the store could not tell them apart by
+value; one made during that same pass wins too, and the node logs that
+the MFD's choice was not kept. The store keeps the time of the last write
+of every setting, so no number of writes to other settings hides one.
+
+What is not covered: a write of a setting's default value over a value
+that cannot be read notifies no one (see above), so the components keep
+what they had. Change the setting again, or reboot, once the store
+reads.
+
 ## REST authentication
 
 Every endpoint is protected unless it is one of the few public ones
@@ -85,9 +146,14 @@ version, and whether a key is needed), the captive-portal probe URLs, and
 While **no key is set**, a request that arrives on the device's own setup
 network needs no authentication. That is what the setup network is for:
 `http://192.168.4.1` on a new or factory-reset device is where you enter the
-first `httpd.api_key`. The device checks the local address the request came
-in on, so a remote client can't fake it, and it never applies to requests
-over the station WiFi or Ethernet.
+first `httpd.api_key`. The device checks both ends of the connection: the
+request must arrive at the access point's address and come from an address
+on the access point's network. The first alone is not enough, because the
+network stack accepts a packet for any of the device's addresses on any
+interface, so a machine on the station WiFi or Ethernet that routes
+192.168.4.1 through the device would otherwise count as being on the setup
+network. A client that fakes a source address on that network never gets an
+answer back, so it can't open a connection.
 
 Once a key is set, the setup network is treated like any other: a Bearer key
 or a login, the origin rule, the throttle. Being on it proves nothing about
@@ -103,7 +169,8 @@ always; [Decisions](decisions.md) records why that changed.
 three times**. Let it come up each time, and switch it off again within 20 s
 of the first two boots. After the third power-on, leave it running: for 10
 minutes the setup network needs no key. Join `espOS-xxxx`, open the Config
-page and set a new key.
+page at `http://192.168.4.1` (or another name the device accepts, see
+[Addressing the device](#addressing-the-device)) and set a new key.
 The setup network has to be up for this. A device connected to your WiFi
 doesn't show one, so switch that access point off or take the device out of
 its range; the setup network then comes up after `wifi.portal_after_s`
@@ -134,7 +201,9 @@ The details:
   itself up.
 * The count is kept in NVS, because RTC memory doesn't survive a power cut.
   It is only written while a key is set, so a device without a key pays no
-  flash writes for it.
+  flash writes for it. A boot that cannot read the key does not count
+  either: it may have none, and a window it opened could outlive the setup
+  of a first key.
 * A boot that lasts longer than `CONFIG_ESPOS_HTTPD_RECOVERY_CLEAR_S` resets
   the count, so only quick cycles add up.
 * The window lives in RAM, so a reboot ends it.
@@ -181,6 +250,21 @@ the device and the server. On a boat's own network that is an accepted
 trade-off; the same network carries NMEA with no authentication at all. On a
 shared marina network, treat the key as seen and change it when you are back
 on your own network.
+
+## Other ports
+
+The API key protects the web server only. Some components open ports of
+their own, with no key, because the clients on the other end have none to
+send:
+
+| Port | Component | Anyone on the network can |
+|---|---|---|
+| 2599 (TCP) | `espos_n2k` candump server | read the NMEA 2000 bus, and send frames onto it. Firmware that installs `Node::tx_filter()` on the server refuses only client frames with the node's own source address |
+| 10700 (TCP) | `espos_voice` Wyoming satellite | play audio on the speaker, receive the speech of a push-to-talk or wake-word utterance, and take the one client slot from the orchestrator |
+
+Both are the protocols' own model (signalk-server's candump input, Home
+Assistant's satellites). Keep them on the boat's own network, and leave them
+out of a firmware that has no use for them.
 
 ## Transport
 

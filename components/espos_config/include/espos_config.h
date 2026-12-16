@@ -101,7 +101,10 @@ esp_err_t espos_config_get_version(const char *ns, uint16_t *stored, uint16_t *c
 /* ---------------------------------------------------------------- accessors */
 
 /* Reads: return ESP_OK with the stored value or the compiled-in default.
- * ESP_ERR_NOT_FOUND only if ns/key are not declared. */
+ * ESP_ERR_NOT_FOUND only if ns/key are not declared. Another error means the
+ * store failed (NVS): *out then holds the default, as for a missing value.
+ * ESP_ERR_NO_MEM from the getter's own buffer, or a type mismatch
+ * (ESP_ERR_INVALID_ARG), leaves *out untouched. */
 esp_err_t espos_config_get_bool(const char *ns, const char *key, bool *out);
 esp_err_t espos_config_get_i32(const char *ns, const char *key, int32_t *out);
 esp_err_t espos_config_get_float(const char *ns, const char *key, float *out);
@@ -122,6 +125,22 @@ esp_err_t espos_config_set_i32(const char *ns, const char *key, int32_t v);
 esp_err_t espos_config_set_float(const char *ns, const char *key, float v);
 esp_err_t espos_config_set_str(const char *ns, const char *key, const char *v);
 esp_err_t espos_config_set_blob(const char *ns, const char *key, const void *buf, size_t len);
+
+/** A point in the store's write order, for espos_config_set_i32_unless_written().
+ * 0 before init. 64 bits, so the count of writes never wraps. */
+uint64_t espos_config_write_stamp(void);
+
+/** Writes v only if nobody wrote the key since `since` (a stamp from
+ * espos_config_write_stamp()), under the store's lock: a set, a reset, an
+ * import or a factory reset after the stamp wins, whatever value it wrote,
+ * even one equal to what was there or one written while reads failed.
+ * *swapped says whether it was written. The store remembers when every key
+ * was last written, however many other keys were written after it. A stamp
+ * the store never handed out writes nothing and gives
+ * ESP_ERR_INVALID_VERSION.
+ * Validation and callbacks as for espos_config_set_i32(). */
+esp_err_t espos_config_set_i32_unless_written(const char *ns, const char *key, uint64_t since, int32_t v,
+                                              bool *swapped);
 
 /** Erase a key so it reads its default again. */
 esp_err_t espos_config_reset_key(const char *ns, const char *key);

@@ -308,6 +308,112 @@ TEST_CASE("write failure surfaces and leaves the effective value unchanged", "[c
     fixture_teardown(m);
 }
 
+TEST_CASE("a read failure is reported, with the default filled in", "[core]")
+{
+    espos_config_mem_t *m = fixture_setup();
+    TEST_ESP_OK(espos_config_set_i32(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, 7));
+    TEST_ESP_OK(espos_config_set_str(ESPOS_CFG_NS_MIG, ESPOS_CFG_MIG_LABEL, "y"));
+    espos_config_mem_set_read_fault(m, ESP_ERR_INVALID_STATE); /* a type mismatch: default, no error */
+    int32_t i = -1;
+    TEST_ESP_OK(espos_config_get_i32(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, &i));
+    TEST_ASSERT_EQUAL_INT32(42, i);
+    espos_config_mem_set_read_fault(m, ESP_FAIL);
+    i = -1;
+    TEST_ASSERT_EQUAL(ESP_FAIL, espos_config_get_i32(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, &i));
+    TEST_ASSERT_EQUAL_INT32(42, i);
+    char buf[16] = "";
+    TEST_ASSERT_EQUAL(ESP_FAIL, espos_config_get_str(ESPOS_CFG_NS_MIG, ESPOS_CFG_MIG_LABEL, buf, sizeof(buf), NULL));
+    TEST_ASSERT_EQUAL_STRING("x", buf);
+    /* A value the store cannot read can still be overwritten. It compares
+     * as its default, so writing the default announces nothing: a
+     * subscriber would only reload defaults over its live settings. */
+    change_rec_t rec = { 0 };
+    TEST_ESP_OK(espos_config_subscribe(rec_cb, &rec));
+    TEST_ESP_OK(espos_config_set_i32(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, 42));
+    TEST_ASSERT_EQUAL(0, rec.count);
+    TEST_ESP_OK(espos_config_set_i32(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, 8));
+    TEST_ASSERT_EQUAL(1, rec.count);
+    TEST_ESP_OK(espos_config_unsubscribe(rec_cb, &rec));
+    espos_config_mem_set_read_fault(m, ESP_OK);
+    TEST_ESP_OK(espos_config_get_i32(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, &i));
+    TEST_ASSERT_EQUAL_INT32(8, i);
+    TEST_ESP_OK(espos_config_set_i32(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, 7));
+    TEST_ESP_OK(espos_config_get_i32(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, &i));
+    TEST_ASSERT_EQUAL_INT32(7, i);
+    TEST_ESP_OK(espos_config_get_str(ESPOS_CFG_NS_MIG, ESPOS_CFG_MIG_LABEL, buf, sizeof(buf), NULL));
+    TEST_ASSERT_EQUAL_STRING("y", buf);
+    fixture_teardown(m);
+}
+
+TEST_CASE("a write goes in only if the key was not written since", "[core]")
+{
+    espos_config_mem_t *m = fixture_setup();
+    bool swapped = false;
+    uint64_t since = espos_config_write_stamp();
+    change_rec_t rec = { 0 };
+    TEST_ESP_OK(espos_config_subscribe(rec_cb, &rec));
+    TEST_ESP_OK(espos_config_set_i32_unless_written(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, since, 8, &swapped));
+    TEST_ASSERT_TRUE(swapped);
+    TEST_ASSERT_EQUAL(1, rec.count);
+    int32_t i = -1;
+    TEST_ESP_OK(espos_config_get_i32(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, &i));
+    TEST_ASSERT_EQUAL_INT32(8, i);
+    /* Writes to other keys don't count. */
+    since = espos_config_write_stamp();
+    TEST_ESP_OK(espos_config_set_bool(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_FLAG, true));
+    TEST_ESP_OK(espos_config_set_i32_unless_written(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, since, 9, &swapped));
+    TEST_ASSERT_TRUE(swapped);
+    /* A write of the key since does, even of the value already there, and
+     * even of the default while the store cannot read it, which notifies no
+     * one. */
+    since = espos_config_write_stamp();
+    TEST_ESP_OK(espos_config_set_i32(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, 9));
+    TEST_ESP_OK(espos_config_set_i32_unless_written(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, since, 5, &swapped));
+    TEST_ASSERT_FALSE(swapped);
+    since = espos_config_write_stamp();
+    espos_config_mem_set_read_fault(m, ESP_FAIL);
+    int before = rec.count;
+    TEST_ESP_OK(espos_config_set_i32(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, 42));
+    TEST_ASSERT_EQUAL(before, rec.count);
+    espos_config_mem_set_read_fault(m, ESP_OK);
+    TEST_ESP_OK(espos_config_set_i32_unless_written(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, since, 5, &swapped));
+    TEST_ASSERT_FALSE(swapped);
+    TEST_ESP_OK(espos_config_get_i32(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, &i));
+    TEST_ASSERT_EQUAL_INT32(42, i);
+    /* So does a reset. */
+    since = espos_config_write_stamp();
+    TEST_ESP_OK(espos_config_reset_key(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT));
+    TEST_ESP_OK(espos_config_set_i32_unless_written(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, since, 5, &swapped));
+    TEST_ASSERT_FALSE(swapped);
+    /* However often another key is written, this one is not forgotten. */
+    since = espos_config_write_stamp();
+    for (int n = 0; n < 40; n++) {
+        TEST_ESP_OK(espos_config_set_bool(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_FLAG, n % 2));
+    }
+    TEST_ESP_OK(espos_config_set_i32_unless_written(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, since, 5, &swapped));
+    TEST_ASSERT_TRUE(swapped);
+    /* A stamp from the future is no stamp: the store cannot tell. */
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_VERSION,
+                      espos_config_set_i32_unless_written(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT,
+                                                          espos_config_write_stamp() + 1, 6, &swapped));
+    TEST_ASSERT_FALSE(swapped);
+    TEST_ESP_OK(espos_config_unsubscribe(rec_cb, &rec));
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, espos_config_set_i32_unless_written(ESPOS_CFG_NS_MIG, ESPOS_CFG_MIG_LABEL,
+                                                                               espos_config_write_stamp(), 1, &swapped));
+    fixture_teardown(m);
+}
+
+TEST_CASE("a factory reset counts as a write of every key", "[core]")
+{
+    espos_config_mem_t *m = fixture_setup();
+    uint64_t since = espos_config_write_stamp();
+    TEST_ESP_OK(espos_config_factory_reset());
+    bool swapped = true;
+    TEST_ESP_OK(espos_config_set_i32_unless_written(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, since, 5, &swapped));
+    TEST_ASSERT_FALSE(swapped);
+    fixture_teardown(m);
+}
+
 TEST_CASE("factory reset wipes values and re-stamps versions", "[core]")
 {
     espos_config_mem_t *m = fixture_setup();

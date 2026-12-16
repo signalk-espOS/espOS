@@ -64,6 +64,8 @@ espos_config_mem_t *espos_config_mem_create(void);
 void espos_config_mem_destroy(espos_config_mem_t *m);
 /* Fault injection: every set/erase/commit fails with this code while != ESP_OK. */
 void espos_config_mem_set_write_fault(espos_config_mem_t *m, esp_err_t err);
+/* Fault injection: every get fails with this code while != ESP_OK. */
+void espos_config_mem_set_read_fault(espos_config_mem_t *m, esp_err_t err);
 /* Introspection for tests. */
 size_t espos_config_mem_key_count(espos_config_mem_t *m, const char *ns);
 bool espos_config_mem_has_key(espos_config_mem_t *m, const char *ns, const char *key);

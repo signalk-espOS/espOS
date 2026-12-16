@@ -35,6 +35,9 @@ static const char *TAG = "espos_config";
 typedef struct {
     const espos_cfg_ns_t *desc;
     espos_config_bh_t h;
+    /* When each key was last written, by index into desc->keys: see
+     * note_write_locked(). */
+    uint64_t *written;
 } ns_state_t;
 
 typedef struct {
@@ -338,15 +341,26 @@ bool espos_config_is_ready(void)
     return s.inited;
 }
 
-/* Read the effective (stored-and-valid, else default) value. Lock held. */
+/* What the backend answers for a value that is missing or not valid as
+ * stored: the default stands in for it. Anything else is the store failing,
+ * and a default in its place could turn a set httpd.api_key into an open
+ * device. */
+static bool backend_value_absent(esp_err_t err)
+{
+    return err == ESP_OK || err == ESP_ERR_NOT_FOUND || err == ESP_ERR_INVALID_SIZE ||
+           err == ESP_ERR_INVALID_STATE;
+}
+
+/* Read the effective (stored-and-valid, else default) value. Lock held.
+ * A backend failure other than a missing or invalid value is returned, with
+ * the default in *out. */
 esp_err_t espos_config_read_effective(const espos_cfg_ns_t *nd, const espos_cfg_key_t *key,
                                       espos_cfg_value_t *out, char *sbuf, uint8_t *bbuf,
                                       size_t *blen, bool *is_set)
 {
     ns_state_t *nss = ns_state_for(nd);
-    if (!nss || !nss->h) {
-        return ESP_ERR_INVALID_STATE;
-    }
+    /* No open namespace (a failed factory reset): the default, and the error. */
+    bool no_store = !nss || !nss->h;
     esp_err_t err;
     bool set = false;
     memset(out, 0, sizeof(*out));
@@ -356,7 +370,7 @@ esp_err_t espos_config_read_effective(const espos_cfg_ns_t *nd, const espos_cfg_
     case ESPOS_CFG_TYPE_BOOL: {
         uint8_t u = 0;
         size_t len = sizeof(u);
-        err = s.be->get(s.be_ctx, nss->h, key->name, key->type, &u, &len);
+        err = no_store ? ESP_FAIL : s.be->get(s.be_ctx, nss->h, key->name, key->type, &u, &len);
         if (err == ESP_OK && u <= 1) {
             out->v.b = u != 0;
             set = true;
@@ -368,7 +382,7 @@ esp_err_t espos_config_read_effective(const espos_cfg_ns_t *nd, const espos_cfg_
     case ESPOS_CFG_TYPE_INT: {
         int32_t i = 0;
         size_t len = sizeof(i);
-        err = s.be->get(s.be_ctx, nss->h, key->name, key->type, &i, &len);
+        err = no_store ? ESP_FAIL : s.be->get(s.be_ctx, nss->h, key->name, key->type, &i, &len);
         if (err == ESP_OK && i >= key->min.i && i <= key->max.i) {
             out->v.i = i;
             set = true;
@@ -380,7 +394,7 @@ esp_err_t espos_config_read_effective(const espos_cfg_ns_t *nd, const espos_cfg_
     case ESPOS_CFG_TYPE_FLOAT: {
         float f = 0;
         size_t len = sizeof(f);
-        err = s.be->get(s.be_ctx, nss->h, key->name, key->type, &f, &len);
+        err = no_store ? ESP_FAIL : s.be->get(s.be_ctx, nss->h, key->name, key->type, &f, &len);
         espos_cfg_value_t tmp = { .type = ESPOS_CFG_TYPE_FLOAT, .v.f = f };
         if (err == ESP_OK && espos_config_validate(key, &tmp, NULL, 0)) {
             out->v.f = f;
@@ -392,7 +406,7 @@ esp_err_t espos_config_read_effective(const espos_cfg_ns_t *nd, const espos_cfg_
     }
     case ESPOS_CFG_TYPE_STRING: {
         size_t len = key->max_len + 1;
-        err = s.be->get(s.be_ctx, nss->h, key->name, key->type, sbuf, &len);
+        err = no_store ? ESP_FAIL : s.be->get(s.be_ctx, nss->h, key->name, key->type, sbuf, &len);
         if (err == ESP_OK) {
             sbuf[key->max_len] = '\0';
             espos_cfg_value_t tmp = { .type = ESPOS_CFG_TYPE_STRING, .v.s = sbuf };
@@ -409,7 +423,7 @@ esp_err_t espos_config_read_effective(const espos_cfg_ns_t *nd, const espos_cfg_
     }
     case ESPOS_CFG_TYPE_BLOB: {
         size_t len = key->max_len;
-        err = s.be->get(s.be_ctx, nss->h, key->name, key->type, bbuf, &len);
+        err = no_store ? ESP_FAIL : s.be->get(s.be_ctx, nss->h, key->name, key->type, bbuf, &len);
         if (err == ESP_OK && len <= key->max_len) {
             out->v.blob.p = bbuf;
             out->v.blob.len = len;
@@ -428,7 +442,10 @@ esp_err_t espos_config_read_effective(const espos_cfg_ns_t *nd, const espos_cfg_
     if (is_set) {
         *is_set = set;
     }
-    return ESP_OK;
+    if (no_store) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    return backend_value_absent(err) ? ESP_OK : err;
 }
 
 /* Compare a candidate value against the current effective value. Lock held.
@@ -453,7 +470,14 @@ static esp_err_t value_equals_effective(const espos_cfg_ns_t *nd, const espos_cf
             return ESP_ERR_NO_MEM;
         }
     }
+    /* A value the store cannot read compares as its default, which
+     * read_effective() put in cur: a write that differs from the default
+     * still replaces it, and one that equals it notifies no one, so a
+     * subscriber never reloads defaults over its live settings. */
     esp_err_t err = espos_config_read_effective(nd, key, &cur, sbuf, bbuf, &blen, NULL);
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        err = ESP_OK;
+    }
     if (err == ESP_OK) {
         switch (key->type) {
         case ESPOS_CFG_TYPE_BOOL: *eq = cur.v.b == val->v.b; break;
@@ -471,17 +495,85 @@ static esp_err_t value_equals_effective(const espos_cfg_ns_t *nd, const espos_cf
     return err;
 }
 
-/* Write one validated value. Lock held. *changed reports effective change. */
-static esp_err_t write_locked(ns_state_t *nss, const espos_cfg_key_t *key,
-                              const espos_cfg_value_t *val, bool *changed)
+/* When each key was last written, so a caller can ask whether a key was
+ * written since a point in the store's write order
+ * (espos_config_write_stamp()). A value cannot tell: a write of the value
+ * already there, or of the default over a value that cannot be read, leaves
+ * no trace in it. Every key keeps its own stamp, so no number of writes to
+ * other keys hides one. A factory reset writes every key at once
+ * (s_reset_stamp). Setting up a namespace counts as a write of its keys:
+ * what happened to them before, a migration included, is not known. Under
+ * the lock. */
+static uint64_t s_wlog_stamp;
+static uint64_t s_reset_stamp;
+
+/* Lock held, or the namespace not yet visible to other tasks. */
+static void ns_restamp(ns_state_t *nss)
 {
-    bool eq = false;
-    esp_err_t err = value_equals_effective(nss->desc, key, val, &eq);
-    if (err != ESP_OK) {
-        *changed = false;
-        return err;
+    const uint64_t at = ++s_wlog_stamp;
+    for (size_t i = 0; i < nss->desc->key_count; i++) {
+        nss->written[i] = at;
     }
-    *changed = !eq;
+}
+
+static esp_err_t ns_stamps_alloc(ns_state_t *nss)
+{
+    size_t n = nss->desc->key_count ? nss->desc->key_count : 1;
+    nss->written = malloc(n * sizeof(uint64_t));
+    if (!nss->written) {
+        return ESP_ERR_NO_MEM;
+    }
+    ns_restamp(nss);
+    return ESP_OK;
+}
+
+/* Drop a namespace slot: its handle must be closed already. */
+static void ns_slot_clear(ns_state_t *nss)
+{
+    free(nss->written);
+    nss->written = NULL;
+    nss->desc = NULL;
+    nss->h = NULL;
+}
+
+/* Release the built-in namespaces' state (handles closed already). */
+static void free_static_ns(void)
+{
+    for (size_t i = 0; s.ns && i < s.ns_count; i++) {
+        free(s.ns[i].written);
+    }
+    free(s.ns);
+    s.ns = NULL;
+}
+
+static void note_write_locked(ns_state_t *nss, const espos_cfg_key_t *key)
+{
+    ++s_wlog_stamp;
+    if (!nss) {
+        s_reset_stamp = s_wlog_stamp;
+        return;
+    }
+    nss->written[key - nss->desc->keys] = s_wlog_stamp;
+}
+
+/* ESP_OK: not written since. ESP_ERR_INVALID_STATE: written since.
+ * ESP_ERR_INVALID_VERSION: `since` is no stamp the store has handed out, so
+ * it cannot tell. */
+static esp_err_t written_since_locked(const ns_state_t *nss, const espos_cfg_key_t *key, uint64_t since)
+{
+    if (since > s_wlog_stamp) {
+        return ESP_ERR_INVALID_VERSION;
+    }
+    if (s_reset_stamp > since || nss->written[key - nss->desc->keys] > since) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    return ESP_OK;
+}
+
+/* Store one validated value and commit it. Lock held. */
+static esp_err_t store_locked(ns_state_t *nss, const espos_cfg_key_t *key, const espos_cfg_value_t *val)
+{
+    esp_err_t err;
     switch (key->type) {
     case ESPOS_CFG_TYPE_BOOL: {
         uint8_t u = val->v.b ? 1 : 0;
@@ -512,13 +604,27 @@ static esp_err_t write_locked(ns_state_t *nss, const espos_cfg_key_t *key,
         return ESP_ERR_INVALID_ARG;
     }
     if (err != ESP_OK) {
-        *changed = false;
         return err;
     }
     err = s.be->commit(s.be_ctx, nss->h);
-    if (err != ESP_OK) {
-        *changed = false;
+    if (err == ESP_OK) {
+        note_write_locked(nss, key);
     }
+    return err;
+}
+
+/* Write one validated value. Lock held. *changed reports effective change. */
+static esp_err_t write_locked(ns_state_t *nss, const espos_cfg_key_t *key,
+                              const espos_cfg_value_t *val, bool *changed)
+{
+    bool eq = false;
+    *changed = false;
+    esp_err_t err = value_equals_effective(nss->desc, key, val, &eq);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = store_locked(nss, key, val);
+    *changed = err == ESP_OK && !eq;
     return err;
 }
 
@@ -560,6 +666,8 @@ static esp_err_t reset_locked(ns_state_t *nss, const espos_cfg_key_t *key, bool 
     }
     if (err != ESP_OK) {
         *changed = false;
+    } else {
+        note_write_locked(nss, key);
     }
     return err;
 }
@@ -815,9 +923,12 @@ static esp_err_t open_all_locked(void)
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "cannot open runtime namespace '%s': %s", s.rt[i].desc->name,
                      esp_err_to_name(err));
-            s.rt[i].desc = NULL;
-            s.rt[i].h = NULL;
+            ns_slot_clear(&s.rt[i]);
             s.generation++;
+        } else {
+            /* Registered before init: opening it now, migrations next, is
+             * setting it up, whatever stamp was taken in between. */
+            ns_restamp(&s.rt[i]);
         }
     }
     return ESP_OK;
@@ -865,13 +976,16 @@ esp_err_t espos_config_init(const espos_config_backend_t *backend, void *backend
     }
     for (size_t i = 0; i < s.ns_count; i++) {
         s.ns[i].desc = &espos_cfg_namespaces[i];
+        if (ns_stamps_alloc(&s.ns[i]) != ESP_OK) {
+            free_static_ns();
+            return ESP_ERR_NO_MEM;
+        }
     }
     bool reset = false;
     esp_err_t err = s.be->init(s.be_ctx, &reset);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "backend init failed: %s", esp_err_to_name(err));
-        free(s.ns);
-        s.ns = NULL;
+        free_static_ns();
         return err;
     }
     s.storage_reset = reset;
@@ -892,8 +1006,7 @@ esp_err_t espos_config_init(const espos_config_backend_t *backend, void *backend
     }
     cfg_unlock();
     if (err != ESP_OK) {
-        free(s.ns);
-        s.ns = NULL;
+        free_static_ns();
         return err;
     }
     ESP_LOGI(TAG, "ready: %u namespace(s), schema %s", (unsigned)s.ns_count, espos_cfg_schema_etag);
@@ -908,8 +1021,7 @@ void espos_config_deinit(void)
     cfg_lock();
     close_all_locked();
     s.inited = false;
-    free(s.ns);
-    s.ns = NULL;
+    free_static_ns();
     s.ns_count = 0;
     s.migration_count = 0;
     memset(s.subs, 0, sizeof(s.subs));
@@ -917,7 +1029,9 @@ void espos_config_deinit(void)
      * to nodes that are torn down with the graph, and a stale entry would let
      * the next espos_config_init() open a namespace for a freed ParamSet. A
      * node re-registers when it is built again. */
-    memset(s.rt, 0, sizeof(s.rt));
+    for (size_t i = 0; i < CONFIG_ESPOS_CONFIG_MAX_RUNTIME_NS; i++) {
+        ns_slot_clear(&s.rt[i]);
+    }
     s.generation++;
     cfg_unlock();
 }
@@ -933,6 +1047,7 @@ esp_err_t espos_config_factory_reset(void)
         return ESP_ERR_INVALID_STATE;
     }
     cfg_lock();
+    note_write_locked(NULL, NULL);
     close_all_locked();
     esp_err_t err = s.be->erase_storage(s.be_ctx);
     if (err == ESP_OK) {
@@ -952,8 +1067,7 @@ esp_err_t espos_config_factory_reset(void)
          * espos_config_init() (or deinit) does not leak. */
         ESP_LOGE(TAG, "factory reset left the store unusable: %s", esp_err_to_name(err));
         s.inited = false;
-        free(s.ns);
-        s.ns = NULL;
+        free_static_ns();
         s.ns_count = 0;
     }
     cfg_unlock();
@@ -1109,10 +1223,16 @@ esp_err_t espos_config_register_ns(const espos_cfg_ns_t *ns)
     }
     slot->desc = ns;
     slot->h = NULL;
+    if (ns_stamps_alloc(slot) != ESP_OK) {
+        slot->desc = NULL;
+        cfg_unlock();
+        flow_config_alarm("no memory for namespace '%s'", ns->name);
+        return ESP_ERR_NO_MEM;
+    }
     if (s.inited) {
         err = s.be->open(s.be_ctx, ns->name, &slot->h);
         if (err != ESP_OK) {
-            slot->desc = NULL;
+            ns_slot_clear(slot);
             cfg_unlock();
             flow_config_alarm("cannot open namespace '%s': %s", ns->name, esp_err_to_name(err));
             return err;
@@ -1145,8 +1265,7 @@ esp_err_t espos_config_unregister_ns(const char *ns)
             if (s.rt[i].h) {
                 s.be->close(s.be_ctx, s.rt[i].h);
             }
-            s.rt[i].desc = NULL;
-            s.rt[i].h = NULL;
+            ns_slot_clear(&s.rt[i]);
             s.generation++;
             err = ESP_OK;
             break;
@@ -1174,8 +1293,12 @@ uint32_t espos_config_generation(void)
         if (!s.inited) { return ESP_ERR_INVALID_STATE; } \
     } while (0)
 
-static esp_err_t get_scalar(const char *ns, const char *key, espos_cfg_type_t type, espos_cfg_value_t *out)
+/* *filled: *out holds a value, the default if the store failed (then err is
+ * that failure). Callers that ignore the error still get the default. */
+static esp_err_t get_scalar(const char *ns, const char *key, espos_cfg_type_t type, espos_cfg_value_t *out,
+                            bool *filled)
 {
+    *filled = false;
     CHECK_INITED();
     ns_state_t *nss;
     const espos_cfg_key_t *kd;
@@ -1190,6 +1313,7 @@ static esp_err_t get_scalar(const char *ns, const char *key, espos_cfg_type_t ty
     size_t blen = 0;
     err = espos_config_read_effective(nss->desc, kd, out, NULL, NULL, &blen, NULL);
     cfg_unlock();
+    *filled = true; /* the default too when the store failed */
     return err;
 }
 
@@ -1199,8 +1323,9 @@ esp_err_t espos_config_get_bool(const char *ns, const char *key, bool *out)
         return ESP_ERR_INVALID_ARG;
     }
     espos_cfg_value_t v;
-    esp_err_t err = get_scalar(ns, key, ESPOS_CFG_TYPE_BOOL, &v);
-    if (err == ESP_OK) {
+    bool filled;
+    esp_err_t err = get_scalar(ns, key, ESPOS_CFG_TYPE_BOOL, &v, &filled);
+    if (filled) {
         *out = v.v.b;
     }
     return err;
@@ -1212,8 +1337,9 @@ esp_err_t espos_config_get_i32(const char *ns, const char *key, int32_t *out)
         return ESP_ERR_INVALID_ARG;
     }
     espos_cfg_value_t v;
-    esp_err_t err = get_scalar(ns, key, ESPOS_CFG_TYPE_INT, &v);
-    if (err == ESP_OK) {
+    bool filled;
+    esp_err_t err = get_scalar(ns, key, ESPOS_CFG_TYPE_INT, &v, &filled);
+    if (filled) {
         *out = v.v.i;
     }
     return err;
@@ -1225,8 +1351,9 @@ esp_err_t espos_config_get_float(const char *ns, const char *key, float *out)
         return ESP_ERR_INVALID_ARG;
     }
     espos_cfg_value_t v;
-    esp_err_t err = get_scalar(ns, key, ESPOS_CFG_TYPE_FLOAT, &v);
-    if (err == ESP_OK) {
+    bool filled;
+    esp_err_t err = get_scalar(ns, key, ESPOS_CFG_TYPE_FLOAT, &v, &filled);
+    if (filled) {
         *out = v.v.f;
     }
     return err;
@@ -1251,23 +1378,25 @@ esp_err_t espos_config_get_str(const char *ns, const char *key, char *buf, size_
     espos_cfg_value_t v;
     size_t blen = 0;
     cfg_lock();
-    err = espos_config_read_effective(nss->desc, kd, &v, tmp, NULL, &blen, NULL);
+    esp_err_t read_err = espos_config_read_effective(nss->desc, kd, &v, tmp, NULL, &blen, NULL);
     cfg_unlock();
-    if (err == ESP_OK) {
-        size_t n = strlen(tmp);
-        if (out_len) {
-            *out_len = n;
-        }
-        if (buf && buf_size) {
-            size_t c = n < buf_size - 1 ? n : buf_size - 1;
-            memcpy(buf, tmp, c);
-            buf[c] = '\0';
-            if (n > c) {
-                err = ESP_ERR_INVALID_SIZE;
-            }
-        } else if (buf_size == 0 && n > 0) {
+    size_t n = strlen(tmp);
+    err = ESP_OK;
+    if (out_len) {
+        *out_len = n;
+    }
+    if (buf && buf_size) {
+        size_t c = n < buf_size - 1 ? n : buf_size - 1;
+        memcpy(buf, tmp, c);
+        buf[c] = '\0';
+        if (n > c) {
             err = ESP_ERR_INVALID_SIZE;
         }
+    } else if (buf_size == 0 && n > 0) {
+        err = ESP_ERR_INVALID_SIZE;
+    }
+    if (read_err != ESP_OK) {
+        err = read_err; /* buf holds the default */
     }
     free(tmp);
     return err;
@@ -1295,17 +1424,19 @@ esp_err_t espos_config_get_blob(const char *ns, const char *key, void *buf, size
     espos_cfg_value_t v;
     size_t blen = 0;
     cfg_lock();
-    err = espos_config_read_effective(nss->desc, kd, &v, NULL, tmp, &blen, NULL);
+    esp_err_t read_err = espos_config_read_effective(nss->desc, kd, &v, NULL, tmp, &blen, NULL);
     cfg_unlock();
-    if (err == ESP_OK) {
-        if (buf) {
-            if (*len < blen) {
-                err = ESP_ERR_INVALID_SIZE;
-            } else {
-                memcpy(buf, tmp, blen);
-            }
+    err = ESP_OK;
+    if (buf) {
+        if (*len < blen) {
+            err = ESP_ERR_INVALID_SIZE;
+        } else {
+            memcpy(buf, tmp, blen);
         }
-        *len = blen;
+    }
+    *len = blen;
+    if (read_err != ESP_OK) {
+        err = read_err; /* the default: empty */
     }
     free(tmp);
     return err;
@@ -1383,6 +1514,60 @@ esp_err_t espos_config_set_i32(const char *ns, const char *key, int32_t v)
 {
     espos_cfg_value_t val = { .type = ESPOS_CFG_TYPE_INT, .v.i = v };
     return set_value(ns, key, &val);
+}
+
+uint64_t espos_config_write_stamp(void)
+{
+    if (!s.lock) {
+        return 0;
+    }
+    cfg_lock();
+    uint64_t stamp = s_wlog_stamp;
+    cfg_unlock();
+    return stamp;
+}
+
+esp_err_t espos_config_set_i32_unless_written(const char *ns, const char *key, uint64_t since, int32_t v,
+                                              bool *swapped)
+{
+    if (!swapped) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *swapped = false;
+    CHECK_INITED();
+    ns_state_t *nss;
+    const espos_cfg_key_t *kd;
+    esp_err_t err = lookup(ns, key, &nss, &kd);
+    if (err != ESP_OK) {
+        return err;
+    }
+    if (kd->type != ESPOS_CFG_TYPE_INT) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (kd->flags & ESPOS_CFG_FLAG_READ_ONLY) {
+        ESP_LOGW(TAG, "%s.%s rejected: read-only", ns, key);
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    espos_cfg_value_t val = { .type = ESPOS_CFG_TYPE_INT, .v.i = v };
+    char msg[64];
+    if (!espos_config_validate(kd, &val, msg, sizeof(msg))) {
+        ESP_LOGW(TAG, "%s.%s rejected: %s", ns, key, msg);
+        return ESP_ERR_INVALID_ARG;
+    }
+    bool changed = false;
+    cfg_lock();
+    const esp_err_t since_err = written_since_locked(nss, kd, since);
+    if (since_err == ESP_OK) {
+        err = write_locked(nss, kd, &val, &changed);
+        *swapped = err == ESP_OK;
+    } else if (since_err == ESP_ERR_INVALID_VERSION) {
+        err = since_err;
+    }
+    cfg_unlock();
+    if (err == ESP_OK && changed) {
+        notify(nss->desc, kd);
+    }
+    return err;
 }
 
 esp_err_t espos_config_set_float(const char *ns, const char *key, float v)

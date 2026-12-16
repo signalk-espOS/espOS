@@ -32,6 +32,15 @@
       "unit": "s",
       "title": "Login session lifetime",
       "description": "How long a browser login (the espos_sid cookie) stays valid. Sessions live in RAM; a reboot ends them all."
+    },
+    {
+      "name": "allowed_hosts",
+      "type": "string",
+      "default": "",
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9.,: -]*$",
+      "title": "Other names for this device",
+      "description": "Without an API key, the API answers only to an IP address, a one-label name or a .local name: a web page that points its own DNS name at the device is refused. List further names here (comma-separated, e.g. cockpit.fritz.box) if your router gives the device one. Not needed once an API key is set."
     }
   ]
 }

@@ -269,9 +269,30 @@ esp_err_t espos_httpd_start(void)
         }
     }
     s_route_count = 0;
-    /* The key and session lifetime must be known before the first protected
-     * handler exists, or a request in the gap would see an open device. */
-    ESP_ERROR_CHECK(espos_httpd_auth_init());
+    /* Subscribed before the auth settings are read, so a change written
+     * between the read and the subscription is not missed. The key and
+     * session lifetime must be known before the first protected handler
+     * exists, or a request in the gap would see an open device. */
+    err = espos_config_subscribe(config_changed, NULL);
+    if (err != ESP_OK) {
+        /* Without it a changed httpd.api_key would not apply until a
+         * reboot, and the old key would keep working. */
+        ESP_LOGE(TAG, "no config subscription (%s); not serving", esp_err_to_name(err));
+        httpd_stop(s_server);
+        s_server = NULL;
+        return err;
+    }
+    err = espos_httpd_auth_init();
+    if (err != ESP_OK) {
+        /* No API rather than an open one: without the auth state, no
+         * protected handler may exist. An unreadable key is no failure
+         * here: the API serves 503 until it reads. */
+        ESP_LOGE(TAG, "auth state not set up (%s); not serving", esp_err_to_name(err));
+        espos_config_unsubscribe(config_changed, NULL);
+        httpd_stop(s_server);
+        s_server = NULL;
+        return err;
+    }
     ESP_ERROR_CHECK(espos_httpd_register_config_api());
     ESP_ERROR_CHECK(espos_httpd_register_system_api());
     ESP_ERROR_CHECK(espos_httpd_register_logs_api());
@@ -280,8 +301,6 @@ esp_err_t espos_httpd_start(void)
     ESP_ERROR_CHECK(espos_httpd_register_static());
     ESP_ERROR_CHECK(espos_httpd_register_sse());
     ESP_ERROR_CHECK(espos_httpd_register_auth_api());
-    /* config changes are pushed to UIs as "config" events (and reload the key) */
-    (void)espos_config_subscribe(config_changed, NULL);
     ESP_LOGI(TAG, "listening on port %ld", (long)port);
     (void)espos_event_post(ESPOS_EVENT_HTTPD_STARTED, NULL, 0);
     return ESP_OK;
@@ -351,6 +370,10 @@ bool espos_httpd_require_json(httpd_req_t *req)
     if ((err == ESP_OK || err == ESP_ERR_HTTPD_RESULT_TRUNC) &&
         strncasecmp(ct, "application/json", strlen("application/json")) == 0) {
         return true;
+    }
+    /* Public routes such as login get here before any key check. */
+    if (req->content_len > 0) {
+        espos_httpd_drain_refused_body(req);
     }
     espos_httpd_send_error(req, "415 Unsupported Media Type", "unsupported_media_type",
                            "state-changing requests need Content-Type: application/json");

@@ -671,6 +671,36 @@ class ApiTests(unittest.TestCase):
         st, _, _, _ = req("GET", "/api/v1/system/ping")
         self.assertEqual(st, 200)
 
+    def test_17_open_device_refuses_a_foreign_host(self):
+        # DNS rebinding (docs/security.md "Addressing the device"): a page that
+        # points its own name at an open device is same-origin with itself, so
+        # only the Host header shows that it is not the device's own page.
+        evil = {"Host": "evil.example"}
+        for method, path, body in (("GET", "/api/v1/config", None),
+                                   ("PUT", "/api/v1/config", {"app": {"label": "rebound"}}),
+                                   ("POST", "/api/v1/system/reboot", {})):
+            st, _, _, js = req(method, path, body, headers=evil)
+            self.assertEqual(st, 403, (method, path, js))
+            self.assertEqual(js["error"], "forbidden_host")
+        # public routes are not the API: the UI and its login still load
+        st, _, _, _ = req("GET", "/api/v1/system/ping", headers=evil)
+        self.assertEqual(st, 200)
+        for host in (f"127.0.0.1:{PORT}", "localhost", "[::1]"):
+            st, _, _, _ = req("GET", "/api/v1/config?ns=app", headers={"Host": host})
+            self.assertEqual(st, 200, host)
+        # a name the router gives the device can be listed
+        st, _, _, js = req("PUT", "/api/v1/config", {"httpd": {"allowed_hosts": "cockpit.fritz.box"}})
+        self.assertEqual(st, 200, js)
+        try:
+            st, _, _, _ = req("GET", "/api/v1/config?ns=app", headers={"Host": "Cockpit.Fritz.Box:80"})
+            self.assertEqual(st, 200)
+            st, _, _, _ = req("GET", "/api/v1/config?ns=app", headers=evil)
+            self.assertEqual(st, 403)
+        finally:
+            req("PUT", "/api/v1/config", {"httpd": {"allowed_hosts": ""}})
+        _, _, _, cfg = req("GET", "/api/v1/config?ns=app")
+        self.assertNotEqual(cfg["app"].get("label"), "rebound")
+
 
 # ------------------------------------------------------------ authentication
 
@@ -802,7 +832,7 @@ class AuthTests(unittest.TestCase):
         waited for, and either way the connection closes (docs/rest-api.md "Authentication")."""
         body = b'{"app":{"label":"nope"}}'
         with socket.create_connection(("127.0.0.1", PORT), timeout=5) as s:
-            s.sendall(b"PUT /api/v1/config HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+            s.sendall(b"PUT /api/v1/config HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"
                       b"Content-Length: %d\r\n\r\n" % len(body) + body)
             data, _ = self.read_until_closed(s, 5)
         head = data.split(b"\r\n\r\n", 1)[0].decode()
@@ -810,7 +840,7 @@ class AuthTests(unittest.TestCase):
         self.assertIn("connection: close", head.lower())
         # a body that never arrives in full
         with socket.create_connection(("127.0.0.1", PORT), timeout=5) as s:
-            s.sendall(b"PUT /api/v1/config HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+            s.sendall(b"PUT /api/v1/config HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"
                       b"Content-Length: 100000\r\n\r\n{\"app\":")
             start = time.time()
             st, _, _, _ = req("GET", "/api/v1/system/ping")
@@ -822,10 +852,37 @@ class AuthTests(unittest.TestCase):
         # the settings did not change
         _, _, _, cfg = req("GET", "/api/v1/config?ns=app", headers=self.BEARER)
         self.assertNotEqual(cfg["app"].get("label"), "nope")
+        # nor one a public route refuses for its content type
+        with socket.create_connection(("127.0.0.1", PORT), timeout=5) as s:
+            s.sendall(b"POST /api/v1/auth/login HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\n"
+                      b"Content-Length: 100000\r\n\r\nkey=")
+            start = time.time()
+            st, _, _, _ = req("GET", "/api/v1/system/ping")
+            self.assertEqual(st, 200)
+            self.assertLess(time.time() - start, 1)
+            data, took = self.read_until_closed(s, 5)
+        self.assertTrue(data.startswith(b"HTTP/1.1 415"), data[:64])
+        self.assertLess(took, 1)
+        # nor a logout, whose body is never used
+        with socket.create_connection(("127.0.0.1", PORT), timeout=5) as s:
+            s.sendall(b"POST /api/v1/auth/logout HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"
+                      b"Content-Length: 100000\r\n\r\n{")
+            start = time.time()
+            st, _, _, _ = req("GET", "/api/v1/system/ping")
+            self.assertEqual(st, 200)
+            self.assertLess(time.time() - start, 1)
+            data, took = self.read_until_closed(s, 5)
+        self.assertTrue(data.startswith(b"HTTP/1.1 204"), data[:64])
+        self.assertLess(took, 1)
 
     def test_03_bearer(self):
         st, _, _, js = req("GET", "/api/v1/config", headers=self.BEARER)
         self.assertEqual(st, 200)
+        # with a key, the key decides: a name the device is not told about works
+        st, _, _, js = req("GET", "/api/v1/config", headers={**self.BEARER, "Host": "boat.example"})
+        self.assertEqual(st, 200)
+        st, _, _, js = req("GET", "/api/v1/config", headers={"Host": "boat.example"})
+        self.assertEqual(st, 401)
         st, _, _, js = req("GET", "/api/v1/auth/status", headers=self.BEARER)
         self.assertEqual((js["authenticated"], js["method"]), (True, "bearer"))
         # a state change with Bearer needs no Origin: it is not a browser credential
@@ -943,6 +1000,63 @@ class AuthTests(unittest.TestCase):
         self.assertEqual(st, 200)
         st, _, _, _ = req("GET", "/api/v1/config", headers=c2)
         self.assertEqual(st, 401)
+        st, hd, _ = self.login()
+        self.assertEqual(st, 204)
+        type(self).cookie = self.cookie_of(hd)
+
+    def test_06a_a_key_that_cannot_be_read_is_retried(self):
+        # The new key is stored, but reading it back fails: the API shuts,
+        # sessions end and the old key stops working, until a later request
+        # reads the new one.
+        new = self.KEY + "-3"
+        st, _, _, _ = req("POST", "/__harness/config/fail_key")
+        self.assertEqual(st, 200)
+        try:
+            st, _, _, js = req("PUT", "/api/v1/config", {"httpd": {"api_key": new}}, headers=self.BEARER)
+            self.assertEqual(st, 200, js)
+            st, hd, _, js = req("GET", "/api/v1/config", headers=self.BEARER)
+            self.assertEqual(st, 503)
+            self.assertEqual(js["error"], "auth_unavailable")
+            # Every key is refused alike, and none counts as a miss.
+            for _ in range(6):
+                st, _, _, _ = req("GET", "/api/v1/config", headers={"Authorization": "Bearer " + new})
+                self.assertEqual(st, 503)
+            st, _, _, _ = req("GET", "/api/v1/config", headers={"Authorization": "Bearer wrong-key"})
+            self.assertEqual(st, 503)
+            st, _, _, _ = req("GET", "/api/v1/config", headers=self.cookie)
+            self.assertEqual(st, 503)
+            st, _, _ = self.login()
+            self.assertEqual(st, 503)
+            # The refused login does not wait for a body that never arrives.
+            with socket.create_connection(("127.0.0.1", PORT), timeout=5) as s:
+                s.sendall(b"POST /api/v1/auth/login HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"
+                          b"Content-Length: 100000\r\n\r\n{\"key\":")
+                start = time.time()
+                st, _, _, _ = req("GET", "/api/v1/system/ping")
+                self.assertEqual(st, 200)
+                self.assertLess(time.time() - start, 1)
+                data, took = self.read_until_closed(s, 5)
+            self.assertTrue(data.startswith(b"HTTP/1.1 503"), data[:64])
+            self.assertLess(took, 1)
+            st, _, _, js = req("GET", "/api/v1/auth/status", headers=self.BEARER)
+            self.assertFalse(js["authenticated"])
+        finally:
+            st, _, _, _ = req("DELETE", "/__harness/config/fail_key")
+            self.assertEqual(st, 200)
+        time.sleep(6)  # past the retry interval (RELOAD_RETRY_S in auth.c)
+        # A client that only retries its login recovers on its own.
+        st, hd, _ = self.login(new)
+        self.assertEqual(st, 204)
+        st, _, _, _ = req("GET", "/api/v1/config", headers=self.cookie_of(hd))
+        self.assertEqual(st, 200)
+        st, _, _, _ = req("GET", "/api/v1/config", headers={"Authorization": "Bearer " + new})
+        self.assertEqual(st, 200)
+        st, _, _, _ = req("GET", "/api/v1/config", headers=self.BEARER)
+        self.assertEqual(st, 401)
+        st, _, _, _ = req("GET", "/api/v1/config", headers=self.cookie)
+        self.assertEqual(st, 401)
+        st, _, _, _ = req("PUT", "/api/v1/config", {"httpd": {"api_key": self.KEY}}, headers={"Authorization": "Bearer " + new})
+        self.assertEqual(st, 200)
         st, hd, _ = self.login()
         self.assertEqual(st, 204)
         type(self).cookie = self.cookie_of(hd)
@@ -1381,7 +1495,7 @@ class SseReader:
     def __init__(self, path="/api/v1/events", timeout=5.0, headers=None):
         self.sock = socket.create_connection(("127.0.0.1", PORT), timeout=timeout)
         extra = "".join(f"{k}: {v}\r\n" for k, v in (headers or {}).items())
-        self.sock.sendall(f"GET {path} HTTP/1.1\r\nHost: x\r\nAccept: text/event-stream\r\n{extra}\r\n".encode())
+        self.sock.sendall(f"GET {path} HTTP/1.1\r\nHost: localhost\r\nAccept: text/event-stream\r\n{extra}\r\n".encode())
         self.buf = b""
         # headers
         while b"\r\n\r\n" not in self.buf:
@@ -1920,6 +2034,36 @@ class OtaTests(unittest.TestCase):
         js = wait_for(lambda: (lambda o: o if o["running"]["rolled_back"] else None)(self.ota()), timeout=5)
         self.assertIsNotNone(js)
         self.assertEqual(js["running"]["image_state"], "invalid")
+
+
+class AuthUnreadableAtStartTests(unittest.TestCase):
+    """An API key that cannot be read at start leaves the server up and
+    closed, not down: the retry opens it once the store reads."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.h = Harness(fresh=True, extra_env={"ESPOS_SIM_FAIL_KEY": "1"})
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.h.stop()
+
+    def test_01_closed_then_retried(self):
+        st, _, _, js = req("GET", "/api/v1/system/ping")
+        self.assertEqual(st, 200)
+        self.assertTrue(js["auth"], "a key that cannot be read may be set")
+        st, _, _, js = req("GET", "/api/v1/auth/status")
+        self.assertEqual(st, 200)
+        self.assertTrue(js["required"])
+        self.assertFalse(js["authenticated"])
+        st, _, _, js = req("GET", "/api/v1/config")
+        self.assertEqual((st, js["error"]), (503, "auth_unavailable"))
+        st, _, _, _ = req("DELETE", "/__harness/config/fail_key")
+        self.assertEqual(st, 200)
+        time.sleep(6)  # past the retry interval (RELOAD_RETRY_S in auth.c)
+        st, _, _, _ = req("GET", "/api/v1/config")
+        self.assertEqual(st, 200, "no key is set: open once it reads")
+        self.assertFalse(req("GET", "/api/v1/system/ping")[3]["auth"])
 
 
 class OtaRollbackTimeoutTests(unittest.TestCase):

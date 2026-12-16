@@ -98,7 +98,7 @@ Each component documents its own keys, next to the behaviour they control:
 | `net`     | [Network](net.md) |
 | `sk`      | [Signal K](signalk.md) |
 | `ota`     | [OTA](ota.md) |
-| `httpd`   | [Security](security.md) and [REST API](rest-api.md) |
+| `httpd`   | [Security](security.md) (`api_key`, `session_ttl_s`, `allowed_hosts`: [names the API answers to without a key](security.md#addressing-the-device)) and [REST API](rest-api.md) |
 | `prov`    | [Provisioning](provisioning.md) |
 | `time`    | [Time](time.md) |
 | `power`   | [Power](power.md) |

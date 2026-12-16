@@ -22,6 +22,7 @@
  * not survive one.
  */
 #include <fcntl.h>
+#include <stdatomic.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/socket.h>
@@ -73,15 +74,41 @@ static const char *TAG = "espos_auth";
 #define COOKIE_NAME "espos_sid"
 /* "Bearer " + the longest key + room to notice a longer one */
 #define AUTH_HDR_MAX (7 + ESPOS_HTTPD_AUTH_KEY_MAX + 8)
-#define HOST_MAX     80
-/* scheme + host + port; a Referer is cut here too — only its authority matters */
-#define ORIGIN_MAX 112
+#define HOST_MAX     140 /* an httpd.allowed_hosts name (128) plus ":65535" */
+/* "https://" + the longest Host; a Referer is cut here too, as only its
+ * authority matters */
+#define ORIGIN_MAX (8 + HOST_MAX)
+
+#define HOSTS_MAX 129 /* httpd.allowed_hosts maxLength + NUL */
 
 static struct {
     SemaphoreHandle_t lock;
+    char allowed_hosts[HOSTS_MAX];
     espos_httpd_auth_policy_t policy;
     espos_httpd_auth_session_t sessions[CONFIG_ESPOS_HTTPD_MAX_SESSIONS];
 } s;
+
+/* Settings whose last read failed. A config write that changes nothing
+ * notifies no one, so requests retry them instead, at most every
+ * RELOAD_RETRY_S. Changed only under the lock, so the bits match the last
+ * read; decide() peeks without it. */
+enum { RELOAD_KEY = 1u << 0,
+       RELOAD_TTL = 1u << 1,
+       RELOAD_HOSTS = 1u << 2 };
+#define RELOAD_RETRY_S 5
+static atomic_uint s_reload;
+static _Atomic uint32_t s_reload_at;
+
+/* Under the lock. True when this read failed and the one before did not:
+ * the failure is logged once, not on every retry. */
+static bool reload_mark(unsigned bit, esp_err_t err)
+{
+    if (err == ESP_OK) {
+        atomic_fetch_and(&s_reload, ~bit);
+        return false;
+    }
+    return (atomic_fetch_or(&s_reload, bit) & bit) == 0;
+}
 
 /* ----------------------------------------------------------------- port */
 
@@ -119,14 +146,37 @@ static void unlock(void)
     xSemaphoreGive(s.lock);
 }
 
-static void load_key(void)
+/* The loaders read the store under the lock, so that two changes in quick
+ * succession cannot apply in the wrong order; espos_config calls subscribers
+ * outside its own lock, so this nests no locks. A failed read of the key
+ * shuts the API until a later request reads it (s_reload, see decide()):
+ * the key may have just been replaced, so neither the one loaded before nor
+ * an empty one may let anyone in, through the portal neither. At start the
+ * same holds: the server comes up closed and the retry opens it, so one
+ * failed read does not take the device off the network. */
+static esp_err_t load_key(void)
 {
     char key[ESPOS_HTTPD_AUTH_KEY_MAX + 1] = { 0 };
-    (void)espos_config_get_str(ESPOS_CFG_NS_HTTPD, ESPOS_CFG_HTTPD_API_KEY, key, sizeof(key), NULL);
-    size_t n = strlen(key);
     lock();
-    espos_httpd_auth_policy_set_key(&s.policy, key);
+    esp_err_t err = espos_config_get_str(ESPOS_CFG_NS_HTTPD, ESPOS_CFG_HTTPD_API_KEY, key, sizeof(key), NULL);
+    if (err == ESP_OK) {
+        espos_httpd_auth_policy_set_key(&s.policy, key);
+    } else {
+        /* The key may have changed, and a session outlives a key change
+         * only by mistake. Logins while the read keeps failing are cleared
+         * again at the next retry. */
+        espos_httpd_auth_policy_sessions_clear(&s.policy);
+    }
+    bool newly = reload_mark(RELOAD_KEY, err);
     unlock();
+    if (err != ESP_OK) {
+        if (newly) {
+            ESP_LOGE(TAG, "reading httpd.api_key failed (%s); API closed and sessions ended until it reads",
+                     esp_err_to_name(err));
+        }
+        return err;
+    }
+    size_t n = strlen(key);
     if (n == 0) {
         ESP_LOGW(TAG, "no API key set: the REST API is open to the network (httpd.api_key)");
     } else if (n < ESPOS_HTTPD_AUTH_KEY_MIN) {
@@ -134,15 +184,44 @@ static void load_key(void)
     } else {
         ESP_LOGI(TAG, "API key set: protected endpoints need Bearer or a login");
     }
+    return ESP_OK;
+}
+
+static void load_hosts(void)
+{
+    char hosts[HOSTS_MAX] = { 0 };
+    lock();
+    esp_err_t err =
+        espos_config_get_str(ESPOS_CFG_NS_HTTPD, ESPOS_CFG_HTTPD_ALLOWED_HOSTS, hosts, sizeof(hosts), NULL);
+    if (err == ESP_OK) {
+        memcpy(s.allowed_hosts, hosts, sizeof(hosts));
+    }
+    bool newly = reload_mark(RELOAD_HOSTS, err);
+    unlock();
+    if (newly) {
+        ESP_LOGE(TAG, "reading httpd.allowed_hosts failed (%s); only IPs and .local names until it reads",
+                 esp_err_to_name(err));
+    }
 }
 
 static void load_ttl(void)
 {
     int32_t ttl = 86400;
-    (void)espos_config_get_i32(ESPOS_CFG_NS_HTTPD, ESPOS_CFG_HTTPD_SESSION_TTL_S, &ttl);
     lock();
-    espos_httpd_auth_policy_set_ttl(&s.policy, (uint32_t)ttl);
+    esp_err_t err = espos_config_get_i32(ESPOS_CFG_NS_HTTPD, ESPOS_CFG_HTTPD_SESSION_TTL_S, &ttl);
+    if (err == ESP_OK) {
+        espos_httpd_auth_policy_set_ttl(&s.policy, (uint32_t)ttl);
+    } else if ((uint32_t)ttl < s.policy.ttl_s) {
+        /* The unread value may be a shortened lifetime: until it reads, no
+         * session outlives the default (filled in by the getter). */
+        espos_httpd_auth_policy_set_ttl(&s.policy, (uint32_t)ttl);
+    }
+    bool newly = reload_mark(RELOAD_TTL, err);
     unlock();
+    if (newly) {
+        ESP_LOGE(TAG, "reading httpd.session_ttl_s failed (%s); new sessions last at most the default",
+                 esp_err_to_name(err));
+    }
 }
 
 /* ------------------------------------------------- power-cycle recovery */
@@ -216,10 +295,15 @@ static void recovery_boot_check(void)
     /* Nothing to protect and nothing to recover: an open device would only be
      * paying flash writes for it. The count starts the first time a device
      * with a key is power-cycled. */
+    /* A key that cannot be read is not known to be set: this boot adds no
+     * count, as for a device with none, since a window opened now could
+     * outlive the setup of a first key. A count already stored is still
+     * cleared by the timer below. */
     lock();
+    bool unreadable = atomic_load(&s_reload) & RELOAD_KEY;
     bool configured = espos_httpd_auth_policy_configured(&s.policy);
     unlock();
-    if (!configured) {
+    if (!unreadable && !configured) {
         return;
     }
 
@@ -237,7 +321,10 @@ static void recovery_boot_check(void)
         ESP_LOGD(TAG, "reset reason %d is not a power cycle: portal recovery count unchanged at %u", (int)reason,
                  (unsigned)n);
     }
-    if (reason == ESP_RST_POWERON) {
+    if (reason == ESP_RST_POWERON && unreadable) {
+        ESP_LOGW(TAG, "API key unreadable: this power cycle does not count toward portal recovery");
+    }
+    if (reason == ESP_RST_POWERON && !unreadable) {
         if (n < 255) {
             n++;
         }
@@ -313,10 +400,12 @@ esp_err_t espos_httpd_auth_init(void)
         espos_httpd_auth_policy_init(&s.policy, &PORT, NULL, s.sessions, CONFIG_ESPOS_HTTPD_MAX_SESSIONS, 86400,
                                      AUTH_REQUIRED);
     }
-    load_key();
+    (void)load_key(); /* a failure leaves RELOAD_KEY set: closed, retried */
     load_ttl();
+    load_hosts();
 #if RECOVERY
-    /* After load_key(), which is what decides whether counting applies. */
+    /* At start only, so the window it may open is timed from the power
+     * cycle; after load_key(), which decides whether counting applies. */
     recovery_boot_check();
 #endif
     return ESP_OK;
@@ -328,9 +417,11 @@ void espos_httpd_auth_config_changed(const char *ns, const char *key)
         return;
     }
     if (strcmp(key, ESPOS_CFG_HTTPD_API_KEY) == 0) {
-        load_key();
+        (void)load_key();
     } else if (strcmp(key, ESPOS_CFG_HTTPD_SESSION_TTL_S) == 0) {
         load_ttl();
+    } else if (strcmp(key, ESPOS_CFG_HTTPD_ALLOWED_HOSTS) == 0) {
+        load_hosts();
     }
 }
 
@@ -340,7 +431,8 @@ bool espos_httpd_auth_required(void)
         return false;
     }
     lock();
-    bool r = espos_httpd_auth_policy_required(&s.policy);
+    /* A key that cannot be read may be set: a client must expect to need one. */
+    bool r = (atomic_load(&s_reload) & RELOAD_KEY) || espos_httpd_auth_policy_required(&s.policy);
     unlock();
     return r;
 }
@@ -352,6 +444,29 @@ bool espos_httpd_auth_required(void)
  * does not depend on espos_wifi; a firmware without a portal has no such
  * netif and the exemption never applies. Off on the host: the harness must
  * see the real refusals. */
+#if !CONFIG_IDF_TARGET_LINUX
+/* The IPv4 address of a socket address, 0 when it has none. */
+static uint32_t ipv4_of(const struct sockaddr_storage *ss)
+{
+    uint32_t a4 = 0;
+    if (ss->ss_family == AF_INET) {
+        a4 = ((const struct sockaddr_in *)ss)->sin_addr.s_addr;
+    }
+#if CONFIG_LWIP_IPV6
+    else if (ss->ss_family == AF_INET6) {
+        /* The listening socket is dual-stack; a v4 peer shows as ::ffff:a.b.c.d. */
+        const uint8_t *a = ((const struct sockaddr_in6 *)ss)->sin6_addr.s6_addr;
+        static const uint8_t mapped[12] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff };
+        if (memcmp(a, mapped, sizeof(mapped)) == 0) {
+            memcpy(&a4, a + 12, 4);
+        }
+    }
+#endif
+    return a4;
+}
+
+#endif
+
 static bool from_portal(httpd_req_t *req)
 {
 #if CONFIG_IDF_TARGET_LINUX
@@ -372,21 +487,23 @@ static bool from_portal(httpd_req_t *req)
     if (fd < 0 || getsockname(fd, (struct sockaddr *)&ss, &len) != 0) {
         return false;
     }
-    uint32_t local = 0;
-    if (ss.ss_family == AF_INET) {
-        local = ((struct sockaddr_in *)&ss)->sin_addr.s_addr;
+    uint32_t local = ipv4_of(&ss);
+    if (local == 0 || local != info.ip.addr) {
+        return false;
     }
-#if CONFIG_LWIP_IPV6
-    else if (ss.ss_family == AF_INET6) {
-        /* The listening socket is dual-stack; a v4 peer shows as ::ffff:a.b.c.d. */
-        const uint8_t *a = ((struct sockaddr_in6 *)&ss)->sin6_addr.s6_addr;
-        static const uint8_t mapped[12] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff };
-        if (memcmp(a, mapped, sizeof(mapped)) == 0) {
-            memcpy(&local, a + 12, 4);
-        }
+    /* The local address alone does not say which interface a request came
+     * in on. lwIP takes a packet addressed to any of the device's own
+     * addresses on every interface (the weak host model), so a machine on
+     * the station network or Ethernet that routes the AP address via the
+     * device lands here too. Its own address is not on the AP's network,
+     * and one that claims to be gets its answers sent out over the AP, so
+     * the TCP handshake never completes for it. */
+    len = sizeof(ss);
+    if (getpeername(fd, (struct sockaddr *)&ss, &len) != 0) {
+        return false;
     }
-#endif
-    return local != 0 && local == info.ip.addr;
+    uint32_t peer = ipv4_of(&ss);
+    return peer != 0 && info.netmask.addr != 0 && (peer & info.netmask.addr) == (info.ip.addr & info.netmask.addr);
 #endif
 }
 
@@ -423,10 +540,15 @@ static void gather(httpd_req_t *req, gathered_t *g)
     if (httpd_req_get_cookie_val(req, COOKIE_NAME, g->sid, &n) == ESP_OK) {
         g->rq.cookie_sid = g->sid;
     }
+    /* A Host too long for the buffer is no name of this device's. */
+    err = httpd_req_get_hdr_value_str(req, "Host", g->host, sizeof(g->host));
+    if (err == ESP_OK) {
+        g->rq.host = g->host;
+    }
+    if (err == ESP_ERR_HTTPD_RESULT_TRUNC) {
+        g->rq.host_foreign = true;
+    }
     if (g->rq.state_changing) {
-        if (httpd_req_get_hdr_value_str(req, "Host", g->host, sizeof(g->host)) == ESP_OK) {
-            g->rq.host = g->host;
-        }
         err = httpd_req_get_hdr_value_str(req, "Origin", g->origin, sizeof(g->origin));
         if (err != ESP_OK && err != ESP_ERR_HTTPD_RESULT_TRUNC) {
             err = httpd_req_get_hdr_value_str(req, "Referer", g->origin, sizeof(g->origin));
@@ -437,13 +559,53 @@ static void gather(httpd_req_t *req, gathered_t *g)
     }
 }
 
+/* Every entry point that answers for the key retries the failed reads, so a
+ * client that only retries a public login after a 503 recovers too. */
+static void retry_failed_reads(void)
+{
+    unsigned pending = atomic_load(&s_reload);
+    uint32_t now = port_now_s(NULL);
+    if (pending && (int32_t)(now - atomic_load(&s_reload_at)) >= 0) {
+        atomic_store(&s_reload_at, now + RELOAD_RETRY_S);
+    } else {
+        pending = 0;
+    }
+    if (pending & RELOAD_KEY) {
+        (void)load_key();
+    }
+    if (pending & RELOAD_TTL) {
+        load_ttl();
+    }
+    if (pending & RELOAD_HOSTS) {
+        load_hosts();
+    }
+}
+
 static espos_httpd_auth_verdict_t decide(httpd_req_t *req, espos_httpd_auth_method_t *method)
 {
+    retry_failed_reads();
     gathered_t g;
     gather(req, &g);
+    espos_httpd_auth_method_t m = ESPOS_HTTPD_AUTH_NONE;
+    espos_httpd_auth_verdict_t v = ESPOS_HTTPD_AUTH_UNAVAILABLE;
     lock();
-    espos_httpd_auth_verdict_t v = espos_httpd_auth_policy_decide(&s.policy, &g.rq, method);
+    /* Changed only under the lock, so this is what the last reads left. A
+     * key that cannot be read is judged against nothing: not the portal's
+     * exemption, which depends on it, and no presented key, so none is
+     * counted as a miss or told apart from another. A list that cannot be
+     * read may have lost a name: trust none of them. */
+    const unsigned failed = atomic_load(&s_reload);
+    if (!(failed & RELOAD_KEY)) {
+        if (g.rq.host) {
+            g.rq.host_foreign =
+                !espos_httpd_auth_host_is_device(g.rq.host, (failed & RELOAD_HOSTS) ? "" : s.allowed_hosts);
+        }
+        v = espos_httpd_auth_policy_decide(&s.policy, &g.rq, &m);
+    }
     unlock();
+    if (method) {
+        *method = m;
+    }
     return v;
 }
 
@@ -457,6 +619,14 @@ static esp_err_t send_verdict(httpd_req_t *req, espos_httpd_auth_verdict_t v)
     case ESPOS_HTTPD_AUTH_FORBIDDEN_ORIGIN:
         return espos_httpd_send_error(req, "403 Forbidden", "forbidden",
                                       "cross-site request: Origin does not match Host");
+    case ESPOS_HTTPD_AUTH_UNAVAILABLE:
+        httpd_resp_set_hdr(req, "Retry-After", "5");
+        return espos_httpd_send_error(req, "503 Service Unavailable", "auth_unavailable",
+                                      "the API key cannot be read from the settings store; try again shortly");
+    case ESPOS_HTTPD_AUTH_FORBIDDEN_HOST:
+        return espos_httpd_send_error(req, "403 Forbidden", "forbidden_host",
+                                      "address the device by IP or <hostname>.local, add the name to "
+                                      "httpd.allowed_hosts, or set httpd.api_key");
     case ESPOS_HTTPD_AUTH_UNCONFIGURED:
         return espos_httpd_send_error(req, "403 Forbidden", "auth_unconfigured",
                                       "this build requires an API key and none is set; set httpd.api_key from the setup portal");
@@ -482,7 +652,7 @@ static esp_err_t send_verdict(httpd_req_t *req, espos_httpd_auth_verdict_t v)
  * Read only what has already arrived, without waiting, so a client that sent
  * a small body with its headers still gets the refusal rather than a reset,
  * then close. Never wait for more: the wait would be on the one server task. */
-static void drain_refused_body(httpd_req_t *req)
+void espos_httpd_drain_refused_body(httpd_req_t *req)
 {
     int fd = httpd_req_to_sockfd(req);
     int flags = fcntl(fd, F_GETFL, 0);
@@ -520,10 +690,12 @@ bool espos_httpd_auth_enforce(httpd_req_t *req)
         ESP_LOGW(TAG, "%s refused: %s", req->uri,
                  v == ESPOS_HTTPD_AUTH_THROTTLED          ? "too many failed keys"
                  : v == ESPOS_HTTPD_AUTH_FORBIDDEN_ORIGIN ? "cross-site request"
+                 : v == ESPOS_HTTPD_AUTH_FORBIDDEN_HOST   ? "Host is a public name (httpd.allowed_hosts)"
+                 : v == ESPOS_HTTPD_AUTH_UNAVAILABLE      ? "the API key cannot be read"
                                                           : "no API key configured");
     }
     if (req->content_len > 0) {
-        drain_refused_body(req);
+        espos_httpd_drain_refused_body(req);
     }
     send_verdict(req, v);
     return false;
@@ -554,21 +726,35 @@ static esp_err_t send_no_content(httpd_req_t *req)
     return httpd_resp_send(req, NULL, 0);
 }
 
+/* A public route refused before its body is read: ESP_FAIL closes the socket, as the
+ * trampoline does for protected routes. ESP_OK would leave esp_http_server
+ * to purge the rest of the body, blocking, on the one server task. */
+static esp_err_t refused_unread_body(httpd_req_t *req)
+{
+    return req->content_len > 0 ? ESP_FAIL : ESP_OK;
+}
+
 /* POST /api/v1/auth/login {"key": "..."} → 204 + Set-Cookie */
 static esp_err_t login_post(httpd_req_t *req)
 {
     if (!espos_httpd_require_json(req)) {
-        return ESP_OK;
+        return refused_unread_body(req);
     }
+    retry_failed_reads();
     lock();
     bool configured = espos_httpd_auth_policy_configured(&s.policy);
     bool required = espos_httpd_auth_policy_required(&s.policy);
+    bool unreadable = atomic_load(&s_reload) & RELOAD_KEY;
     unlock();
+    if (unreadable || (!configured && required)) {
+        espos_httpd_drain_refused_body(req);
+        send_verdict(req, unreadable ? ESPOS_HTTPD_AUTH_UNAVAILABLE : ESPOS_HTTPD_AUTH_UNCONFIGURED);
+        return refused_unread_body(req);
+    }
     if (!configured) {
-        if (required) {
-            return send_verdict(req, ESPOS_HTTPD_AUTH_UNCONFIGURED);
-        }
-        return espos_httpd_send_error(req, "409 Conflict", "auth_open", "no API key is configured; the API is open");
+        espos_httpd_drain_refused_body(req);
+        espos_httpd_send_error(req, "409 Conflict", "auth_open", "no API key is configured; the API is open");
+        return refused_unread_body(req);
     }
     char *body = NULL;
     size_t len = 0;
@@ -585,13 +771,20 @@ static esp_err_t login_post(httpd_req_t *req)
     char sid[ESPOS_HTTPD_AUTH_SID_LEN + 1];
     uint32_t ttl;
     lock();
-    espos_httpd_auth_verdict_t v = espos_httpd_auth_policy_check_key(&s.policy, key->valuestring);
+    /* Again under the lock that opens the session: the key may have become
+     * unreadable since the check above. */
+    espos_httpd_auth_verdict_t v = (atomic_load(&s_reload) & RELOAD_KEY)
+                                       ? ESPOS_HTTPD_AUTH_UNAVAILABLE
+                                       : espos_httpd_auth_policy_check_key(&s.policy, key->valuestring);
     bool opened = v == ESPOS_HTTPD_AUTH_ALLOW && espos_httpd_auth_policy_session_open(&s.policy, sid, sizeof(sid));
     ttl = s.policy.ttl_s;
     unlock();
     cJSON_Delete(j);
     if (v != ESPOS_HTTPD_AUTH_ALLOW) {
-        ESP_LOGW(TAG, "login refused: %s", v == ESPOS_HTTPD_AUTH_THROTTLED ? "too many failed keys" : "wrong key");
+        ESP_LOGW(TAG, "login refused: %s",
+                 v == ESPOS_HTTPD_AUTH_THROTTLED     ? "too many failed keys"
+                 : v == ESPOS_HTTPD_AUTH_UNAVAILABLE ? "the API key cannot be read"
+                                                     : "wrong key");
         return send_verdict(req, v);
     }
     if (!opened) {
@@ -607,7 +800,7 @@ static esp_err_t login_post(httpd_req_t *req)
 static esp_err_t logout_post(httpd_req_t *req)
 {
     if (!espos_httpd_require_json(req)) {
-        return ESP_OK;
+        return refused_unread_body(req);
     }
     char sid[ESPOS_HTTPD_AUTH_SID_LEN + 1];
     size_t n = sizeof(sid);
@@ -619,7 +812,12 @@ static esp_err_t logout_post(httpd_req_t *req)
     }
     char cookie[80];
     set_cookie(req, "", 0, cookie, sizeof(cookie));
-    return send_no_content(req);
+    /* Nothing in the body is used, and logout is public: never wait for it. */
+    if (req->content_len > 0) {
+        espos_httpd_drain_refused_body(req);
+    }
+    esp_err_t err = send_no_content(req);
+    return err != ESP_OK ? err : refused_unread_body(req);
 }
 
 /* GET /api/v1/auth/status → {"required","configured","authenticated","method","recovery_s"} */
@@ -628,7 +826,7 @@ static esp_err_t status_get(httpd_req_t *req)
     espos_httpd_auth_method_t m = ESPOS_HTTPD_AUTH_NONE;
     (void)decide(req, &m);
     lock();
-    bool required = espos_httpd_auth_policy_required(&s.policy);
+    bool required = (atomic_load(&s_reload) & RELOAD_KEY) || espos_httpd_auth_policy_required(&s.policy);
     bool configured = espos_httpd_auth_policy_configured(&s.policy);
     /* Readable without a credential, like the rest of this endpoint: it says
      * that the portal is currently exempt, which anyone on the portal can

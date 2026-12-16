@@ -6,6 +6,7 @@
  * descriptor — only without a build-time file. What these tests guard is that
  * the two paths stay indistinguishable to everything downstream.
  */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -248,7 +249,13 @@ TEST_CASE("registration before init is opened by init", "[runtime]")
      * during static construction must not lose its settings. */
     TEST_ESP_OK(espos_config_register_ns(&s_rate_ns));
     TEST_ASSERT_EQUAL(1, espos_config_runtime_ns_count());
+    const uint64_t before_init = espos_config_write_stamp();
     espos_config_mem_t *m = fixture_setup();
+    /* Init sets the namespace up (opens and migrates it): a stamp from
+     * before cannot say its keys were left alone. */
+    bool swapped = true;
+    TEST_ESP_OK(espos_config_set_i32_unless_written("f_rate", "hz", before_init, 50, &swapped));
+    TEST_ASSERT_FALSE(swapped);
     int32_t hz = 0;
     TEST_ESP_OK(espos_config_get_i32("f_rate", "hz", &hz));
     TEST_ASSERT_EQUAL_INT32(10, hz);
@@ -658,5 +665,61 @@ TEST_CASE("a realistic graph's NVS footprint is reported", "[runtime]")
      * of the six pages the partition had through v0.7 did not. */
     TEST_ASSERT_TRUE_MESSAGE(pages <= 3, "a realistic graph must not fill the nvs partition");
     free(curve);
+    fixture_teardown(m);
+}
+
+/* More keys than any fixed log would hold: the store must still know, for
+ * each, whether it was written since a stamp. */
+#define MANY_KEYS 40
+static char s_many_names[MANY_KEYS][4];
+static espos_cfg_key_t s_many_keys[MANY_KEYS];
+static const espos_cfg_ns_t s_many_ns = {
+    .name = "f_many",
+    .title = "Many",
+    .version = 1,
+    .keys = s_many_keys,
+    .key_count = MANY_KEYS,
+};
+
+TEST_CASE("a key's write is remembered however many other keys follow", "[runtime]")
+{
+    espos_config_mem_t *m = fixture_setup();
+    for (int i = 0; i < MANY_KEYS; i++) {
+        snprintf(s_many_names[i], sizeof(s_many_names[i]), "k%d", i);
+        s_many_keys[i] = (espos_cfg_key_t) { .name = s_many_names[i], .title = "", .description = "", .unit = "", .type = ESPOS_CFG_TYPE_INT, .min.i = -100, .max.i = 100 };
+    }
+    uint64_t before = espos_config_write_stamp();
+    TEST_ESP_OK(espos_config_register_ns(&s_many_ns));
+    bool swapped = true;
+    /* Setting the namespace up counts as a write: what came before is not
+     * known. */
+    TEST_ESP_OK(espos_config_set_i32_unless_written("f_many", "k0", before, 5, &swapped));
+    TEST_ASSERT_FALSE(swapped);
+
+    /* The value already there, then every other key, twice over. */
+    uint64_t since = espos_config_write_stamp();
+    TEST_ESP_OK(espos_config_set_i32("f_many", "k0", 0));
+    for (int n = 0; n < 2; n++) {
+        for (int i = 1; i < MANY_KEYS; i++) {
+            TEST_ESP_OK(espos_config_set_i32("f_many", s_many_names[i], n + 1));
+        }
+    }
+    TEST_ESP_OK(espos_config_set_i32_unless_written("f_many", "k0", since, 5, &swapped));
+    TEST_ASSERT_FALSE(swapped);
+    int32_t v = -1;
+    TEST_ESP_OK(espos_config_get_i32("f_many", "k0", &v));
+    TEST_ASSERT_EQUAL_INT32(0, v);
+
+    /* Only other keys written: the key goes in. */
+    since = espos_config_write_stamp();
+    for (int i = 1; i < MANY_KEYS; i++) {
+        TEST_ESP_OK(espos_config_set_i32("f_many", s_many_names[i], 7));
+    }
+    TEST_ESP_OK(espos_config_set_i32_unless_written("f_many", "k0", since, 5, &swapped));
+    TEST_ASSERT_TRUE(swapped);
+    TEST_ESP_OK(espos_config_get_i32("f_many", "k0", &v));
+    TEST_ASSERT_EQUAL_INT32(5, v);
+
+    TEST_ESP_OK(espos_config_unregister_ns("f_many"));
     fixture_teardown(m);
 }

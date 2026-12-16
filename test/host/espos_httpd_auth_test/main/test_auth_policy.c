@@ -10,7 +10,8 @@
  * evicts the one idle longest, a new key ends every session, five misses
  * within the window lock every key check out for the lockout time and no
  * fewer do, and a cookie's write needs an Origin whose authority is the
- * Host's. The clock is a number the tests move.
+ * Host's, and nothing reached without a credential answers to a Host that
+ * names another site (DNS rebinding). The clock is a number the tests move.
  */
 #include <string.h>
 
@@ -431,6 +432,89 @@ TEST_CASE("origin matching: authority only, case-insensitive, default port dropp
     TEST_ASSERT_FALSE(espos_httpd_auth_origin_matches("http://boat.local", NULL));
     TEST_ASSERT_FALSE(espos_httpd_auth_origin_matches("http://boat.local", ""));
     TEST_ASSERT_FALSE(espos_httpd_auth_origin_matches("http://", "boat.local"));
+}
+
+/* ------------------------------------------------------------ DNS rebinding */
+
+TEST_CASE("rebinding: a foreign Host is refused where no credential is needed", "[auth][host]")
+{
+    espos_httpd_auth_method_t m;
+    espos_httpd_auth_request_t rq = { .host = "evil.example", .host_foreign = true };
+
+    fresh(3600, false, ""); /* open device */
+    TEST_ASSERT_EQUAL(ESPOS_HTTPD_AUTH_FORBIDDEN_HOST, decide(&rq, &m));
+    rq.state_changing = true;
+    TEST_ASSERT_EQUAL(ESPOS_HTTPD_AUTH_FORBIDDEN_HOST, decide(&rq, &m));
+    rq.from_portal = true; /* the setup network's exemption is no credential either */
+    TEST_ASSERT_EQUAL(ESPOS_HTTPD_AUTH_FORBIDDEN_HOST, decide(&rq, &m));
+    TEST_ASSERT_EQUAL(ESPOS_HTTPD_AUTH_NONE, m);
+    rq.host_foreign = false;
+    TEST_ASSERT_EQUAL(ESPOS_HTTPD_AUTH_ALLOW, decide(&rq, &m));
+    TEST_ASSERT_EQUAL(ESPOS_HTTPD_AUTH_PORTAL, m);
+
+    fresh(3600, true, ""); /* a build that requires a key still says so first */
+    rq.from_portal = false;
+    rq.host_foreign = true;
+    TEST_ASSERT_EQUAL(ESPOS_HTTPD_AUTH_UNCONFIGURED, decide(&rq, &m));
+
+    /* A recovery window is an exemption too: a foreign Host does not get it,
+     * and is judged by the key like anywhere else. */
+    fresh(3600, false, KEY);
+    espos_httpd_auth_policy_recovery_open(&P, 600);
+    rq.from_portal = true;
+    TEST_ASSERT_EQUAL(ESPOS_HTTPD_AUTH_UNAUTHORIZED, decide(&rq, &m));
+    rq.bearer = KEY;
+    TEST_ASSERT_EQUAL(ESPOS_HTTPD_AUTH_ALLOW, decide(&rq, &m));
+    TEST_ASSERT_EQUAL(ESPOS_HTTPD_AUTH_BEARER, m);
+    rq.bearer = NULL;
+    rq.host_foreign = false;
+    TEST_ASSERT_EQUAL(ESPOS_HTTPD_AUTH_ALLOW, decide(&rq, &m));
+    TEST_ASSERT_EQUAL(ESPOS_HTTPD_AUTH_PORTAL, m);
+}
+
+/* With a key, the page has no credential to present: the key decides, and a
+ * name the owner reaches the device by keeps working. */
+TEST_CASE("rebinding: with a key set, Host does not matter", "[auth][host]")
+{
+    fresh(3600, false, KEY);
+    espos_httpd_auth_method_t m;
+    espos_httpd_auth_request_t rq = { .host = "cockpit.fritz.box", .host_foreign = true };
+    TEST_ASSERT_EQUAL(ESPOS_HTTPD_AUTH_UNAUTHORIZED, decide(&rq, &m));
+    rq.bearer = KEY;
+    TEST_ASSERT_EQUAL(ESPOS_HTTPD_AUTH_ALLOW, decide(&rq, &m));
+    TEST_ASSERT_EQUAL(ESPOS_HTTPD_AUTH_BEARER, m);
+}
+
+TEST_CASE("host names: addresses, local names and the extra list pass, public names do not", "[auth][host]")
+{
+    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device(NULL, ""));
+    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("", ""));
+    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("192.168.1.42", NULL));
+    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("192.168.1.42:8080", NULL));
+    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("1.2.3.4.", NULL));
+    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("[fe80::1]:80", NULL));
+    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("localhost:8080", NULL));
+    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("boat", NULL));
+    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("Boat.Local", NULL));
+    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("boat-2.local.:80", NULL)); /* renamed after an mDNS conflict */
+    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("cockpit.fritz.box", "x.lan, cockpit.fritz.box"));
+    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("COCKPIT.fritz.box:80", "cockpit.fritz.box."));
+    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("bridge.example:8080", "bridge.example:8080"));
+    TEST_ASSERT_TRUE(espos_httpd_auth_host_is_device("bridge.example", "x.lan,bridge.example.:80"));
+
+    TEST_ASSERT_FALSE(espos_httpd_auth_host_is_device("evil.example", ""));
+    TEST_ASSERT_FALSE(espos_httpd_auth_host_is_device("boat.evil.example", NULL));
+    TEST_ASSERT_FALSE(espos_httpd_auth_host_is_device("boat.localx", NULL));
+    TEST_ASSERT_FALSE(espos_httpd_auth_host_is_device("local.evil.example", NULL));
+    TEST_ASSERT_FALSE(espos_httpd_auth_host_is_device(".local", NULL));
+    TEST_ASSERT_FALSE(espos_httpd_auth_host_is_device("fritz.box", "cockpit.fritz.box"));
+    TEST_ASSERT_FALSE(espos_httpd_auth_host_is_device("cockpit.fritz.box", ",,"));
+    /* names that only look like addresses: DNS labels may be all digits */
+    TEST_ASSERT_FALSE(espos_httpd_auth_host_is_device("1.2.3", NULL));
+    TEST_ASSERT_FALSE(espos_httpd_auth_host_is_device("1.2.3.4.evil.example", NULL));
+    TEST_ASSERT_FALSE(espos_httpd_auth_host_is_device("1.2.3.256", NULL));
+    TEST_ASSERT_FALSE(espos_httpd_auth_host_is_device(":80", NULL));
+    TEST_ASSERT_FALSE(espos_httpd_auth_host_is_device("[fe80::1", NULL));
 }
 
 /* ---------------------------------------------------------------- throttle */

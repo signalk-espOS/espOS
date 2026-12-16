@@ -6,6 +6,7 @@
 #include <cstring>
 #include <mutex>
 
+#include "espos_cfg_keys.h"
 #include "espos_config.h"
 
 #include "esp_app_desc.h"
@@ -20,6 +21,7 @@
 
 #include "NMEA2000.h"
 #include "bus_pair.h"
+#include "instance_store.h"
 #include "listener_table.h"
 #include "node_identity.h"
 
@@ -28,7 +30,8 @@ namespace espos_n2k {
 namespace {
 
 constexpr const char* kTag = "n2k_node";
-constexpr const char* kNs = "n2k";
+constexpr const char* kNs = ESPOS_CFG_NS_N2K;
+constexpr TickType_t kStoreRetryTicks = pdMS_TO_TICKS(5000);
 constexpr const char* kNvsNs = "espos_n2k";
 constexpr const char* kNvsAddress = "addr";
 constexpr TickType_t kLoopTicks = pdMS_TO_TICKS(10);
@@ -118,7 +121,8 @@ class Node::Impl : public tNMEA2000::tMsgHandler {
   static void on_config(const char* ns, const char* key, void* arg);
   void loop();
   void apply_settings();
-  void store_instances();
+  void store_instances(bool log);
+  void bus_changed(detail::InstanceKey key, int32_t value, uint64_t stamp);
   void publish_state();
   esp_err_t undo_start(esp_err_t err);
 
@@ -145,6 +149,12 @@ class Node::Impl : public tNMEA2000::tMsgHandler {
   std::atomic<uint8_t> device_instance{0};
   std::atomic<uint8_t> system_instance{0};
   std::atomic<uint32_t> frames_dropped{0};
+  // Node task only: instance changes from the bus not saved yet.
+  detail::InstanceStore instances;
+  TickType_t store_retry_at = 0;
+  // An instance setting could not be read when applied: apply again later.
+  bool reload_pending = false;
+  TickType_t reload_at = 0;
 };
 
 // Releases what a failed start() had acquired, so a retry starts clean. The
@@ -165,43 +175,97 @@ esp_err_t Node::Impl::undo_start(esp_err_t err) {
   return err;
 }
 
+static const char* instance_key_name(detail::InstanceKey k) {
+  return k == detail::kDeviceInstanceKey ? ESPOS_CFG_N2K_DEVICE_INSTANCE
+                                         : ESPOS_CFG_N2K_SYSTEM_INSTANCE;
+}
+
 void Node::Impl::task(void* arg) { static_cast<Impl*>(arg)->loop(); }
 
-// On the writer's task: only note it, the node task applies it.
-void Node::Impl::on_config(const char* ns, const char*, void* arg) {
-  if (strcmp(ns, kNs) == 0) {
-    static_cast<Impl*>(arg)->settings_changed.store(true);
-  }
+// On the writer's task: only note it, the node task applies it. Which of an
+// edit and a bus change is newer is the store's write stamp to say, not the
+// order notifications arrive in.
+void Node::Impl::on_config(const char* ns, const char* /*key*/, void* arg) {
+  if (strcmp(ns, kNs) != 0) return;
+  static_cast<Impl*>(arg)->settings_changed.store(true);
 }
 
 // Settings -> NAME. The library announces a changed NAME with a fresh
 // address claim itself, which is how every other node learns the new
 // instance; it does so on every call, so it is called only on a change.
 void Node::Impl::apply_settings() {
-  int32_t di = 0, si = 0;
-  espos_config_get_i32(kNs, "device_instance", &di);
-  espos_config_get_i32(kNs, "system_instance", &si);
   const tNMEA2000::tDeviceInformation cur = bus.GetDeviceInformation();
+  // A setting that cannot be read keeps what the bus has: its default would
+  // look like a change and be saved over the stored instance.
+  int32_t di = cur.GetDeviceInstance(), si = cur.GetSystemInstance();
+  int32_t v = 0;
+  bool unread = false;
+  if (espos_config_get_i32(kNs, ESPOS_CFG_N2K_DEVICE_INSTANCE, &v) == ESP_OK) {
+    di = v;
+  } else {
+    unread = true;
+  }
+  if (espos_config_get_i32(kNs, ESPOS_CFG_N2K_SYSTEM_INSTANCE, &v) == ESP_OK) {
+    si = v;
+  } else {
+    unread = true;
+  }
+  // Read again later: the flag that brought us here is gone, and nothing
+  // else would put the setting on the bus once the store reads again.
+  reload_pending = unread;
+  reload_at = xTaskGetTickCount() + kStoreRetryTicks;
+  di = instances.effective(detail::kDeviceInstanceKey, di);
+  si = instances.effective(detail::kSystemInstanceKey, si);
   if (cur.GetDeviceInstance() == di && cur.GetSystemInstance() == si) return;
   const auto inst = static_cast<uint8_t>(di);
   bus.SetDeviceInformationInstances(detail::device_instance_lower(inst),
                                     detail::device_instance_upper(inst),
                                     static_cast<uint8_t>(si));
+  // What the bus changes next is compared with this, not with the instances
+  // from before: an MFD that sets the old value back is a change too.
+  publish_state();
+}
+
+// The bus set `key` to `value` in the pass that began at `stamp`.
+void Node::Impl::bus_changed(detail::InstanceKey key, int32_t value,
+                             uint64_t stamp) {
+  instances.changed(key, value, stamp);
 }
 
 // NAME -> settings: an MFD that set the instance through a group function
 // changed the library's copy, and the next boot must come up with it.
-void Node::Impl::store_instances() {
-  const tNMEA2000::tDeviceInformation di = bus.GetDeviceInformation();
-  int32_t cur = -1;
-  if (espos_config_get_i32(kNs, "device_instance", &cur) != ESP_OK ||
-      cur != di.GetDeviceInstance()) {
-    espos_config_set_i32(kNs, "device_instance", di.GetDeviceInstance());
+// InstanceStore has the rules: only what the bus changed is written, and a
+// failed save is tried again.
+void Node::Impl::store_instances(bool log) {
+  esp_err_t err = ESP_OK;
+  bool edited = false, unknown = false;
+  const bool done = instances.save(
+      [&](detail::InstanceKey k, uint64_t since, int32_t v, bool* swapped) {
+        return espos_config_set_i32_unless_written(kNs, instance_key_name(k),
+                                                   since, v, swapped);
+      },
+      &err, &edited, &unknown);
+  if (edited) {
+    // A change made in the settings while the MFD set the instance counts
+    // as the newer one, and so does a setting the store could not compare.
+    // Say so: the MFD's choice is gone and is set again there, if it was
+    // the one meant.
+    if (unknown) {
+      ESP_LOGW(kTag,
+               "instance set on the bus not saved: the store could not say "
+               "whether the setting was edited since");
+    } else {
+      ESP_LOGW(kTag,
+               "instance set on the bus not saved: the setting was changed "
+               "meanwhile and wins");
+    }
+    // The edit's own notification may not have come yet: apply it now.
+    settings_changed.store(true);
   }
-  if (espos_config_get_i32(kNs, "system_instance", &cur) != ESP_OK ||
-      cur != di.GetSystemInstance()) {
-    espos_config_set_i32(kNs, "system_instance", di.GetSystemInstance());
+  if (!done && log) {
+    ESP_LOGW(kTag, "instance not saved (%s); retrying", esp_err_to_name(err));
   }
+  store_retry_at = xTaskGetTickCount() + kStoreRetryTicks;
 }
 
 void Node::Impl::publish_state() {
@@ -221,6 +285,9 @@ void Node::Impl::loop() {
   uint32_t dropped_seen = 0;
 
   for (;;) {
+    // Before the bus is read: an edit written after this is newer than any
+    // instance an MFD sets in this pass, and wins over it.
+    const uint64_t stamp = espos_config_write_stamp();
     // Also opens the bus: until it is open, ParseMessages() retries Open().
     bus.ParseMessages();
     if (!bus.IsOpen()) {
@@ -242,8 +309,9 @@ void Node::Impl::loop() {
       ESP_LOGI(kTag, "open; claiming address %u", (unsigned)bus.GetN2kSource());
     }
 
-    if (settings_changed.exchange(false)) apply_settings();
     // Also raised for a heartbeat interval change, so look at what changed.
+    // apply_settings() publishes what it set, so its own change is no
+    // change here.
     // An instance set by an MFD through a group function, or bumped by the
     // library on a NAME collision, is what the bus now knows this device by:
     // keep it.
@@ -251,11 +319,35 @@ void Node::Impl::loop() {
       const uint8_t di = device_instance.load(), si = system_instance.load();
       publish_state();
       if (device_instance.load() != di || system_instance.load() != si) {
-        store_instances();
+        if (device_instance.load() != di)
+          bus_changed(detail::kDeviceInstanceKey, device_instance.load(),
+                      stamp);
+        if (system_instance.load() != si)
+          bus_changed(detail::kSystemInstanceKey, system_instance.load(),
+                      stamp);
+        store_instances(true);
         ESP_LOGI(kTag, "device instance %u, system instance %u",
                  (unsigned)device_instance.load(),
                  (unsigned)system_instance.load());
       }
+    }
+
+    // Applying the settings comes after the bus change, or a change an MFD
+    // made in this pass is set back to the stored value before it is
+    // pending. A change still waiting to be saved is tried first: the store
+    // drops it if someone wrote the key since, so the edit is what applies.
+    if (settings_changed.exchange(false)) {
+      if (instances.pending()) store_instances(false);
+      apply_settings();
+    }
+    if (reload_pending &&
+        static_cast<int32_t>(xTaskGetTickCount() - reload_at) >= 0) {
+      reload_pending = false;
+      settings_changed.store(true);
+    }
+    if (instances.pending() &&
+        static_cast<int32_t>(xTaskGetTickCount() - store_retry_at) >= 0) {
+      store_instances(false);
     }
 
     const uint8_t src = bus.GetN2kSource();

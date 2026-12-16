@@ -21,7 +21,7 @@ Fixes go to the latest minor release line only:
 
 | Version | Supported |
 |---|---|
-| latest minor (currently 0.7.x) | yes |
+| latest minor release | yes |
 | earlier | no — bump the submodule |
 
 ## What is in scope
@@ -43,19 +43,21 @@ In scope — please report:
   candump-over-TCP paths;
 * a regression of the CORS/`Content-Type` gate that lets a web page the user
   has open reboot, reset or reconfigure a device cross-origin;
-* once the authentication tranche has shipped: any bypass of it.
+* any way around the API key, the session cookie, the `Host` check against
+  DNS rebinding, or the setup network's exemption rules.
 
 Out of scope, by design, for now:
 
-* **The REST API is unauthenticated.** Anyone with network access to the
-  device can read every non-secret setting, change any setting, reboot the
-  device or factory-reset it. This is deliberate until the authentication
-  tranche lands (the candidates are a local admin password or reuse of the
-  SignalK token), the same trade SensESP's configuration UI makes, and it is
-  the reason the device belongs on the boat's own network and not on a
-  shared marina one. Reports that amount to "the API has no login" are
-  known; reports that show a way *around* the controls that do exist
-  (secrets never returned, the cross-origin gate) are welcome.
+* **A device without an API key is open.** `httpd.api_key` is empty by
+  default, so anyone with network access to such a device can read every
+  non-secret setting, change any setting, reboot it or factory-reset it,
+  just as the setup portal needs for a first setup. Reports that amount to
+  "the API has no login until a key is set" are known; a way around the key
+  once it is set, around the `Host` check, or around the cross-origin rules
+  is in scope.
+* The candump server (port 2599) and the Wyoming satellite (port 10700)
+  take no key ([docs/security.md](docs/security.md#other-ports)). Their
+  protocols have none; memory-safety problems in them are in scope.
 * Traffic to the SignalK server is plain `http`/`ws` unless the firmware is
   talking to the server over TLS (`sk.scheme`, `auto` by default); the token travels in
   clear on the LAN. Documented, and a consumer's choice.

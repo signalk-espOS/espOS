@@ -1,0 +1,248 @@
+/* SPDX-FileCopyrightText: 2026 Dirk Wahrheit
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Saving the instances an MFD set: only changed keys, each on its own, never
+ * over a write that came after the change, and a change that could not be
+ * saved survives the reload a save of the other key causes.
+ */
+#include "instance_store.h"
+#include "unity.h"
+
+using namespace espos_n2k::detail;
+
+namespace
+{
+
+/// The settings store, with a write stamp per key like espos_config's and
+/// a write fault per key.
+struct Store {
+    int32_t value[kInstanceKeyCount] = { 7, 3 };
+    uint64_t written_at[kInstanceKeyCount] = { 0, 0 };
+    uint64_t clock = 0;
+    bool lost = false;
+    bool write_fails[kInstanceKeyCount] = { false, false };
+    int writes = 0;
+    bool edited = false;
+    bool unknown = false;
+
+    uint64_t stamp() const { return clock; }
+
+    /// Someone else's write: a person, an import, a reset.
+    void edit(InstanceKey k, int32_t v)
+    {
+        value[k] = v;
+        written_at[k] = ++clock;
+    }
+
+    esp_err_t write(InstanceKey k, uint64_t since, int32_t v, bool *swapped)
+    {
+        *swapped = false;
+        /* As espos_config_set_i32_unless_written: the write log is looked
+         * at before the backend is touched. */
+        if (written_at[k] > since) {
+            return ESP_OK;
+        }
+        if (lost) {
+            return ESP_ERR_INVALID_VERSION;
+        }
+        if (write_fails[k]) {
+            return ESP_FAIL;
+        }
+        value[k] = v;
+        written_at[k] = ++clock;
+        *swapped = true;
+        writes++;
+        return ESP_OK;
+    }
+
+    bool save(InstanceStore &s, esp_err_t *err = nullptr)
+    {
+        return s.save([this](InstanceKey k, uint64_t since, int32_t v, bool *sw) { return write(k, since, v, sw); },
+                      err, &edited, &unknown);
+    }
+};
+
+} // namespace
+
+TEST_CASE("an unchanged key is never written", "[instances]")
+{
+    // The device instance read failed at boot, so the bus runs on 0; the MFD
+    // changes only the system instance.
+    Store st;
+    InstanceStore s;
+    s.changed(kSystemInstanceKey, 4, st.stamp());
+    TEST_ASSERT_TRUE(st.save(s));
+    TEST_ASSERT_EQUAL(7, st.value[kDeviceInstanceKey]);
+    TEST_ASSERT_EQUAL(4, st.value[kSystemInstanceKey]);
+    TEST_ASSERT_EQUAL(1, st.writes);
+}
+
+TEST_CASE("a failed save is kept and retried", "[instances]")
+{
+    Store st;
+    InstanceStore s;
+    st.write_fails[kSystemInstanceKey] = true;
+    s.changed(kSystemInstanceKey, 4, st.stamp());
+    esp_err_t err = ESP_OK;
+    TEST_ASSERT_FALSE(st.save(s, &err));
+    TEST_ASSERT_EQUAL(ESP_FAIL, err);
+    TEST_ASSERT_EQUAL(3, st.value[kSystemInstanceKey]);
+    TEST_ASSERT_EQUAL(4, s.effective(kSystemInstanceKey, st.value[kSystemInstanceKey]));
+    st.write_fails[kSystemInstanceKey] = false;
+    TEST_ASSERT_TRUE(st.save(s));
+    TEST_ASSERT_EQUAL(4, st.value[kSystemInstanceKey]);
+    TEST_ASSERT_EQUAL(7, st.value[kDeviceInstanceKey]);
+    TEST_ASSERT_EQUAL(3, s.effective(kSystemInstanceKey, 3));
+    TEST_ASSERT_FALSE(st.edited);
+}
+
+static void partial_save(InstanceKey fails, InstanceKey saves)
+{
+    // Both instances change to 8/4; one write fails, the other key saves,
+    // and its notification reloads the settings before the retry. The save
+    // of one key is no edit of the other.
+    Store st;
+    InstanceStore s;
+    const uint64_t stamp = st.stamp();
+    s.changed(kDeviceInstanceKey, 8, stamp);
+    s.changed(kSystemInstanceKey, 4, stamp);
+    st.write_fails[fails] = true;
+    TEST_ASSERT_FALSE(st.save(s));
+    TEST_ASSERT_TRUE(s.pending(fails));
+    TEST_ASSERT_FALSE(s.pending(saves));
+    const int32_t want[kInstanceKeyCount] = { 8, 4 };
+    TEST_ASSERT_EQUAL(want[saves], st.value[saves]);
+    // The reload applies the pending value, not the stored one.
+    TEST_ASSERT_EQUAL(want[fails], s.effective(fails, st.value[fails]));
+    TEST_ASSERT_EQUAL(want[saves], s.effective(saves, st.value[saves]));
+    st.write_fails[fails] = false;
+    TEST_ASSERT_TRUE(st.save(s));
+    TEST_ASSERT_EQUAL(8, st.value[kDeviceInstanceKey]);
+    TEST_ASSERT_EQUAL(4, st.value[kSystemInstanceKey]);
+    TEST_ASSERT_FALSE(st.edited);
+}
+
+TEST_CASE("a device instance fault survives the system save", "[instances]")
+{
+    partial_save(kDeviceInstanceKey, kSystemInstanceKey);
+}
+
+TEST_CASE("a system instance fault survives the device save", "[instances]")
+{
+    partial_save(kSystemInstanceKey, kDeviceInstanceKey);
+}
+
+TEST_CASE("an edit from before the bus change does not cancel it", "[instances]")
+{
+    // Someone sets 9, then an MFD sets 8 in a later pass; the 9's
+    // notification arrives only then. The bus change is the newer one.
+    Store st;
+    InstanceStore s;
+    st.edit(kDeviceInstanceKey, 9);
+    s.changed(kDeviceInstanceKey, 8, st.stamp());
+    TEST_ASSERT_TRUE(st.save(s));
+    TEST_ASSERT_FALSE(st.edited);
+    TEST_ASSERT_EQUAL(8, st.value[kDeviceInstanceKey]);
+}
+
+TEST_CASE("an edit wins over a pending change while writes fail", "[instances]")
+{
+    // The MFD's 8 could not be saved; someone stores 9, and the store
+    // fails again for the retry: the 9 is still newer, so the 8 goes.
+    Store st;
+    InstanceStore s;
+    st.write_fails[kDeviceInstanceKey] = true;
+    s.changed(kDeviceInstanceKey, 8, st.stamp());
+    TEST_ASSERT_FALSE(st.save(s));
+    st.edit(kDeviceInstanceKey, 9);
+    TEST_ASSERT_TRUE(st.save(s));
+    TEST_ASSERT_TRUE(st.edited);
+    TEST_ASSERT_EQUAL(9, s.effective(kDeviceInstanceKey, st.value[kDeviceInstanceKey]));
+}
+
+TEST_CASE("an edit back to the stored value is still an edit", "[instances]")
+{
+    // The store has 7; the MFD sets 8 and the save fails; someone saves 7
+    // to cancel it. The store has that write, so the 8 goes.
+    Store st;
+    InstanceStore s;
+    st.value[kDeviceInstanceKey] = 7;
+    st.write_fails[kDeviceInstanceKey] = true;
+    s.changed(kDeviceInstanceKey, 8, st.stamp());
+    TEST_ASSERT_FALSE(st.save(s));
+    st.write_fails[kDeviceInstanceKey] = false;
+    st.edit(kDeviceInstanceKey, 7);
+    TEST_ASSERT_TRUE(st.save(s));
+    TEST_ASSERT_TRUE(st.edited);
+    TEST_ASSERT_EQUAL(7, st.value[kDeviceInstanceKey]);
+}
+
+static void edit_kept(InstanceKey k, int32_t edit)
+{
+    // The MFD sets 8 and the save fails; then someone writes `edit`, with no
+    // notification yet, or none at all (the default over an unreadable
+    // value, or the value already stored).
+    Store st;
+    InstanceStore s;
+    st.write_fails[k] = true;
+    s.changed(k, 8, st.stamp());
+    TEST_ASSERT_FALSE(st.save(s));
+    st.write_fails[k] = false;
+    st.edit(k, edit);
+    TEST_ASSERT_TRUE(st.save(s));
+    TEST_ASSERT_TRUE(st.edited);
+    TEST_ASSERT_EQUAL(edit, st.value[k]);
+    TEST_ASSERT_EQUAL(0, st.writes);
+    TEST_ASSERT_EQUAL(edit, s.effective(k, st.value[k]));
+}
+
+TEST_CASE("a device instance edit after the change is kept", "[instances]")
+{
+    edit_kept(kDeviceInstanceKey, 9);
+    edit_kept(kDeviceInstanceKey, 0);
+    edit_kept(kDeviceInstanceKey, 7);
+}
+
+TEST_CASE("a system instance edit after the change is kept", "[instances]")
+{
+    edit_kept(kSystemInstanceKey, 9);
+    edit_kept(kSystemInstanceKey, 0);
+    edit_kept(kSystemInstanceKey, 3);
+}
+
+TEST_CASE("an edit before the change loses to it", "[instances]")
+{
+    // The edit came first, the MFD's change after it: the bus is newer.
+    Store st;
+    InstanceStore s;
+    st.edit(kDeviceInstanceKey, 9);
+    s.changed(kDeviceInstanceKey, 8, st.stamp());
+    TEST_ASSERT_TRUE(st.save(s));
+    TEST_ASSERT_FALSE(st.edited);
+    TEST_ASSERT_EQUAL(8, st.value[kDeviceInstanceKey]);
+}
+
+TEST_CASE("a value already stored is saved without harm", "[instances]")
+{
+    Store st;
+    InstanceStore s;
+    s.changed(kDeviceInstanceKey, 7, st.stamp());
+    TEST_ASSERT_TRUE(st.save(s));
+    TEST_ASSERT_EQUAL(7, st.value[kDeviceInstanceKey]);
+    TEST_ASSERT_FALSE(s.pending());
+}
+
+TEST_CASE("a store that cannot tell keeps the setting and says so", "[instances]")
+{
+    Store st;
+    InstanceStore s;
+    st.value[kSystemInstanceKey] = 3;
+    s.changed(kSystemInstanceKey, 8, st.stamp());
+    st.lost = true;
+    TEST_ASSERT_TRUE(st.save(s));
+    TEST_ASSERT_TRUE(st.edited);
+    TEST_ASSERT_TRUE(st.unknown);
+    TEST_ASSERT_EQUAL(0, st.writes);
+    TEST_ASSERT_EQUAL(3, st.value[kSystemInstanceKey]);
+    TEST_ASSERT_FALSE(s.pending());
+}

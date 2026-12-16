@@ -59,7 +59,9 @@ open ([security.md](security.md)). Otherwise:
 |---|---|---|
 | `401` | `unauthorized` | no or invalid credential, a stale cookie included; carries `WWW-Authenticate: Bearer realm="espOS"` |
 | `403` | `forbidden` | a cookie-authenticated `PUT`/`POST`/`DELETE` whose `Origin` (else `Referer`) host is not the `Host`, or that has neither — Bearer requests skip this |
+| `403` | `forbidden_host` | no key is set, the build does not require one, and `Host` is a public name: not an IP address, a one-label name, a `*.local` name or a name in `httpd.allowed_hosts`: a page that pointed its own DNS name at the device ([Security](security.md#addressing-the-device)) |
 | `403` | `auth_unconfigured` | the build has `CONFIG_ESPOS_HTTPD_AUTH_REQUIRED=y` and no key is set yet; set one from the portal, which is exempt exactly while that is true |
+| `503` | `auth_unavailable` | the settings store could not read `httpd.api_key` back, for example right after it was changed or at start: no credential is judged, not even the setup portal's exemption, and logins answer this too, until a request reads it again, at most every 5 s; `Retry-After: 5` |
 | `429` | `too_many_attempts` | five wrong keys within 60 s: every key check (login and Bearer, the right key too) answers this for 30 s, `Retry-After` says how long; live cookies keep working |
 
 A refused request that has a body is answered with `Connection: close`. The
@@ -99,8 +101,8 @@ Drops the session the cookie names, if any → `204` with a cookie of
 {"required": true, "configured": true, "authenticated": true, "method": "cookie", "recovery_s": 0}
 ```
 
-`required`: protected endpoints need a credential (a key is set, or the build
-requires one); `configured`: a key is set; `authenticated`: *this* request
+`required`: protected endpoints need a credential (a key is set, the build
+requires one, or the key cannot be read); `configured`: a key is set; `authenticated`: *this* request
 carried a valid one, or came from the portal while the portal was exempt;
 `method` ∈ `none bearer cookie portal`; `recovery_s`: seconds left of a portal
 recovery window, `0` when none is open (docs/security.md). The web UI decides
