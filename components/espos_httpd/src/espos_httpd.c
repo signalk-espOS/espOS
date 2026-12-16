@@ -370,6 +370,10 @@ bool espos_httpd_require_json(httpd_req_t *req)
         strncasecmp(ct, "application/json", strlen("application/json")) == 0) {
         return true;
     }
+    /* Public routes such as login get here before any key check. */
+    if (req->content_len > 0) {
+        espos_httpd_drain_refused_body(req);
+    }
     espos_httpd_send_error(req, "415 Unsupported Media Type", "unsupported_media_type",
                            "state-changing requests need Content-Type: application/json");
     return false;

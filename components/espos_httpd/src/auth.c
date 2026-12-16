@@ -547,7 +547,9 @@ static void gather(httpd_req_t *req, gathered_t *g)
     }
 }
 
-static espos_httpd_auth_verdict_t decide(httpd_req_t *req, espos_httpd_auth_method_t *method)
+/* Every entry point that answers for the key retries the failed reads, so a
+ * client that only retries a public login after a 503 recovers too. */
+static void retry_failed_reads(void)
 {
     unsigned pending = atomic_load(&s_reload);
     uint32_t now = port_now_s(NULL);
@@ -565,6 +567,11 @@ static espos_httpd_auth_verdict_t decide(httpd_req_t *req, espos_httpd_auth_meth
     if (pending & RELOAD_HOSTS) {
         load_hosts();
     }
+}
+
+static espos_httpd_auth_verdict_t decide(httpd_req_t *req, espos_httpd_auth_method_t *method)
+{
+    retry_failed_reads();
     gathered_t g;
     gather(req, &g);
     espos_httpd_auth_method_t m = ESPOS_HTTPD_AUTH_NONE;
@@ -633,7 +640,7 @@ static esp_err_t send_verdict(httpd_req_t *req, espos_httpd_auth_verdict_t v)
  * Read only what has already arrived, without waiting, so a client that sent
  * a small body with its headers still gets the refusal rather than a reset,
  * then close. Never wait for more: the wait would be on the one server task. */
-static void drain_refused_body(httpd_req_t *req)
+void espos_httpd_drain_refused_body(httpd_req_t *req)
 {
     int fd = httpd_req_to_sockfd(req);
     int flags = fcntl(fd, F_GETFL, 0);
@@ -676,7 +683,7 @@ bool espos_httpd_auth_enforce(httpd_req_t *req)
                                                           : "no API key configured");
     }
     if (req->content_len > 0) {
-        drain_refused_body(req);
+        espos_httpd_drain_refused_body(req);
     }
     send_verdict(req, v);
     return false;
@@ -713,18 +720,22 @@ static esp_err_t login_post(httpd_req_t *req)
     if (!espos_httpd_require_json(req)) {
         return ESP_OK;
     }
+    retry_failed_reads();
     lock();
     bool configured = espos_httpd_auth_policy_configured(&s.policy);
     bool required = espos_httpd_auth_policy_required(&s.policy);
     bool unreadable = atomic_load(&s_reload) & RELOAD_KEY;
     unlock();
     if (unreadable) {
+        espos_httpd_drain_refused_body(req);
         return send_verdict(req, ESPOS_HTTPD_AUTH_UNAVAILABLE);
     }
     if (!configured) {
         if (required) {
+            espos_httpd_drain_refused_body(req);
             return send_verdict(req, ESPOS_HTTPD_AUTH_UNCONFIGURED);
         }
+        espos_httpd_drain_refused_body(req);
         return espos_httpd_send_error(req, "409 Conflict", "auth_open", "no API key is configured; the API is open");
     }
     char *body = NULL;

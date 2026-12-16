@@ -27,6 +27,9 @@ esp_err_t espos_httpd_register_auth_api(void);
 esp_err_t espos_httpd_auth_init(void);
 void espos_httpd_auth_config_changed(const char *ns, const char *key);
 bool espos_httpd_auth_enforce(httpd_req_t *req);
+/* For a request refused before its body is read: takes what has arrived,
+ * never waits for more, and asks for the connection to close. */
+void espos_httpd_drain_refused_body(httpd_req_t *req);
 /* A credential is needed for protected endpoints (a key is set, or the build requires one). */
 bool espos_httpd_auth_required(void);
 
