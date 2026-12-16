@@ -66,6 +66,27 @@ other components (WiFi among them) reload defaults over working settings
 whenever the store misbehaves. A store that fails reads is broken anyway,
 and a device without a key is open on the LAN whatever the list says.
 
+### When the settings store fails to read
+
+A read that fails is reported, not passed off as the default, and the
+components that matter keep what they last read: the HTTP server keeps
+its key and host list and tries again every 5 s (a key it cannot read
+also ends every session), the N2K node keeps the instances the bus has,
+and provisioning uses a fresh PoP for that boot without saving it. What
+is not covered is a change made while reads fail:
+
+* A new API key or host list takes effect only once it can be read. Until
+  then the previous key keeps working for whoever holds it, and so do the
+  names removed from `httpd.allowed_hosts`.
+* A write of a setting's default value over a value that cannot be read
+  notifies no one (see above).
+* An NMEA 2000 instance an MFD set while reads failed can, in a narrow
+  window, be saved over an instance a person set to its default at the
+  same time.
+
+All of these need a failing store and a settings change at the same
+moment. Rotate a key again, or reboot, once the store reads.
+
 ## REST authentication
 
 Every endpoint is protected unless it is one of the few public ones
