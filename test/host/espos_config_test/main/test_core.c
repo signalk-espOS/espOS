@@ -337,6 +337,31 @@ TEST_CASE("a read failure is reported, with the default filled in", "[core]")
     fixture_teardown(m);
 }
 
+TEST_CASE("a conditional write goes in only over the value it expects", "[core]")
+{
+    espos_config_mem_t *m = fixture_setup();
+    bool swapped = true;
+    TEST_ESP_OK(espos_config_set_i32_if(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, 41, 8, &swapped));
+    TEST_ASSERT_FALSE(swapped);
+    int32_t i = -1;
+    TEST_ESP_OK(espos_config_get_i32(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, &i));
+    TEST_ASSERT_EQUAL_INT32(42, i);
+    TEST_ESP_OK(espos_config_set_i32_if(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, 42, 8, &swapped));
+    TEST_ASSERT_TRUE(swapped);
+    TEST_ESP_OK(espos_config_get_i32(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, &i));
+    TEST_ASSERT_EQUAL_INT32(8, i);
+    /* A value that cannot be read is not written over. */
+    espos_config_mem_set_read_fault(m, ESP_FAIL);
+    TEST_ASSERT_EQUAL(ESP_FAIL, espos_config_set_i32_if(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, 42, 9, &swapped));
+    TEST_ASSERT_FALSE(swapped);
+    espos_config_mem_set_read_fault(m, ESP_OK);
+    TEST_ESP_OK(espos_config_get_i32(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, &i));
+    TEST_ASSERT_EQUAL_INT32(8, i);
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG,
+                      espos_config_set_i32_if(ESPOS_CFG_NS_MIG, ESPOS_CFG_MIG_LABEL, 0, 1, &swapped));
+    fixture_teardown(m);
+}
+
 TEST_CASE("factory reset wipes values and re-stamps versions", "[core]")
 {
     espos_config_mem_t *m = fixture_setup();

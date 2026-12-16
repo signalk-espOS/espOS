@@ -1418,6 +1418,48 @@ esp_err_t espos_config_set_i32(const char *ns, const char *key, int32_t v)
     return set_value(ns, key, &val);
 }
 
+esp_err_t espos_config_set_i32_if(const char *ns, const char *key, int32_t expected, int32_t v,
+                                  bool *swapped)
+{
+    if (!swapped) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *swapped = false;
+    CHECK_INITED();
+    ns_state_t *nss;
+    const espos_cfg_key_t *kd;
+    esp_err_t err = lookup(ns, key, &nss, &kd);
+    if (err != ESP_OK) {
+        return err;
+    }
+    if (kd->type != ESPOS_CFG_TYPE_INT) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (kd->flags & ESPOS_CFG_FLAG_READ_ONLY) {
+        ESP_LOGW(TAG, "%s.%s rejected: read-only", ns, key);
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    espos_cfg_value_t val = { .type = ESPOS_CFG_TYPE_INT, .v.i = v };
+    char msg[64];
+    if (!espos_config_validate(kd, &val, msg, sizeof(msg))) {
+        ESP_LOGW(TAG, "%s.%s rejected: %s", ns, key, msg);
+        return ESP_ERR_INVALID_ARG;
+    }
+    bool changed = false;
+    cfg_lock();
+    espos_cfg_value_t cur;
+    err = espos_config_read_effective(nss->desc, kd, &cur, NULL, NULL, NULL, NULL);
+    if (err == ESP_OK && cur.v.i == expected) {
+        err = write_locked(nss, kd, &val, &changed);
+        *swapped = err == ESP_OK;
+    }
+    cfg_unlock();
+    if (err == ESP_OK && changed) {
+        notify(nss->desc, kd);
+    }
+    return err;
+}
+
 esp_err_t espos_config_set_float(const char *ns, const char *key, float v)
 {
     espos_cfg_value_t val = { .type = ESPOS_CFG_TYPE_FLOAT, .v.f = v };

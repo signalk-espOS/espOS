@@ -126,6 +126,14 @@ esp_err_t espos_config_set_float(const char *ns, const char *key, float v);
 esp_err_t espos_config_set_str(const char *ns, const char *key, const char *v);
 esp_err_t espos_config_set_blob(const char *ns, const char *key, const void *buf, size_t len);
 
+/** Writes v only while the key still reads `expected`, under the store's
+ * lock, so a value someone else wrote after the caller read it is never
+ * replaced. *swapped says whether it was written. Validation and callbacks as
+ * for espos_config_set_i32(); a failed read is returned and nothing is
+ * written. */
+esp_err_t espos_config_set_i32_if(const char *ns, const char *key, int32_t expected, int32_t v,
+                                  bool *swapped);
+
 /** Erase a key so it reads its default again. */
 esp_err_t espos_config_reset_key(const char *ns, const char *key);
 /** Erase every key of a namespace (keeps the version stamp). */
