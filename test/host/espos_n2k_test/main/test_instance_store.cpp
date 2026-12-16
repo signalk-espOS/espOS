@@ -62,7 +62,6 @@ TEST_CASE("an unchanged key is never written", "[instances]")
     // changes only the system instance.
     Store st;
     InstanceStore s;
-    s.unread(kDeviceInstanceKey);
     s.loaded(kSystemInstanceKey, 3);
     s.changed(kSystemInstanceKey, 4);
     TEST_ASSERT_TRUE(st.save(s));
@@ -95,16 +94,17 @@ TEST_CASE("a key never read is not saved until it is", "[instances]")
 {
     Store st;
     InstanceStore s;
-    s.unread(kDeviceInstanceKey);
     s.changed(kDeviceInstanceKey, 8);
     esp_err_t err = ESP_OK;
     TEST_ASSERT_FALSE(st.save(s, &err));
     TEST_ASSERT_EQUAL(ESP_ERR_INVALID_STATE, err);
     TEST_ASSERT_EQUAL(0, st.writes);
     // The reload after the read fault: the bus change is newer than the
-    // value read, so it stays pending and goes in.
+    // value read, so it stays pending, and goes in one retry later.
     st.load(s);
     TEST_ASSERT_EQUAL(8, s.effective(kDeviceInstanceKey, 7));
+    TEST_ASSERT_FALSE(st.save(s));
+    TEST_ASSERT_EQUAL(0, st.writes);
     TEST_ASSERT_TRUE(st.save(s));
     TEST_ASSERT_EQUAL(8, st.value[kDeviceInstanceKey]);
 }
@@ -223,4 +223,37 @@ TEST_CASE("a reload that finds an edit drops the bus change", "[instances]")
     st.load(s);
     TEST_ASSERT_FALSE(s.pending(kDeviceInstanceKey));
     TEST_ASSERT_EQUAL(9, s.effective(kDeviceInstanceKey, 9));
+}
+
+TEST_CASE("an edit read first after a fault waits for its notification", "[instances]")
+{
+    // The key was never read; the MFD sets 8; someone writes 9, and the
+    // settings are applied before that edit's notification is handled.
+    Store st;
+    InstanceStore s;
+    s.changed(kDeviceInstanceKey, 8);
+    st.value[kDeviceInstanceKey] = 9;
+    st.load(s);
+    TEST_ASSERT_FALSE(st.save(s));
+    TEST_ASSERT_EQUAL(9, st.value[kDeviceInstanceKey]);
+    s.drop(kDeviceInstanceKey); // the notification
+    TEST_ASSERT_TRUE(st.save(s));
+    TEST_ASSERT_EQUAL(9, st.value[kDeviceInstanceKey]);
+}
+
+TEST_CASE("an edit made while reads fail is kept", "[instances]")
+{
+    // A failed read leaves the last value read as the baseline, so a value
+    // written meanwhile, even one that announced nothing, is never replaced.
+    Store st;
+    InstanceStore s;
+    st.load(s);
+    st.write_fails[kDeviceInstanceKey] = true;
+    s.changed(kDeviceInstanceKey, 8);
+    TEST_ASSERT_FALSE(st.save(s));
+    st.write_fails[kDeviceInstanceKey] = false;
+    st.value[kDeviceInstanceKey] = 0;
+    TEST_ASSERT_TRUE(st.save(s));
+    TEST_ASSERT_EQUAL(0, st.value[kDeviceInstanceKey]);
+    TEST_ASSERT_TRUE(st.edited);
 }

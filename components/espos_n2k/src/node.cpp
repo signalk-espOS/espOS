@@ -213,14 +213,12 @@ void Node::Impl::apply_settings() {
     instances.loaded(detail::kDeviceInstanceKey, v);
   } else {
     unread = true;
-    instances.unread(detail::kDeviceInstanceKey);
   }
   if (espos_config_get_i32(kNs, ESPOS_CFG_N2K_SYSTEM_INSTANCE, &v) == ESP_OK) {
     si = v;
     instances.loaded(detail::kSystemInstanceKey, v);
   } else {
     unread = true;
-    instances.unread(detail::kSystemInstanceKey);
   }
   reload_pending = unread;
   reload_at = xTaskGetTickCount() + kStoreRetryTicks;
@@ -231,6 +229,9 @@ void Node::Impl::apply_settings() {
   bus.SetDeviceInformationInstances(detail::device_instance_lower(inst),
                                     detail::device_instance_upper(inst),
                                     static_cast<uint8_t>(si));
+  // What the bus changes next is compared with this, not with the instances
+  // from before: an MFD that sets the old value back is a change too.
+  publish_state();
 }
 
 // NAME -> settings: an MFD that set the instance through a group function
@@ -306,8 +307,8 @@ void Node::Impl::loop() {
     }
 
     // Also raised for a heartbeat interval change, so look at what changed.
-    // A change apply_settings() made shows here on the next pass too; it
-    // matches what was loaded, so saving it writes nothing.
+    // apply_settings() publishes what it set, so its own change is no
+    // change here.
     // An instance set by an MFD through a group function, or bumped by the
     // library on a NAME collision, is what the bus now knows this device by:
     // keep it.
