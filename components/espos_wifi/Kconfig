@@ -83,14 +83,36 @@ menu "espOS WiFi"
             The 5 GHz preference above applies only when the station scans
             every channel. After a drop during which only 2.4 GHz answered,
             the station would stay on 2.4 GHz until the next drop. While it
-            is there, and its network was last joined on 5 GHz, it scans
-            that one 5 GHz channel at this interval (the first time 30 s
-            after the join, or this interval if shorter) and moves back when
-            the access point is within the preference. The move is a drop
+            is there, it scans for 5 GHz at this interval (the first time
+            30 s after the join, or this interval if shorter) and moves back
+            when an access point of the network is within the preference.
+            It scans the channels the access point's neighbor report names
+            (ESPOS_WIFI_BAND_NEIGHBOR_REPORT), else the channel the network
+            was last on at 5 GHz, and all of 5 GHz once that stayed empty
+            twice. The move is a drop
             like any other to ESPOS_WIFI_KEEP_IP_S, which keeps the address
             through it; with that at 0, every move ends the connections.
             A move that ends on 2.4 GHz again doubles the
             interval, up to 8 times this. A network pinned by BSSID is never
             moved. 0 turns this off.
+
+    config ESPOS_WIFI_BAND_NEIGHBOR_REPORT
+        bool "Ask the access point where 5 GHz is (802.11k)"
+        depends on SOC_WIFI_SUPPORT_5G && ESPOS_WIFI_BAND_RETURN_S != 0
+        default y
+        select ESP_WIFI_11KV_SUPPORT
+        select ESP_WIFI_RRM_SUPPORT
+        help
+            Before each 5 GHz check, the station asks an access point that
+            offers radio measurements for its neighbor report and scans the
+            5 GHz channels it names, whichever access point of the network
+            serves them. Access points that choose their own channel, as
+            UniFi, Omada and most controller-managed networks do, move
+            without telling the station, and the remembered channel goes
+            empty. Without a report, the remembered channel is scanned, and
+            after it stayed empty twice all of 5 GHz once.
+
+            Adds IDF's 802.11k code to the image. Off: the remembered
+            channel and the scan of all of 5 GHz only.
 
 endmenu

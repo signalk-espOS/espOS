@@ -3,6 +3,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -16,7 +17,25 @@ typedef struct {
     uint32_t base_s;     /* CONFIG_ESPOS_WIFI_BAND_RETURN_S, 0 = off */
     uint32_t interval_s; /* the wait before the next check; 0 = base_s */
     bool moving;         /* the station left 2.4 GHz for the 5 GHz AP and has not joined since */
+    uint8_t misses;      /* checks in a row that did not hear the remembered channel */
 } espos_wifi_band_t;
+
+/* Where a check looks for 5 GHz. */
+typedef enum {
+    ESPOS_WIFI_BAND_SCAN_NONE = 0,  /* nowhere: nothing to look for */
+    ESPOS_WIFI_BAND_SCAN_LAST,      /* the channel the station was last on at 5 GHz */
+    ESPOS_WIFI_BAND_SCAN_NEIGHBORS, /* the 5 GHz channels of the AP's neighbor report (802.11k) */
+    ESPOS_WIFI_BAND_SCAN_ALL,       /* every 5 GHz channel, once the remembered one stayed empty */
+} espos_wifi_band_scope_t;
+
+/* The remembered channel is scanned this many times without an answer before
+ * a check scans all of 5 GHz (when the AP sends no neighbor report): an AP
+ * that chooses its own channel moves without saying so. */
+#define ESPOS_WIFI_BAND_MISSES_BEFORE_ALL 2u
+
+/* IDF's 5 GHz scan bitmap (wifi_scan_channel_bitmap_t.ghz_5_channels): bit 1
+ * is channel 36, bit 28 channel 177; bit 0 would skip the band. */
+#define ESPOS_WIFI_BAND_5G_ALL 0x1ffffffeu
 
 /* The first check comes this soon after a join on 2.4 GHz: an access point
  * that restarted often brings 2.4 GHz up before 5 GHz, and the check is
@@ -47,6 +66,28 @@ void espos_wifi_band_on_move(espos_wifi_band_t *b);
  * take the station is not retried every few minutes; one that ends on 5 GHz
  * resets it. */
 void espos_wifi_band_on_join(espos_wifi_band_t *b, uint8_t channel);
+
+/* The bit of a 5 GHz channel in IDF's scan bitmap, 0 for a channel it has
+ * none for (2.4 GHz, 6 GHz numbers outside the 5 GHz raster). */
+uint32_t espos_wifi_band_5g_bit(uint8_t channel);
+
+/* The channel of a bitmap's lowest set bit, 0 when none is set. */
+uint8_t espos_wifi_band_5g_first(uint32_t bitmap);
+
+/* The 5 GHz channels a neighbor report names, as a scan bitmap. `rep` is the
+ * report as IDF hands it over (WIFI_EVENT_STA_NEIGHBOR_REP): a dialog token,
+ * then Neighbor Report elements. BSSs whose operating class is 6 GHz, and
+ * elements cut short, are skipped. */
+uint32_t espos_wifi_band_neighbors_5g(const uint8_t *rep, size_t len);
+
+/* Where the next check looks: the neighbor report's channels when it names
+ * any (`neighbors`, a bitmap), else the remembered channel (`have_last`),
+ * else, once that stayed empty ESPOS_WIFI_BAND_MISSES_BEFORE_ALL times, all
+ * of 5 GHz. NONE without a report or a remembered channel. */
+espos_wifi_band_scope_t espos_wifi_band_scope(const espos_wifi_band_t *b, bool have_last, uint32_t neighbors);
+
+/* A check of `scope` heard the network on 5 GHz (`found`) or not. */
+void espos_wifi_band_on_scan(espos_wifi_band_t *b, espos_wifi_band_scope_t scope, bool found);
 
 #ifdef __cplusplus
 }

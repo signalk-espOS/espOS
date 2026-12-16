@@ -9,14 +9,109 @@
  * (espos-zigbee-coordinator #49). On a chip with 802.15.4, every 2.4 GHz
  * frame is noise on the Zigbee or Thread channel.
  *
- * The port checks now and then, with a scan of the one channel the 5 GHz AP
- * was last seen on, and moves when it is back. Split out of port_idf.c so the
- * timing and the rule can be host-tested.
+ * The port checks now and then and moves when 5 GHz is back. It scans the
+ * channels the AP's neighbor report (802.11k) names, or without one the
+ * channel the 5 GHz AP was last seen on. An AP that chooses its own channel
+ * may have moved since (espOS #424), so once that channel stayed empty twice
+ * a check scans all of 5 GHz. Split out of port_idf.c so the timing, the
+ * rule and the report parsing can be host-tested.
  */
 
 #include "wifi_band.h"
 
 #define MAX_FACTOR 8u
+
+/* Neighbor Report element (IEEE 802.11-2020 9.4.2.36): BSSID, BSSID
+ * information, operating class, channel, PHY type, then subelements. */
+#define EID_NEIGHBOR_REPORT 52u
+#define NR_MIN_LEN          13u
+#define NR_OP_CLASS         10u
+#define NR_CHANNEL          11u
+
+/* IDF's wifi_5g_channel_bit_t, bit 1 onwards. */
+static const uint8_t s_5g_channels[] = { 36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120,
+                                         124, 128, 132, 136, 140, 144, 149, 153, 157, 161, 165, 169, 173, 177 };
+
+uint32_t espos_wifi_band_5g_bit(uint8_t channel)
+{
+    for (size_t i = 0; i < sizeof(s_5g_channels); i++) {
+        if (s_5g_channels[i] == channel) {
+            return 1u << (i + 1);
+        }
+    }
+    return 0;
+}
+
+uint8_t espos_wifi_band_5g_first(uint32_t bitmap)
+{
+    for (size_t i = 0; i < sizeof(s_5g_channels); i++) {
+        if (bitmap & (1u << (i + 1))) {
+            return s_5g_channels[i];
+        }
+    }
+    return 0;
+}
+
+/* Global operating classes 131-137 are 6 GHz, where channel numbers start
+ * again at 1 and overlap the 5 GHz ones. */
+static bool op_class_6g(uint8_t op_class)
+{
+    return op_class >= 131 && op_class <= 137;
+}
+
+uint32_t espos_wifi_band_neighbors_5g(const uint8_t *rep, size_t len)
+{
+    uint32_t bits = 0;
+    if (!rep || len < 1) {
+        return 0;
+    }
+    size_t i = 1; /* the dialog token */
+    while (i + 2 <= len) {
+        uint8_t id = rep[i];
+        size_t elen = rep[i + 1];
+        const uint8_t *body = &rep[i + 2];
+        if (i + 2 + elen > len) {
+            break; /* cut short: what came before still counts */
+        }
+        if (id == EID_NEIGHBOR_REPORT && elen >= NR_MIN_LEN && !op_class_6g(body[NR_OP_CLASS]) &&
+            espos_wifi_band_is_5g(body[NR_CHANNEL])) {
+            bits |= espos_wifi_band_5g_bit(body[NR_CHANNEL]);
+        }
+        i += 2 + elen;
+    }
+    return bits;
+}
+
+espos_wifi_band_scope_t espos_wifi_band_scope(const espos_wifi_band_t *b, bool have_last, uint32_t neighbors)
+{
+    if (!b) {
+        return ESPOS_WIFI_BAND_SCAN_NONE;
+    }
+    if (neighbors & ESPOS_WIFI_BAND_5G_ALL) {
+        return ESPOS_WIFI_BAND_SCAN_NEIGHBORS;
+    }
+    if (!have_last) {
+        /* Without a 5 GHz AP seen since power-on, all of 5 GHz is not worth
+         * its 3 s of radio every few minutes: the network may have none. */
+        return ESPOS_WIFI_BAND_SCAN_NONE;
+    }
+    return b->misses >= ESPOS_WIFI_BAND_MISSES_BEFORE_ALL ? ESPOS_WIFI_BAND_SCAN_ALL : ESPOS_WIFI_BAND_SCAN_LAST;
+}
+
+void espos_wifi_band_on_scan(espos_wifi_band_t *b, espos_wifi_band_scope_t scope, bool found)
+{
+    if (!b) {
+        return;
+    }
+    if (found || scope == ESPOS_WIFI_BAND_SCAN_ALL) {
+        /* Found: the remembered channel is current again. All of 5 GHz
+         * empty: back to the cheap scan, and all again only after two more
+         * misses, so a network without 5 GHz pays rarely. */
+        b->misses = 0;
+    } else if (scope == ESPOS_WIFI_BAND_SCAN_LAST && b->misses < UINT8_MAX) {
+        b->misses++;
+    }
+}
 
 uint32_t espos_wifi_band_next_check_s(espos_wifi_band_t *b, uint8_t channel, uint8_t band_pref, bool after_join)
 {
@@ -59,6 +154,7 @@ void espos_wifi_band_on_join(espos_wifi_band_t *b, uint8_t channel)
     uint32_t cur = b->interval_s ? b->interval_s : base;
     if (espos_wifi_band_is_5g(channel)) {
         b->interval_s = base;
+        b->misses = 0; /* the remembered channel is this one now */
     } else if (b->moving) {
         uint64_t next = (uint64_t)cur * 2u;
         uint64_t cap = (uint64_t)base * MAX_FACTOR;
