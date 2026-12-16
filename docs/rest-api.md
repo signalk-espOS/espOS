@@ -61,7 +61,7 @@ open ([security.md](security.md)). Otherwise:
 | `403` | `forbidden` | a cookie-authenticated `PUT`/`POST`/`DELETE` whose `Origin` (else `Referer`) host is not the `Host`, or that has neither — Bearer requests skip this |
 | `403` | `forbidden_host` | no key is set, the build does not require one, and `Host` is a public name: not an IP address, a one-label name, a `*.local` name or a name in `httpd.allowed_hosts`: a page that pointed its own DNS name at the device ([Security](security.md#addressing-the-device)) |
 | `403` | `auth_unconfigured` | the build has `CONFIG_ESPOS_HTTPD_AUTH_REQUIRED=y` and no key is set yet; set one from the portal, which is exempt exactly while that is true |
-| `503` | `auth_unavailable` | the settings store could not read `httpd.api_key` back, for example right after it was changed: no credential is accepted (the setup portal's exemption still is) and logins answer this too, until a request reads it again, at most every 5 s; `Retry-After: 5` |
+| `503` | `auth_unavailable` | the settings store could not read `httpd.api_key` back, for example right after it was changed: no credential is judged, not even the setup portal's exemption, and logins answer this too, until a request reads it again, at most every 5 s; `Retry-After: 5` |
 | `429` | `too_many_attempts` | five wrong keys within 60 s: every key check (login and Bearer, the right key too) answers this for 30 s, `Retry-After` says how long; live cookies keep working |
 
 A refused request that has a body is answered with `Connection: close`. The

@@ -70,8 +70,10 @@ and a device without a key is open on the LAN whatever the list says.
 
 A read that fails is reported, not passed off as the default. The HTTP
 server fails closed and tries again every 5 s: while it cannot read the
-API key it ends every session and accepts no credential, old or new
-(`503 auth_unavailable`; the setup portal's exemption still applies),
+API key it ends every session and answers every protected request and
+login with `503 auth_unavailable`, whatever key comes with it and on the
+setup network too (an events stream opened before stays open until it
+disconnects),
 and while it cannot read `httpd.allowed_hosts` it trusts none of the
 names in it. The N2K node keeps the instances the bus has, and
 provisioning uses a fresh PoP for that boot without saving it. What is

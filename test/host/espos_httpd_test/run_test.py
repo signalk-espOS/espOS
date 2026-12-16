@@ -995,12 +995,18 @@ class AuthTests(unittest.TestCase):
             st, hd, _, js = req("GET", "/api/v1/config", headers=self.BEARER)
             self.assertEqual(st, 503)
             self.assertEqual(js["error"], "auth_unavailable")
+            # Every key is refused alike, and none counts as a miss.
+            for _ in range(6):
+                st, _, _, _ = req("GET", "/api/v1/config", headers={"Authorization": "Bearer " + new})
+                self.assertEqual(st, 503)
+            st, _, _, _ = req("GET", "/api/v1/config", headers={"Authorization": "Bearer wrong-key"})
+            self.assertEqual(st, 503)
             st, _, _, _ = req("GET", "/api/v1/config", headers=self.cookie)
-            self.assertEqual(st, 401)
-            st, _, _, _ = req("GET", "/api/v1/config", headers={"Authorization": "Bearer " + new})
-            self.assertEqual(st, 401)
+            self.assertEqual(st, 503)
             st, _, _ = self.login()
             self.assertEqual(st, 503)
+            st, _, _, js = req("GET", "/api/v1/auth/status", headers=self.BEARER)
+            self.assertFalse(js["authenticated"])
         finally:
             st, _, _, _ = req("DELETE", "/__harness/config/fail_key")
             self.assertEqual(st, 200)

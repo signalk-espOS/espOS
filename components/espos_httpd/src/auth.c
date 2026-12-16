@@ -151,8 +151,7 @@ static void unlock(void)
  * outside its own lock, so this nests no locks. A failed read of the key
  * shuts the API until a later request reads it (s_reload, see decide()):
  * the key may have just been replaced, so neither the one loaded before nor
- * an empty one may let anyone in. Only the setup portal's exemption still
- * works. At start there is nothing loaded yet, so espos_httpd_auth_init()
+ * an empty one may let anyone in, through the portal neither. At start there is nothing loaded yet, so espos_httpd_auth_init()
  * fails instead. */
 static esp_err_t load_key(void)
 {
@@ -569,19 +568,22 @@ static espos_httpd_auth_verdict_t decide(httpd_req_t *req, espos_httpd_auth_meth
     gathered_t g;
     gather(req, &g);
     espos_httpd_auth_method_t m = ESPOS_HTTPD_AUTH_NONE;
+    espos_httpd_auth_verdict_t v = ESPOS_HTTPD_AUTH_UNAVAILABLE;
     lock();
     /* Changed only under the lock, so this is what the last reads left. A
-     * list that cannot be read may have lost a name: trust none of them. */
+     * key that cannot be read is judged against nothing: not the portal's
+     * exemption, which depends on it, and no presented key, so none is
+     * counted as a miss or told apart from another. A list that cannot be
+     * read may have lost a name: trust none of them. */
     const unsigned failed = atomic_load(&s_reload);
-    if (g.rq.host) {
-        g.rq.host_foreign =
-            !espos_httpd_auth_host_is_device(g.rq.host, (failed & RELOAD_HOSTS) ? "" : s.allowed_hosts);
+    if (!(failed & RELOAD_KEY)) {
+        if (g.rq.host) {
+            g.rq.host_foreign =
+                !espos_httpd_auth_host_is_device(g.rq.host, (failed & RELOAD_HOSTS) ? "" : s.allowed_hosts);
+        }
+        v = espos_httpd_auth_policy_decide(&s.policy, &g.rq, &m);
     }
-    espos_httpd_auth_verdict_t v = espos_httpd_auth_policy_decide(&s.policy, &g.rq, &m);
     unlock();
-    if ((failed & RELOAD_KEY) && v == ESPOS_HTTPD_AUTH_ALLOW && m != ESPOS_HTTPD_AUTH_PORTAL) {
-        v = ESPOS_HTTPD_AUTH_UNAVAILABLE;
-    }
     if (method) {
         *method = m;
     }
@@ -711,9 +713,6 @@ static esp_err_t login_post(httpd_req_t *req)
     if (!espos_httpd_require_json(req)) {
         return ESP_OK;
     }
-    if (atomic_load(&s_reload) & RELOAD_KEY) {
-        (void)load_key(); /* a login is rare enough to read it every time */
-    }
     lock();
     bool configured = espos_httpd_auth_policy_configured(&s.policy);
     bool required = espos_httpd_auth_policy_required(&s.policy);
@@ -743,13 +742,20 @@ static esp_err_t login_post(httpd_req_t *req)
     char sid[ESPOS_HTTPD_AUTH_SID_LEN + 1];
     uint32_t ttl;
     lock();
-    espos_httpd_auth_verdict_t v = espos_httpd_auth_policy_check_key(&s.policy, key->valuestring);
+    /* Again under the lock that opens the session: the key may have become
+     * unreadable since the check above. */
+    espos_httpd_auth_verdict_t v = (atomic_load(&s_reload) & RELOAD_KEY)
+                                       ? ESPOS_HTTPD_AUTH_UNAVAILABLE
+                                       : espos_httpd_auth_policy_check_key(&s.policy, key->valuestring);
     bool opened = v == ESPOS_HTTPD_AUTH_ALLOW && espos_httpd_auth_policy_session_open(&s.policy, sid, sizeof(sid));
     ttl = s.policy.ttl_s;
     unlock();
     cJSON_Delete(j);
     if (v != ESPOS_HTTPD_AUTH_ALLOW) {
-        ESP_LOGW(TAG, "login refused: %s", v == ESPOS_HTTPD_AUTH_THROTTLED ? "too many failed keys" : "wrong key");
+        ESP_LOGW(TAG, "login refused: %s",
+                 v == ESPOS_HTTPD_AUTH_THROTTLED     ? "too many failed keys"
+                 : v == ESPOS_HTTPD_AUTH_UNAVAILABLE ? "the API key cannot be read"
+                                                     : "wrong key");
         return send_verdict(req, v);
     }
     if (!opened) {
