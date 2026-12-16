@@ -226,19 +226,9 @@ void Node::Impl::apply_settings() {
   publish_state();
 }
 
-// The bus set `key` to `value` in the pass that began at `stamp`. What the
-// store holds now is what it held then if nothing was written since; only
-// such a value may later stand in for a write log that no longer reaches
-// back (InstanceStore::save()).
+// The bus set `key` to `value` in the pass that began at `stamp`.
 void Node::Impl::bus_changed(detail::InstanceKey key, int32_t value,
                              uint32_t stamp) {
-  int32_t cur = 0;
-  if (espos_config_get_i32(kNs, instance_key_name(key), &cur) == ESP_OK &&
-      espos_config_write_stamp() == stamp) {
-    instances.loaded(key, cur, stamp);
-  } else {
-    instances.unloaded(key);
-  }
   instances.changed(key, value, stamp);
 }
 
@@ -254,10 +244,6 @@ void Node::Impl::store_instances(bool log) {
         return espos_config_set_i32_unless_written(kNs, instance_key_name(k),
                                                    since, v, swapped);
       },
-      [&](detail::InstanceKey k, int32_t* v, uint32_t* stamp) {
-        *stamp = espos_config_write_stamp();
-        return espos_config_get_i32(kNs, instance_key_name(k), v);
-      },
       &err, &edited, &unknown);
   if (edited) {
     // A change made in the settings while the MFD set the instance counts
@@ -266,8 +252,8 @@ void Node::Impl::store_instances(bool log) {
     // the one meant.
     if (unknown) {
       ESP_LOGW(kTag,
-               "instance set on the bus not saved: the setting could not be "
-               "read when it changed, and may have been edited since");
+               "instance set on the bus not saved: the store could not say "
+               "whether the setting was edited since");
     } else {
       ESP_LOGW(kTag,
                "instance set on the bus not saved: the setting was changed "

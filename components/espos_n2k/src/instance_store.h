@@ -39,11 +39,6 @@ class InstanceStore {
     value_[key] = value;
     since_[key] = stamp;
     pending_[key] = true;
-    // What the store held when the bus changed, kept with the change: a
-    // later loaded() must not replace it.
-    base_[key] = stored_[key];
-    base_at_[key] = stored_at_[key];
-    base_known_[key] = stored_known_[key];
   }
 
   bool pending() const {
@@ -57,48 +52,26 @@ class InstanceStore {
     return pending_[key] ? value_[key] : stored;
   }
 
-  /// The store held `value` for `key` at write stamp `stamp`: nothing was
-  /// written between taking the stamp and reading the value.
-  void loaded(InstanceKey key, int32_t value, uint32_t stamp) {
-    stored_[key] = value;
-    stored_at_[key] = stamp;
-    stored_known_[key] = true;
-  }
-
-  /// The last read of `key` failed: nothing is known of what the store has.
-  void unloaded(InstanceKey key) { stored_known_[key] = false; }
-
   /// Saves every pending key. `write(key, since, value, bool* swapped)`
   /// returns esp_err_t and writes only if nobody wrote the key since
-  /// `since`. A key whose write fails stays pending; the first such error
-  /// goes to `*first_err` when given.
-  ///
-  /// `write` answers ESP_ERR_INVALID_VERSION when the store's write log no
-  /// longer reaches back to `since`. Then `reread(key, int32_t* value,
-  /// uint32_t* stamp)`, which takes the stamp and then reads the key, decides:
-  /// a key that still holds what was read before the bus changed it was not
-  /// edited in any way that matters, and is written unless written after
-  /// that read. A key someone wrote since is dropped and `*edited` set, so
-  /// the caller applies the settings again. So is one with no such value to
-  /// go by, which also sets `*unknown`: the store cannot tell, and the
-  /// person's setting is the one kept. True when nothing is left pending.
-  template <class Write, class Reread>
-  bool save(Write write, Reread reread, esp_err_t* first_err = nullptr,
-            bool* edited = nullptr, bool* unknown = nullptr) {
+  /// `since`. A key someone wrote since is dropped and `*edited` set, so the
+  /// caller applies the settings again. So is one the store cannot answer
+  /// for (ESP_ERR_INVALID_VERSION), which also sets `*unknown`: the
+  /// person's setting is the one kept. A key whose write fails otherwise
+  /// stays pending; the first such error goes to `*first_err` when given.
+  /// True when nothing is left pending.
+  template <class Write>
+  bool save(Write write, esp_err_t* first_err = nullptr, bool* edited = nullptr,
+            bool* unknown = nullptr) {
     for (uint8_t i = 0; i < kInstanceKeyCount; i++) {
       const auto key = static_cast<InstanceKey>(i);
       if (!pending_[key]) continue;
       bool swapped = false;
       esp_err_t err = write(key, since_[key], value_[key], &swapped);
       if (err == ESP_ERR_INVALID_VERSION) {
-        // The log cannot say: the value can, if it was read before. A
-        // failed read says nothing either way, so the change stays pending.
-        bool unchanged = false;
-        if (!baseline_ok(key) && unknown) *unknown = true;
-        err = unchanged_since(key, reread, &unchanged);
-        if (err == ESP_OK && unchanged) {
-          err = write(key, recheck_at_, value_[key], &swapped);
-        }
+        if (unknown) *unknown = true;
+        swapped = false;
+        err = ESP_OK;
       }
       if (err != ESP_OK) {
         if (first_err && *first_err == ESP_OK) *first_err = err;
@@ -111,32 +84,9 @@ class InstanceStore {
   }
 
  private:
-  // Only a value read before the bus change can say what it was then.
-  bool baseline_ok(InstanceKey key) const {
-    return base_known_[key] &&
-           static_cast<int32_t>(since_[key] - base_at_[key]) >= 0;
-  }
-
-  template <class Reread>
-  esp_err_t unchanged_since(InstanceKey key, Reread reread, bool* unchanged) {
-    *unchanged = false;
-    if (!baseline_ok(key)) return ESP_OK;
-    int32_t cur = 0;
-    const esp_err_t err = reread(key, &cur, &recheck_at_);
-    *unchanged = err == ESP_OK && cur == base_[key];
-    return err;
-  }
-
   int32_t value_[kInstanceKeyCount] = {0, 0};
   uint32_t since_[kInstanceKeyCount] = {0, 0};
   bool pending_[kInstanceKeyCount] = {false, false};
-  int32_t stored_[kInstanceKeyCount] = {0, 0};
-  uint32_t stored_at_[kInstanceKeyCount] = {0, 0};
-  bool stored_known_[kInstanceKeyCount] = {false, false};
-  int32_t base_[kInstanceKeyCount] = {0, 0};
-  uint32_t base_at_[kInstanceKeyCount] = {0, 0};
-  bool base_known_[kInstanceKeyCount] = {false, false};
-  uint32_t recheck_at_ = 0;
 };
 
 }  // namespace detail

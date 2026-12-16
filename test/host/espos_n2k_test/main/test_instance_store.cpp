@@ -13,14 +13,13 @@ using namespace espos_n2k::detail;
 namespace
 {
 
-/// The settings store, with a write log like espos_config's and a write
-/// fault per key.
+/// The settings store, with a write stamp per key like espos_config's and
+/// a write fault per key.
 struct Store {
     int32_t value[kInstanceKeyCount] = { 7, 3 };
     uint32_t written_at[kInstanceKeyCount] = { 0, 0 };
     uint32_t clock = 0;
-    uint32_t floor = 0;
-    bool read_fails = false;
+    bool lost = false;
     bool write_fails[kInstanceKeyCount] = { false, false };
     int writes = 0;
     bool edited = false;
@@ -43,7 +42,7 @@ struct Store {
         if (written_at[k] > since) {
             return ESP_OK;
         }
-        if (since < floor) {
+        if (lost) {
             return ESP_ERR_INVALID_VERSION;
         }
         if (write_fails[k]) {
@@ -56,24 +55,9 @@ struct Store {
         return ESP_OK;
     }
 
-    /// Writes elsewhere pushed the write log past everything up to now.
-    void forget()
-    {
-        floor = ++clock;
-        written_at[kDeviceInstanceKey] = written_at[kSystemInstanceKey] = 0;
-    }
-
-    /// The node read the store, as apply_settings() does.
-    void load(InstanceStore &s, InstanceKey k) { s.loaded(k, value[k], clock); }
-
     bool save(InstanceStore &s, esp_err_t *err = nullptr)
     {
         return s.save([this](InstanceKey k, uint32_t since, int32_t v, bool *sw) { return write(k, since, v, sw); },
-                      [this](InstanceKey k, int32_t *v, uint32_t *at) {
-                          *at = clock;
-                          *v = value[k];
-                          return read_fails ? ESP_FAIL : ESP_OK;
-                      },
                       err, &edited, &unknown);
     }
 };
@@ -176,97 +160,13 @@ TEST_CASE("an edit wins over a pending change while writes fail", "[instances]")
     TEST_ASSERT_EQUAL(9, s.effective(kDeviceInstanceKey, st.value[kDeviceInstanceKey]));
 }
 
-TEST_CASE("a lost write history alone does not drop a bus change", "[instances]")
+TEST_CASE("an edit back to the stored value is still an edit", "[instances]")
 {
-    // The node read 3; the MFD sets 8; then enough other settings are
-    // written that the store can no longer tell whether the key was.
-    Store st;
-    InstanceStore s;
-    st.value[kDeviceInstanceKey] = 3;
-    st.load(s, kDeviceInstanceKey);
-    s.changed(kDeviceInstanceKey, 8, st.stamp());
-    st.forget();
-    TEST_ASSERT_TRUE(st.save(s));
-    TEST_ASSERT_FALSE(st.edited);
-    TEST_ASSERT_EQUAL(8, st.value[kDeviceInstanceKey]);
-}
-
-TEST_CASE("a reload while a save is pending keeps its baseline", "[instances]")
-{
-    // The node read 3; the MFD sets 8; the save fails, other writes move
-    // the stamp, and the settings are read again before the retry.
-    Store st;
-    InstanceStore s;
-    st.value[kSystemInstanceKey] = 3;
-    st.load(s, kSystemInstanceKey);
-    st.write_fails[kSystemInstanceKey] = true;
-    s.changed(kSystemInstanceKey, 8, st.stamp());
-    TEST_ASSERT_FALSE(st.save(s));
-    st.edit(kDeviceInstanceKey, 1);
-    st.load(s, kSystemInstanceKey);
-    st.write_fails[kSystemInstanceKey] = false;
-    st.forget();
-    TEST_ASSERT_TRUE(st.save(s));
-    TEST_ASSERT_FALSE(st.edited);
-    TEST_ASSERT_EQUAL(8, st.value[kSystemInstanceKey]);
-}
-
-TEST_CASE("a failed reread keeps the bus change pending", "[instances]")
-{
-    Store st;
-    InstanceStore s;
-    st.value[kDeviceInstanceKey] = 3;
-    st.load(s, kDeviceInstanceKey);
-    s.changed(kDeviceInstanceKey, 8, st.stamp());
-    st.forget();
-    st.read_fails = true;
-    esp_err_t err = ESP_OK;
-    TEST_ASSERT_FALSE(st.save(s, &err));
-    TEST_ASSERT_EQUAL(ESP_FAIL, err);
-    TEST_ASSERT_FALSE(st.edited);
-    TEST_ASSERT_EQUAL(8, s.effective(kDeviceInstanceKey, st.value[kDeviceInstanceKey]));
-    st.read_fails = false;
-    TEST_ASSERT_TRUE(st.save(s));
-    TEST_ASSERT_EQUAL(8, st.value[kDeviceInstanceKey]);
-}
-
-TEST_CASE("a lost write history with a changed value drops the bus change", "[instances]")
-{
-    Store st;
-    InstanceStore s;
-    st.value[kDeviceInstanceKey] = 3;
-    st.load(s, kDeviceInstanceKey);
-    s.changed(kDeviceInstanceKey, 8, st.stamp());
-    st.edit(kDeviceInstanceKey, 9);
-    st.forget();
-    TEST_ASSERT_TRUE(st.save(s));
-    TEST_ASSERT_TRUE(st.edited);
-    TEST_ASSERT_FALSE(st.unknown);
-    TEST_ASSERT_EQUAL(9, st.value[kDeviceInstanceKey]);
-}
-
-TEST_CASE("a value read after the bus change says nothing about before", "[instances]")
-{
-    // The read came after the edit: it cannot show the key unchanged.
-    Store st;
-    InstanceStore s;
-    s.changed(kDeviceInstanceKey, 8, st.stamp());
-    st.edit(kDeviceInstanceKey, 9);
-    st.load(s, kDeviceInstanceKey);
-    TEST_ASSERT_TRUE(st.save(s));
-    TEST_ASSERT_TRUE(st.edited);
-    TEST_ASSERT_FALSE(st.unknown);
-    TEST_ASSERT_EQUAL(9, st.value[kDeviceInstanceKey]);
-}
-
-TEST_CASE("an edit back to the value read is still an edit", "[instances]")
-{
-    // The node read 7; the MFD sets 8 and the save fails; someone saves 7
-    // to cancel it. The log has that write, so the 8 goes.
+    // The store has 7; the MFD sets 8 and the save fails; someone saves 7
+    // to cancel it. The store has that write, so the 8 goes.
     Store st;
     InstanceStore s;
     st.value[kDeviceInstanceKey] = 7;
-    st.load(s, kDeviceInstanceKey);
     st.write_fails[kDeviceInstanceKey] = true;
     s.changed(kDeviceInstanceKey, 8, st.stamp());
     TEST_ASSERT_FALSE(st.save(s));
@@ -332,16 +232,17 @@ TEST_CASE("a value already stored is saved without harm", "[instances]")
     TEST_ASSERT_FALSE(s.pending());
 }
 
-TEST_CASE("a lost write history without a value read first is reported", "[instances]")
+TEST_CASE("a store that cannot tell keeps the setting and says so", "[instances]")
 {
-    // Nothing was read before the bus change and the log cannot reach
-    // back: the setting is kept, and the caller is told why.
     Store st;
     InstanceStore s;
-    s.changed(kDeviceInstanceKey, 8, st.stamp());
-    st.forget();
+    st.value[kSystemInstanceKey] = 3;
+    s.changed(kSystemInstanceKey, 8, st.stamp());
+    st.lost = true;
     TEST_ASSERT_TRUE(st.save(s));
     TEST_ASSERT_TRUE(st.edited);
     TEST_ASSERT_TRUE(st.unknown);
     TEST_ASSERT_EQUAL(0, st.writes);
+    TEST_ASSERT_EQUAL(3, st.value[kSystemInstanceKey]);
+    TEST_ASSERT_FALSE(s.pending());
 }
