@@ -88,8 +88,8 @@ menu "espOS WiFi"
             when an access point of the network is within the preference.
             It scans the channels the access point's neighbor report names
             (ESPOS_WIFI_BAND_NEIGHBOR_REPORT), else the channel the network
-            was last on at 5 GHz, and all of 5 GHz once that stayed empty
-            twice. The move is a drop
+            was last on at 5 GHz, and all of 5 GHz once two checks in a row
+            found nothing to move to. The move is a drop
             like any other to ESPOS_WIFI_KEEP_IP_S, which keeps the address
             through it; with that at 0, every move ends the connections.
             A move that ends on 2.4 GHz again doubles the
@@ -109,10 +109,14 @@ menu "espOS WiFi"
             serves them. Access points that choose their own channel, as
             UniFi, Omada and most controller-managed networks do, move
             without telling the station, and the remembered channel goes
-            empty. Without a report, the remembered channel is scanned, and
-            after it stayed empty twice all of 5 GHz once.
+            empty. Without a report, the remembered channel is scanned; after
+            two checks with nothing to move to, all of 5 GHz once.
 
-            Adds IDF's 802.11k code to the image. Off: the remembered
-            channel and the scan of all of 5 GHz only.
+            Adds IDF's 802.11k code to the image (about 10 KB), and the
+            station announces radio measurements at every join, so IDF
+            answers an access point's beacon measurement requests with scans
+            of its own. Turn it off where a controller sends many of those
+            and Zigbee or Thread suffers. Off: the remembered channel and the
+            scan of all of 5 GHz only.
 
 endmenu

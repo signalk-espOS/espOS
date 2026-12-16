@@ -136,15 +136,22 @@ DFS channel, which is scanned passively):
    controller-managed ones) move channels without telling the station; the
    report says where they went. The access point has about a second to
    answer. `CONFIG_ESPOS_WIFI_BAND_NEIGHBOR_REPORT` (on by default) turns
-   this off, and with it IDF's 802.11k code in the image.
+   this off, and with it IDF's 802.11k code in the image. To get the answer,
+   the station tells the access point at every join that it takes radio
+   measurements, and IDF then answers beacon measurement requests with scans
+   of its own. Controllers that ask clients for those (for location, or for
+   their own roaming decisions) take the radio from 802.15.4 for them; turn
+   the option off on such a network if Zigbee or Thread suffers.
 2. **The remembered channel.** Without a report, the station scans the one
    channel its network was last joined or heard on at 5 GHz since power-on
    (one such access point is remembered, as for the fast reconnect). Without
    one either, it stays until the next scan of all channels.
-3. **All of 5 GHz, rarely.** When the remembered channel stayed empty twice
-   in a row, the next check scans every 5 GHz channel the country allows,
-   once: about 3 s of the radio. Then it goes back to the remembered channel,
-   and scans all of 5 GHz again only after two more misses.
+3. **All of 5 GHz, rarely.** When two checks in a row heard no access point
+   to move to (nothing, or only ones more than the preference weaker), the
+   next check scans every 5 GHz channel the country allows, once: about 3 s
+   of the radio. That also covers a neighbor report that names only the
+   other access points. Then it goes back to the report or the remembered
+   channel, and scans all of 5 GHz again only after two more such checks.
 
 Whatever a check hears on 5 GHz becomes the remembered access point, whether
 the station moves or not, so the next check looks on the new channel.
@@ -186,7 +193,7 @@ Without one, after the access point changed channel:
 ```
 5 GHz check: "boat" not heard on channel 149; staying on channel 11 at -57 dBm
 5 GHz check: "boat" not heard on channel 149; staying on channel 11 at -57 dBm
-5 GHz check: "boat" not heard on channel 149 2 times in a row; scanning all of 5 GHz once
+5 GHz check: no access point of "boat" to move to in 2 checks; scanning all of 5 GHz once
 5 GHz check: aa:bb:cc:dd:ee:f0 on channel 161 is back at -48 dBm (channel 11: -57 dBm); moving to it
 ```
 

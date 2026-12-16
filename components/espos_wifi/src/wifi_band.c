@@ -12,8 +12,8 @@
  * The port checks now and then and moves when 5 GHz is back. It scans the
  * channels the AP's neighbor report (802.11k) names, or without one the
  * channel the 5 GHz AP was last seen on. An AP that chooses its own channel
- * may have moved since (espOS #424), so once that channel stayed empty twice
- * a check scans all of 5 GHz. Split out of port_idf.c so the timing, the
+ * may have moved since (espOS #424), so once two checks in a row heard
+ * nothing to move to, a check scans all of 5 GHz. Split out of port_idf.c so the timing, the
  * rule and the report parsing can be host-tested.
  */
 
@@ -84,31 +84,38 @@ uint32_t espos_wifi_band_neighbors_5g(const uint8_t *rep, size_t len)
 
 espos_wifi_band_scope_t espos_wifi_band_scope(const espos_wifi_band_t *b, bool have_last, uint32_t neighbors)
 {
-    if (!b) {
+    bool report = (neighbors & ESPOS_WIFI_BAND_5G_ALL) != 0;
+    if (!b || (!report && !have_last)) {
+        /* Without a 5 GHz AP seen since power-on or named by the AP, all of
+         * 5 GHz is not worth its 3 s of radio: the network may have none. */
         return ESPOS_WIFI_BAND_SCAN_NONE;
     }
-    if (neighbors & ESPOS_WIFI_BAND_5G_ALL) {
-        return ESPOS_WIFI_BAND_SCAN_NEIGHBORS;
+    if (b->misses >= ESPOS_WIFI_BAND_MISSES_BEFORE_ALL) {
+        return ESPOS_WIFI_BAND_SCAN_ALL;
     }
-    if (!have_last) {
-        /* Without a 5 GHz AP seen since power-on, all of 5 GHz is not worth
-         * its 3 s of radio every few minutes: the network may have none. */
-        return ESPOS_WIFI_BAND_SCAN_NONE;
-    }
-    return b->misses >= ESPOS_WIFI_BAND_MISSES_BEFORE_ALL ? ESPOS_WIFI_BAND_SCAN_ALL : ESPOS_WIFI_BAND_SCAN_LAST;
+    return report ? ESPOS_WIFI_BAND_SCAN_NEIGHBORS : ESPOS_WIFI_BAND_SCAN_LAST;
 }
 
-void espos_wifi_band_on_scan(espos_wifi_band_t *b, espos_wifi_band_scope_t scope, bool found)
+void espos_wifi_band_on_scan_start(espos_wifi_band_t *b, espos_wifi_band_scope_t scope)
 {
-    if (!b) {
+    if (b && scope == ESPOS_WIFI_BAND_SCAN_ALL) {
+        /* Back to the cheap scan after this one, and all again only after
+         * two more misses, so a network without 5 GHz in reach pays rarely. */
+        b->misses = 0;
+    }
+}
+
+void espos_wifi_band_on_scan(espos_wifi_band_t *b, espos_wifi_band_scope_t scope, bool movable)
+{
+    if (!b || scope == ESPOS_WIFI_BAND_SCAN_ALL || scope == ESPOS_WIFI_BAND_SCAN_NONE) {
         return;
     }
-    if (found || scope == ESPOS_WIFI_BAND_SCAN_ALL) {
-        /* Found: the remembered channel is current again. All of 5 GHz
-         * empty: back to the cheap scan, and all again only after two more
-         * misses, so a network without 5 GHz pays rarely. */
+    /* Only an AP to move to counts as found: a far one that a report names,
+     * or that took the old channel, says nothing about where the station's
+     * own AP went. */
+    if (movable) {
         b->misses = 0;
-    } else if (scope == ESPOS_WIFI_BAND_SCAN_LAST && b->misses < UINT8_MAX) {
+    } else if (b->misses < UINT8_MAX) {
         b->misses++;
     }
 }

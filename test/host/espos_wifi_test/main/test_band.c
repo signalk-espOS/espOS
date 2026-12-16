@@ -125,7 +125,7 @@ TEST_CASE("a neighbor report cut short or malformed is read safely", "[band]")
     TEST_ASSERT_EQUAL_HEX32(0, espos_wifi_band_neighbors_5g(dangling, sizeof(dangling)));
 }
 
-TEST_CASE("the neighbor report wins, else the last channel, else all of 5 GHz after two misses", "[band]")
+TEST_CASE("the neighbor report wins, else the last channel", "[band]")
 {
     espos_wifi_band_t b = { .base_s = 300 };
     uint32_t nbr = espos_wifi_band_5g_bit(161);
@@ -137,37 +137,53 @@ TEST_CASE("the neighbor report wins, else the last channel, else all of 5 GHz af
     TEST_ASSERT_EQUAL(ESPOS_WIFI_BAND_SCAN_NONE, espos_wifi_band_scope(NULL, true, nbr));
     /* a bitmap with only the bypass bit names no channel */
     TEST_ASSERT_EQUAL(ESPOS_WIFI_BAND_SCAN_LAST, espos_wifi_band_scope(&b, true, 1));
+}
 
+TEST_CASE("two checks with nothing to move to, then all of 5 GHz", "[band]")
+{
     /* the issue: the AP moved from 149 to 161 and sends no report */
+    espos_wifi_band_t b = { .base_s = 300 };
     espos_wifi_band_on_scan(&b, ESPOS_WIFI_BAND_SCAN_LAST, false);
     TEST_ASSERT_EQUAL(ESPOS_WIFI_BAND_SCAN_LAST, espos_wifi_band_scope(&b, true, 0));
     espos_wifi_band_on_scan(&b, ESPOS_WIFI_BAND_SCAN_LAST, false);
     TEST_ASSERT_EQUAL(ESPOS_WIFI_BAND_SCAN_ALL, espos_wifi_band_scope(&b, true, 0));
-    /* a report still wins over the fallback */
+    /* the fallback wins over a report too: the report may name only other APs */
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_BAND_SCAN_ALL, espos_wifi_band_scope(&b, true, espos_wifi_band_5g_bit(36)));
+    /* but not without anything to look for */
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_BAND_SCAN_NONE, espos_wifi_band_scope(&b, false, 0));
+}
+
+TEST_CASE("a report that names only a far AP still leads to all of 5 GHz", "[band]")
+{
+    /* the own AP moved to 161; the report names another one on 36, at -85 */
+    espos_wifi_band_t b = { .base_s = 300 };
+    uint32_t nbr = espos_wifi_band_5g_bit(36);
+    espos_wifi_band_on_scan(&b, ESPOS_WIFI_BAND_SCAN_NEIGHBORS, false); /* heard, too weak */
     TEST_ASSERT_EQUAL(ESPOS_WIFI_BAND_SCAN_NEIGHBORS, espos_wifi_band_scope(&b, true, nbr));
-    /* a report that found nothing leaves the count alone */
     espos_wifi_band_on_scan(&b, ESPOS_WIFI_BAND_SCAN_NEIGHBORS, false);
-    TEST_ASSERT_EQUAL(ESPOS_WIFI_BAND_SCAN_ALL, espos_wifi_band_scope(&b, true, 0));
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_BAND_SCAN_ALL, espos_wifi_band_scope(&b, true, nbr));
 }
 
 TEST_CASE("all of 5 GHz runs once, then the cheap scan again", "[band]")
 {
     espos_wifi_band_t b = { .base_s = 300, .misses = ESPOS_WIFI_BAND_MISSES_BEFORE_ALL };
-    /* nothing anywhere: back to the last channel, all again after two more misses */
-    espos_wifi_band_on_scan(&b, ESPOS_WIFI_BAND_SCAN_ALL, false);
+    /* counted at the start: a scan whose result is lost is not repeated */
+    espos_wifi_band_on_scan_start(&b, ESPOS_WIFI_BAND_SCAN_ALL);
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_BAND_SCAN_LAST, espos_wifi_band_scope(&b, true, 0));
+    espos_wifi_band_on_scan(&b, ESPOS_WIFI_BAND_SCAN_ALL, false); /* nothing anywhere */
     TEST_ASSERT_EQUAL(ESPOS_WIFI_BAND_SCAN_LAST, espos_wifi_band_scope(&b, true, 0));
     espos_wifi_band_on_scan(&b, ESPOS_WIFI_BAND_SCAN_LAST, false);
     espos_wifi_band_on_scan(&b, ESPOS_WIFI_BAND_SCAN_LAST, false);
     TEST_ASSERT_EQUAL(ESPOS_WIFI_BAND_SCAN_ALL, espos_wifi_band_scope(&b, true, 0));
-    /* found on the new channel: the remembered one is current again */
-    espos_wifi_band_on_scan(&b, ESPOS_WIFI_BAND_SCAN_ALL, true);
-    TEST_ASSERT_EQUAL(ESPOS_WIFI_BAND_SCAN_LAST, espos_wifi_band_scope(&b, true, 0));
-    /* a hit on the last channel and a join on 5 GHz clear misses too */
-    espos_wifi_band_on_scan(&b, ESPOS_WIFI_BAND_SCAN_LAST, false);
+    /* other scopes do not clear at the start */
+    espos_wifi_band_on_scan_start(&b, ESPOS_WIFI_BAND_SCAN_LAST);
+    TEST_ASSERT_EQUAL_UINT8(2, b.misses);
+    /* an AP to move to, or a join on 5 GHz, clears the misses */
     espos_wifi_band_on_scan(&b, ESPOS_WIFI_BAND_SCAN_LAST, true);
     TEST_ASSERT_EQUAL_UINT8(0, b.misses);
-    espos_wifi_band_on_scan(&b, ESPOS_WIFI_BAND_SCAN_LAST, false);
+    espos_wifi_band_on_scan(&b, ESPOS_WIFI_BAND_SCAN_NEIGHBORS, false);
     espos_wifi_band_on_join(&b, 161);
     TEST_ASSERT_EQUAL_UINT8(0, b.misses);
     espos_wifi_band_on_scan(NULL, ESPOS_WIFI_BAND_SCAN_LAST, false); /* no crash */
+    espos_wifi_band_on_scan_start(NULL, ESPOS_WIFI_BAND_SCAN_ALL);
 }

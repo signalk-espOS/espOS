@@ -17,7 +17,7 @@ typedef struct {
     uint32_t base_s;     /* CONFIG_ESPOS_WIFI_BAND_RETURN_S, 0 = off */
     uint32_t interval_s; /* the wait before the next check; 0 = base_s */
     bool moving;         /* the station left 2.4 GHz for the 5 GHz AP and has not joined since */
-    uint8_t misses;      /* checks in a row that did not hear the remembered channel */
+    uint8_t misses;      /* checks in a row that heard no 5 GHz AP to move to */
 } espos_wifi_band_t;
 
 /* Where a check looks for 5 GHz. */
@@ -28,9 +28,9 @@ typedef enum {
     ESPOS_WIFI_BAND_SCAN_ALL,       /* every 5 GHz channel, once the remembered one stayed empty */
 } espos_wifi_band_scope_t;
 
-/* The remembered channel is scanned this many times without an answer before
- * a check scans all of 5 GHz (when the AP sends no neighbor report): an AP
- * that chooses its own channel moves without saying so. */
+/* This many checks in a row that heard no 5 GHz AP to move to, and the next
+ * one scans all of 5 GHz: an AP that chooses its own channel moves without
+ * saying so, and a neighbor report may name only the other APs. */
 #define ESPOS_WIFI_BAND_MISSES_BEFORE_ALL 2u
 
 /* IDF's 5 GHz scan bitmap (wifi_scan_channel_bitmap_t.ghz_5_channels): bit 1
@@ -80,14 +80,21 @@ uint8_t espos_wifi_band_5g_first(uint32_t bitmap);
  * elements cut short, are skipped. */
 uint32_t espos_wifi_band_neighbors_5g(const uint8_t *rep, size_t len);
 
-/* Where the next check looks: the neighbor report's channels when it names
- * any (`neighbors`, a bitmap), else the remembered channel (`have_last`),
- * else, once that stayed empty ESPOS_WIFI_BAND_MISSES_BEFORE_ALL times, all
- * of 5 GHz. NONE without a report or a remembered channel. */
+/* Where the next check looks: all of 5 GHz once
+ * ESPOS_WIFI_BAND_MISSES_BEFORE_ALL checks in a row heard nothing to move
+ * to, else the neighbor report's channels when it names any (`neighbors`, a
+ * bitmap), else the remembered channel (`have_last`). NONE without a report
+ * or a remembered channel. */
 espos_wifi_band_scope_t espos_wifi_band_scope(const espos_wifi_band_t *b, bool have_last, uint32_t neighbors);
 
-/* A check of `scope` heard the network on 5 GHz (`found`) or not. */
-void espos_wifi_band_on_scan(espos_wifi_band_t *b, espos_wifi_band_scope_t scope, bool found);
+/* A check of `scope` starts its scan. A scan of all of 5 GHz clears the
+ * misses here, not at its result: one whose result is lost is not run again
+ * at the next check. */
+void espos_wifi_band_on_scan_start(espos_wifi_band_t *b, espos_wifi_band_scope_t scope);
+
+/* A check heard a 5 GHz AP of the network within the preference (`movable`)
+ * or not: nothing, or only APs too weak to move to. */
+void espos_wifi_band_on_scan(espos_wifi_band_t *b, espos_wifi_band_scope_t scope, bool movable);
 
 #ifdef __cplusplus
 }

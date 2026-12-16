@@ -25,7 +25,7 @@
 #include "esp_random.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
-#if CONFIG_ESP_WIFI_RRM_SUPPORT
+#if CONFIG_ESPOS_WIFI_BAND_NEIGHBOR_REPORT
 #include "esp_rrm.h"
 #endif
 #include "lwip/netif.h"
@@ -255,7 +255,7 @@ static atomic_bool s_band_moved;
 /* The 5 GHz AP the last check found, for band_move. Written on the event
  * loop before the move is queued, read by the drainer after it. */
 static espos_wifi_last_ap_t s_band_target;
-#if CONFIG_ESP_WIFI_RRM_SUPPORT
+#if CONFIG_ESPOS_WIFI_BAND_NEIGHBOR_REPORT
 #define BAND_NEIGHBORS 1
 /* A check asked the AP for its neighbor report and scans once the answer
  * (or the supplicant's timeout, which posts an empty one) is in. Event loop. */
@@ -677,8 +677,8 @@ static void band_check(uint32_t neighbors)
         break;
     case ESPOS_WIFI_BAND_SCAN_ALL:
         s_band_bitmap = ESPOS_WIFI_BAND_5G_ALL;
-        ESP_LOGI(TAG, "5 GHz check: \"%s\" not heard on channel %u %u times in a row; scanning all of 5 GHz once",
-                 s_ssid, (unsigned)s_last_5g.channel, (unsigned)s_band.misses);
+        ESP_LOGI(TAG, "5 GHz check: no access point of \"%s\" to move to in %u checks; scanning all of 5 GHz once",
+                 s_ssid, (unsigned)s_band.misses);
         break;
     default:
         ESP_LOGI(TAG, "5 GHz check: the access point names no 5 GHz neighbor, and no 5 GHz access point of \"%s\" "
@@ -686,6 +686,7 @@ static void band_check(uint32_t neighbors)
                  s_ssid);
         return;
     }
+    espos_wifi_band_on_scan_start(&s_band, scope);
     s_band_scope = scope;
     memset(&s_band_probe, 0, sizeof(s_band_probe));
     strncpy(s_band_probe.ssid, s_ssid, sizeof(s_band_probe.ssid) - 1);
@@ -799,15 +800,15 @@ static void band_scan_done(bool ok, uint32_t gen, bool newer)
     if (atomic_load(&s_assoc_gen) != gen || atomic_load(&s_assoc_pinned)) {
         return; /* scanned for an association that has ended since */
     }
-    espos_wifi_band_on_scan(&s_band, scope, found);
+    wifi_ap_record_t cur;
+    if (esp_wifi_sta_get_ap_info(&cur) != ESP_OK || espos_wifi_band_is_5g(cur.primary)) {
+        return; /* the link went, or moved, while it scanned */
+    }
+    espos_wifi_band_on_scan(&s_band, scope, found && espos_wifi_band_should_move(best.rssi, cur.rssi, BAND_PREF));
     if (found) {
         /* Where 5 GHz is now, for the next check, whether or not this one
          * moves: an AP that changed channel is looked for on the new one. */
         espos_wifi_last_ap_store(&s_last_5g, ssid, best.bssid, best.primary, BAND_PREF);
-    }
-    wifi_ap_record_t cur;
-    if (esp_wifi_sta_get_ap_info(&cur) != ESP_OK || espos_wifi_band_is_5g(cur.primary)) {
-        return; /* the link went, or moved, while it scanned */
     }
     if (!found) {
         if (scope == ESPOS_WIFI_BAND_SCAN_LAST) {

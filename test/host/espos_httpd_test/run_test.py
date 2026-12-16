@@ -1719,7 +1719,7 @@ class WifiTests(unittest.TestCase):
         try:
             st, _, _, _ = req("POST", "/api/v1/wifi/scan", None)
             self.assertEqual(st, 409)
-            st = wait_for(lambda: req("POST", "/api/v1/wifi/scan", None)[0] == 202, timeout=11, step=0.25)
+            st = wait_for(lambda: req("POST", "/api/v1/wifi/scan", None)[0] == 202, timeout=19, step=0.25)
             self.assertTrue(st, "a band scan that never reported back still blocks scans")
         finally:
             req("POST", "/__harness/wifi/band_scan?end", {})

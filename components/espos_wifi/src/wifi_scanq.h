@@ -22,9 +22,10 @@ typedef enum {
 
 /* A band scan still marked running this long after it started has lost its
  * result: espos_wifi lets the web UI's scan and the next check go ahead.
- * Above the scan of all of 5 GHz the check falls back to (about 25 channels
- * at 100-120 ms, plus the returns to the home channel between them). */
-#define ESPOS_WIFI_BAND_SCAN_STALE_MS 8000u
+ * Well above the scan of all of 5 GHz the check falls back to: about 25
+ * channels at 100-120 ms plus the returns to the home channel between them,
+ * stretched by the radio time 802.15.4 or Bluetooth take meanwhile. */
+#define ESPOS_WIFI_BAND_SCAN_STALE_MS 16000u
 /* The same for a scan of the web UI's: well above a full dual-band scan
  * (about 8 s with DFS channels scanned passively, longer while the station
  * connects). */
