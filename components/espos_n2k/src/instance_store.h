@@ -24,6 +24,11 @@ enum InstanceKey : uint8_t {
 /// instance for good. A change that could not be saved stays pending, and
 /// wins over the stored value when settings are applied again (saving the
 /// other key notifies, which reloads both), until a later save gets it in.
+///
+/// A save writes only over the value the settings held when they were last
+/// applied (`loaded`). Anything else in the store is an edit the node has
+/// not applied yet, however it got there: it wins, and the change from the
+/// bus is dropped. Until a key has been read, it is not saved at all.
 /// Header-only and IDF-free apart from esp_err_t, so it is host-tested.
 class InstanceStore {
  public:
@@ -32,6 +37,18 @@ class InstanceStore {
     value_[key] = value;
     pending_[key] = true;
   }
+
+  /// Applying the settings read `stored` for `key`. A value that moved
+  /// since the last read was written by someone else, and wins over a
+  /// change from the bus not saved yet, even before its notification comes.
+  void loaded(InstanceKey key, int32_t stored) {
+    if (known_[key] && stored != stored_[key]) pending_[key] = false;
+    stored_[key] = stored;
+    known_[key] = true;
+  }
+
+  /// Applying the settings could not read `key`.
+  void unread(InstanceKey key) { known_[key] = false; }
 
   /// A person set `key` in the settings: that wins over a change from the
   /// bus not saved yet.
@@ -48,28 +65,35 @@ class InstanceStore {
     return pending_[key] ? value_[key] : stored;
   }
 
-  /// Saves every pending key. `read(key, int32_t*)` and
-  /// `write_if(key, expected, value, bool* swapped)` return esp_err_t;
-  /// write_if writes only while the key still holds `expected`, so a value
-  /// someone wrote after the read is kept, and the change from the bus is
-  /// dropped for it. A key whose read or write fails stays pending; the
-  /// first such error goes to `*first_err` when given. True when nothing is
-  /// left pending.
-  template <class Read, class WriteIf>
-  bool save(Read read, WriteIf write_if, esp_err_t* first_err = nullptr) {
+  /// Saves every pending key. `write_if(key, expected, value, bool*
+  /// swapped)` returns esp_err_t and writes only while the key still holds
+  /// `expected`. A key whose write fails, or that was never read, stays
+  /// pending; the first such error goes to `*first_err` when given. A key
+  /// someone else changed is dropped and `*edited` set, so the caller
+  /// applies the settings again. True when nothing is left pending.
+  template <class WriteIf>
+  bool save(WriteIf write_if, esp_err_t* first_err = nullptr,
+            bool* edited = nullptr) {
     for (uint8_t i = 0; i < kInstanceKeyCount; i++) {
       const auto key = static_cast<InstanceKey>(i);
       if (!pending_[key]) continue;
-      int32_t cur = 0;
-      esp_err_t err = read(key, &cur);
-      if (err == ESP_OK && cur != value_[key]) {
-        bool swapped = false;
-        err = write_if(key, cur, value_[key], &swapped);
+      esp_err_t err = ESP_ERR_INVALID_STATE;
+      bool swapped = false;
+      if (known_[key]) {
+        swapped = stored_[key] == value_[key];
+        err = swapped ? ESP_OK
+                      : write_if(key, stored_[key], value_[key], &swapped);
       }
-      if (err == ESP_OK) {
-        pending_[key] = false;
-      } else if (first_err && *first_err == ESP_OK) {
-        *first_err = err;
+      if (err != ESP_OK) {
+        if (first_err && *first_err == ESP_OK) *first_err = err;
+        continue;
+      }
+      pending_[key] = false;
+      if (swapped) {
+        stored_[key] = value_[key];
+      } else {
+        known_[key] = false;
+        if (edited) *edited = true;
       }
     }
     return !pending();
@@ -78,6 +102,8 @@ class InstanceStore {
  private:
   int32_t value_[kInstanceKeyCount] = {0, 0};
   bool pending_[kInstanceKeyCount] = {false, false};
+  int32_t stored_[kInstanceKeyCount] = {0, 0};
+  bool known_[kInstanceKeyCount] = {false, false};
 };
 
 }  // namespace detail

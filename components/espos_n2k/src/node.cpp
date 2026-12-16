@@ -208,14 +208,20 @@ void Node::Impl::apply_settings() {
   // else would put the setting on the bus once the store reads again.
   int32_t v = 0;
   bool unread = false;
-  if (espos_config_get_i32(kNs, ESPOS_CFG_N2K_DEVICE_INSTANCE, &v) == ESP_OK)
+  if (espos_config_get_i32(kNs, ESPOS_CFG_N2K_DEVICE_INSTANCE, &v) == ESP_OK) {
     di = v;
-  else
+    instances.loaded(detail::kDeviceInstanceKey, v);
+  } else {
     unread = true;
-  if (espos_config_get_i32(kNs, ESPOS_CFG_N2K_SYSTEM_INSTANCE, &v) == ESP_OK)
+    instances.unread(detail::kDeviceInstanceKey);
+  }
+  if (espos_config_get_i32(kNs, ESPOS_CFG_N2K_SYSTEM_INSTANCE, &v) == ESP_OK) {
     si = v;
-  else
+    instances.loaded(detail::kSystemInstanceKey, v);
+  } else {
     unread = true;
+    instances.unread(detail::kSystemInstanceKey);
+  }
   reload_pending = unread;
   reload_at = xTaskGetTickCount() + kStoreRetryTicks;
   di = instances.effective(detail::kDeviceInstanceKey, di);
@@ -247,14 +253,14 @@ void Node::Impl::store_instances(bool log) {
                                            : ESPOS_CFG_N2K_SYSTEM_INSTANCE;
   };
   esp_err_t err = ESP_OK;
+  bool edited = false;
   const bool done = instances.save(
-      [&](detail::InstanceKey k, int32_t* v) {
-        return espos_config_get_i32(kNs, key_name(k), v);
-      },
       [&](detail::InstanceKey k, int32_t expected, int32_t v, bool* swapped) {
         return espos_config_set_i32_if(kNs, key_name(k), expected, v, swapped);
       },
-      &err);
+      &err, &edited);
+  // The edit's own notification may not have come yet: apply it now.
+  if (edited) settings_changed.store(true);
   if (!done && log) {
     ESP_LOGW(kTag, "instance not saved (%s); retrying", esp_err_to_name(err));
   }
@@ -299,13 +305,9 @@ void Node::Impl::loop() {
       ESP_LOGI(kTag, "open; claiming address %u", (unsigned)bus.GetN2kSource());
     }
 
-    // The flag first: on_config sets the edit bit before it, so an edit
-    // whose flag is taken here has its bit in place too.
-    if (settings_changed.exchange(false)) {
-      drop_edited_instances();
-      apply_settings();
-    }
     // Also raised for a heartbeat interval change, so look at what changed.
+    // A change apply_settings() made shows here on the next pass too; it
+    // matches what was loaded, so saving it writes nothing.
     // An instance set by an MFD through a group function, or bumped by the
     // library on a NAME collision, is what the bus now knows this device by:
     // keep it.
@@ -324,6 +326,14 @@ void Node::Impl::loop() {
       }
     }
 
+    // Applying the settings comes after the bus change, or a change an MFD
+    // made in this pass is set back to the stored value before it is
+    // pending. The flag before the edit bits: on_config sets the bit first,
+    // so an edit whose flag is taken here has its bit in place too.
+    if (settings_changed.exchange(false)) {
+      drop_edited_instances();
+      apply_settings();
+    }
     if (reload_pending &&
         static_cast<int32_t>(xTaskGetTickCount() - reload_at) >= 0) {
       reload_pending = false;
