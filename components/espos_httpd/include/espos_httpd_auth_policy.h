@@ -75,6 +75,7 @@ typedef enum {
     ESPOS_HTTPD_AUTH_UNCONFIGURED = 3,     /* 403: the build requires a key and none is configured */
     ESPOS_HTTPD_AUTH_THROTTLED = 4,        /* 429: too many failed key checks */
     ESPOS_HTTPD_AUTH_FORBIDDEN_HOST = 5,   /* 403: allowed without a credential, but Host names another site */
+    ESPOS_HTTPD_AUTH_UNAVAILABLE = 6,      /* 503: the API key cannot be read, so no credential can be judged */
     ESPOS_HTTPD_AUTH_VERDICT_MAX
 } espos_httpd_auth_verdict_t;
 

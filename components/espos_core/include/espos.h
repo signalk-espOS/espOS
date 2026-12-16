@@ -121,8 +121,9 @@ const char *espos_board(void);
 /* History, so that a binding pinned to an older value can tell what moved:
  *   14 espos_httpd_auth_request_t gained host_foreign (sizeof), and
  *      espos_httpd_auth_verdict_t gained ESPOS_HTTPD_AUTH_FORBIDDEN_HOST
- *      before its _MAX, so that a request needing no credential is refused
- *      when its Host names another site (DNS rebinding).
+ *      and ESPOS_HTTPD_AUTH_UNAVAILABLE before its _MAX, so that a request
+ *      needing no credential is refused when its Host names another site
+ *      (DNS rebinding), and none passes while the API key cannot be read.
  *   13 espos_sk_tok_status_t gained no_reply (appended, sizeof), so that a
  *      token check that gets no answer keeps the skLinkStalled timer
  *      running -- espOS #384.

@@ -148,10 +148,12 @@ static void unlock(void)
 
 /* The loaders read the store under the lock, so that two changes in quick
  * succession cannot apply in the wrong order; espos_config calls subscribers
- * outside its own lock, so this nests no locks. A failed read keeps what is
- * loaded: an empty key on a read error would open the device. The next
- * request reads it again (s_reload). At start there is nothing loaded yet,
- * so espos_httpd_auth_init() fails instead. */
+ * outside its own lock, so this nests no locks. A failed read of the key
+ * shuts the API until a later request reads it (s_reload, see decide()):
+ * the key may have just been replaced, so neither the one loaded before nor
+ * an empty one may let anyone in. Only the setup portal's exemption still
+ * works. At start there is nothing loaded yet, so espos_httpd_auth_init()
+ * fails instead. */
 static esp_err_t load_key(void)
 {
     char key[ESPOS_HTTPD_AUTH_KEY_MAX + 1] = { 0 };
@@ -169,7 +171,7 @@ static esp_err_t load_key(void)
     unlock();
     if (err != ESP_OK) {
         if (newly) {
-            ESP_LOGE(TAG, "reading httpd.api_key failed (%s); keeping the key loaded before, sessions ended",
+            ESP_LOGE(TAG, "reading httpd.api_key failed (%s); API closed and sessions ended until it reads",
                      esp_err_to_name(err));
         }
         return err;
@@ -197,7 +199,8 @@ static void load_hosts(void)
     bool newly = reload_mark(RELOAD_HOSTS, err);
     unlock();
     if (newly) {
-        ESP_LOGE(TAG, "reading httpd.allowed_hosts failed (%s); keeping the names loaded before", esp_err_to_name(err));
+        ESP_LOGE(TAG, "reading httpd.allowed_hosts failed (%s); only IPs and .local names until it reads",
+                 esp_err_to_name(err));
     }
 }
 
@@ -565,12 +568,23 @@ static espos_httpd_auth_verdict_t decide(httpd_req_t *req, espos_httpd_auth_meth
     }
     gathered_t g;
     gather(req, &g);
+    espos_httpd_auth_method_t m = ESPOS_HTTPD_AUTH_NONE;
     lock();
+    /* Changed only under the lock, so this is what the last reads left. A
+     * list that cannot be read may have lost a name: trust none of them. */
+    const unsigned failed = atomic_load(&s_reload);
     if (g.rq.host) {
-        g.rq.host_foreign = !espos_httpd_auth_host_is_device(g.rq.host, s.allowed_hosts);
+        g.rq.host_foreign =
+            !espos_httpd_auth_host_is_device(g.rq.host, (failed & RELOAD_HOSTS) ? "" : s.allowed_hosts);
     }
-    espos_httpd_auth_verdict_t v = espos_httpd_auth_policy_decide(&s.policy, &g.rq, method);
+    espos_httpd_auth_verdict_t v = espos_httpd_auth_policy_decide(&s.policy, &g.rq, &m);
     unlock();
+    if ((failed & RELOAD_KEY) && v == ESPOS_HTTPD_AUTH_ALLOW && m != ESPOS_HTTPD_AUTH_PORTAL) {
+        v = ESPOS_HTTPD_AUTH_UNAVAILABLE;
+    }
+    if (method) {
+        *method = m;
+    }
     return v;
 }
 
@@ -584,6 +598,10 @@ static esp_err_t send_verdict(httpd_req_t *req, espos_httpd_auth_verdict_t v)
     case ESPOS_HTTPD_AUTH_FORBIDDEN_ORIGIN:
         return espos_httpd_send_error(req, "403 Forbidden", "forbidden",
                                       "cross-site request: Origin does not match Host");
+    case ESPOS_HTTPD_AUTH_UNAVAILABLE:
+        httpd_resp_set_hdr(req, "Retry-After", "5");
+        return espos_httpd_send_error(req, "503 Service Unavailable", "auth_unavailable",
+                                      "the API key cannot be read from the settings store; try again shortly");
     case ESPOS_HTTPD_AUTH_FORBIDDEN_HOST:
         return espos_httpd_send_error(req, "403 Forbidden", "forbidden_host",
                                       "address the device by IP or <hostname>.local, add the name to "
@@ -652,6 +670,7 @@ bool espos_httpd_auth_enforce(httpd_req_t *req)
                  v == ESPOS_HTTPD_AUTH_THROTTLED          ? "too many failed keys"
                  : v == ESPOS_HTTPD_AUTH_FORBIDDEN_ORIGIN ? "cross-site request"
                  : v == ESPOS_HTTPD_AUTH_FORBIDDEN_HOST   ? "Host is a public name (httpd.allowed_hosts)"
+                 : v == ESPOS_HTTPD_AUTH_UNAVAILABLE      ? "the API key cannot be read"
                                                           : "no API key configured");
     }
     if (req->content_len > 0) {
@@ -692,10 +711,17 @@ static esp_err_t login_post(httpd_req_t *req)
     if (!espos_httpd_require_json(req)) {
         return ESP_OK;
     }
+    if (atomic_load(&s_reload) & RELOAD_KEY) {
+        (void)load_key(); /* a login is rare enough to read it every time */
+    }
     lock();
     bool configured = espos_httpd_auth_policy_configured(&s.policy);
     bool required = espos_httpd_auth_policy_required(&s.policy);
+    bool unreadable = atomic_load(&s_reload) & RELOAD_KEY;
     unlock();
+    if (unreadable) {
+        return send_verdict(req, ESPOS_HTTPD_AUTH_UNAVAILABLE);
+    }
     if (!configured) {
         if (required) {
             return send_verdict(req, ESPOS_HTTPD_AUTH_UNCONFIGURED);

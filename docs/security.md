@@ -68,24 +68,23 @@ and a device without a key is open on the LAN whatever the list says.
 
 ### When the settings store fails to read
 
-A read that fails is reported, not passed off as the default, and the
-components that matter keep what they last read: the HTTP server keeps
-its key and host list and tries again every 5 s (a key it cannot read
-also ends every session), the N2K node keeps the instances the bus has,
-and provisioning uses a fresh PoP for that boot without saving it. What
-is not covered is a change made while reads fail:
+A read that fails is reported, not passed off as the default. The HTTP
+server fails closed and tries again every 5 s: while it cannot read the
+API key it ends every session and accepts no credential, old or new
+(`503 auth_unavailable`; the setup portal's exemption still applies),
+and while it cannot read `httpd.allowed_hosts` it trusts none of the
+names in it. The N2K node keeps the instances the bus has, and
+provisioning uses a fresh PoP for that boot without saving it. What is
+not covered is a change made while reads fail:
 
-* A new API key or host list takes effect only once it can be read. Until
-  then the previous key keeps working for whoever holds it, and so do the
-  names removed from `httpd.allowed_hosts`.
 * A write of a setting's default value over a value that cannot be read
-  notifies no one (see above).
+  notifies no one (see above), so the components keep what they had.
 * An NMEA 2000 instance an MFD set while reads failed can, in a narrow
   window, be saved over an instance a person set to its default at the
   same time.
 
-All of these need a failing store and a settings change at the same
-moment. Rotate a key again, or reboot, once the store reads.
+Both need a failing store and a settings change at the same moment.
+Change the setting again, or reboot, once the store reads.
 
 ## REST authentication
 

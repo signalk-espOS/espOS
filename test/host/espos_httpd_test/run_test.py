@@ -983,22 +983,26 @@ class AuthTests(unittest.TestCase):
         type(self).cookie = self.cookie_of(hd)
 
     def test_06a_a_key_that_cannot_be_read_is_retried(self):
-        # The new key is stored, but reading it back fails: the loaded key
-        # stays until a later request reads it again, but its sessions end.
+        # The new key is stored, but reading it back fails: the API shuts,
+        # sessions end and the old key stops working, until a later request
+        # reads the new one.
         new = self.KEY + "-3"
-        st, _, _, _ = req("POST", "/__harness/config/fail_key", headers=self.BEARER)
+        st, _, _, _ = req("POST", "/__harness/config/fail_key")
         self.assertEqual(st, 200)
         try:
             st, _, _, js = req("PUT", "/api/v1/config", {"httpd": {"api_key": new}}, headers=self.BEARER)
             self.assertEqual(st, 200, js)
-            st, _, _, _ = req("GET", "/api/v1/config", headers=self.BEARER)
-            self.assertEqual(st, 200)
+            st, hd, _, js = req("GET", "/api/v1/config", headers=self.BEARER)
+            self.assertEqual(st, 503)
+            self.assertEqual(js["error"], "auth_unavailable")
             st, _, _, _ = req("GET", "/api/v1/config", headers=self.cookie)
             self.assertEqual(st, 401)
             st, _, _, _ = req("GET", "/api/v1/config", headers={"Authorization": "Bearer " + new})
             self.assertEqual(st, 401)
+            st, _, _ = self.login()
+            self.assertEqual(st, 503)
         finally:
-            st, _, _, _ = req("DELETE", "/__harness/config/fail_key", headers=self.BEARER)
+            st, _, _, _ = req("DELETE", "/__harness/config/fail_key")
             self.assertEqual(st, 200)
         time.sleep(6)  # past the retry interval (RELOAD_RETRY_S in auth.c)
         st, _, _, _ = req("GET", "/api/v1/config", headers={"Authorization": "Bearer " + new})

@@ -445,13 +445,19 @@ static void harness_sk_inbound_init(void)
         { .uri = "/__harness/sse/cbs", .method = HTTP_GET, .handler = sse_probe_get },
         { .uri = "/__harness/coproc", .method = HTTP_POST, .handler = coproc_post },
         { .uri = "/__harness/coproc", .method = HTTP_DELETE, .handler = coproc_clear },
-        { .uri = "/__harness/config/fail_key", .method = HTTP_POST, .handler = fail_key_post },
-        { .uri = "/__harness/config/fail_key", .method = HTTP_DELETE, .handler = fail_key_clear },
         { .uri = "/__harness/wifi/band_scan", .method = HTTP_POST, .handler = band_scan_post },
         { .uri = "/__harness/wifi/band_scan", .method = HTTP_GET, .handler = band_scan_get },
     };
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
         ESP_ERROR_CHECK(espos_httpd_register(&uris[i]));
+    }
+    /* Public: while the key cannot be read, nothing protected answers. */
+    static const httpd_uri_t fault_uris[] = {
+        { .uri = "/__harness/config/fail_key", .method = HTTP_POST, .handler = fail_key_post },
+        { .uri = "/__harness/config/fail_key", .method = HTTP_DELETE, .handler = fail_key_clear },
+    };
+    for (size_t i = 0; i < sizeof(fault_uris) / sizeof(fault_uris[0]); i++) {
+        ESP_ERROR_CHECK(espos_httpd_register_ex(&fault_uris[i], ESPOS_HTTPD_PUBLIC));
     }
 }
 
