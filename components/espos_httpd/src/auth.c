@@ -295,13 +295,15 @@ static void recovery_boot_check(void)
     /* Nothing to protect and nothing to recover: an open device would only be
      * paying flash writes for it. The count starts the first time a device
      * with a key is power-cycled. */
-    /* A key that cannot be read is not known to be set: no count, as for a
-     * device with none. A window opened then could outlive the setup of a
-     * first key. Missing one power cycle only delays a recovery. */
+    /* A key that cannot be read is not known to be set: this boot adds no
+     * count, as for a device with none, since a window opened now could
+     * outlive the setup of a first key. A count already stored is still
+     * cleared by the timer below. */
     lock();
-    bool configured = !(atomic_load(&s_reload) & RELOAD_KEY) && espos_httpd_auth_policy_configured(&s.policy);
+    bool unreadable = atomic_load(&s_reload) & RELOAD_KEY;
+    bool configured = espos_httpd_auth_policy_configured(&s.policy);
     unlock();
-    if (!configured) {
+    if (!unreadable && !configured) {
         return;
     }
 
@@ -319,7 +321,10 @@ static void recovery_boot_check(void)
         ESP_LOGD(TAG, "reset reason %d is not a power cycle: portal recovery count unchanged at %u", (int)reason,
                  (unsigned)n);
     }
-    if (reason == ESP_RST_POWERON) {
+    if (reason == ESP_RST_POWERON && unreadable) {
+        ESP_LOGW(TAG, "API key unreadable: this power cycle does not count toward portal recovery");
+    }
+    if (reason == ESP_RST_POWERON && !unreadable) {
         if (n < 255) {
             n++;
         }
