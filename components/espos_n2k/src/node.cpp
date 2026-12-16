@@ -197,12 +197,17 @@ void Node::Impl::on_config(const char* ns, const char* key, void* arg) {
 // address claim itself, which is how every other node learns the new
 // instance; it does so on every call, so it is called only on a change.
 void Node::Impl::apply_settings() {
-  int32_t di = 0, si = 0;
-  espos_config_get_i32(kNs, ESPOS_CFG_N2K_DEVICE_INSTANCE, &di);
-  espos_config_get_i32(kNs, ESPOS_CFG_N2K_SYSTEM_INSTANCE, &si);
+  const tNMEA2000::tDeviceInformation cur = bus.GetDeviceInformation();
+  // A setting that cannot be read keeps what the bus has: its default would
+  // look like a change and be saved over the stored instance.
+  int32_t di = cur.GetDeviceInstance(), si = cur.GetSystemInstance();
+  int32_t v = 0;
+  if (espos_config_get_i32(kNs, ESPOS_CFG_N2K_DEVICE_INSTANCE, &v) == ESP_OK)
+    di = v;
+  if (espos_config_get_i32(kNs, ESPOS_CFG_N2K_SYSTEM_INSTANCE, &v) == ESP_OK)
+    si = v;
   di = instances.effective(detail::kDeviceInstanceKey, di);
   si = instances.effective(detail::kSystemInstanceKey, si);
-  const tNMEA2000::tDeviceInformation cur = bus.GetDeviceInformation();
   if (cur.GetDeviceInstance() == di && cur.GetSystemInstance() == si) return;
   const auto inst = static_cast<uint8_t>(di);
   bus.SetDeviceInformationInstances(detail::device_instance_lower(inst),
