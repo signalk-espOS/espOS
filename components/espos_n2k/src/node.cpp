@@ -157,6 +157,9 @@ class Node::Impl : public tNMEA2000::tMsgHandler {
   // Node task only: instance changes from the bus not saved yet.
   detail::InstanceStore instances;
   TickType_t store_retry_at = 0;
+  // An instance setting could not be read when applied: apply again later.
+  bool reload_pending = false;
+  TickType_t reload_at = 0;
 };
 
 // Releases what a failed start() had acquired, so a retry starts clean. The
@@ -201,11 +204,20 @@ void Node::Impl::apply_settings() {
   // A setting that cannot be read keeps what the bus has: its default would
   // look like a change and be saved over the stored instance.
   int32_t di = cur.GetDeviceInstance(), si = cur.GetSystemInstance();
+  // Read again later: the flag that brought us here is gone, and nothing
+  // else would put the setting on the bus once the store reads again.
   int32_t v = 0;
+  bool unread = false;
   if (espos_config_get_i32(kNs, ESPOS_CFG_N2K_DEVICE_INSTANCE, &v) == ESP_OK)
     di = v;
+  else
+    unread = true;
   if (espos_config_get_i32(kNs, ESPOS_CFG_N2K_SYSTEM_INSTANCE, &v) == ESP_OK)
     si = v;
+  else
+    unread = true;
+  reload_pending = unread;
+  reload_at = xTaskGetTickCount() + kStoreRetryTicks;
   di = instances.effective(detail::kDeviceInstanceKey, di);
   si = instances.effective(detail::kSystemInstanceKey, si);
   if (cur.GetDeviceInstance() == di && cur.GetSystemInstance() == si) return;
@@ -239,8 +251,8 @@ void Node::Impl::store_instances(bool log) {
       [&](detail::InstanceKey k, int32_t* v) {
         return espos_config_get_i32(kNs, key_name(k), v);
       },
-      [&](detail::InstanceKey k, int32_t v) {
-        return espos_config_set_i32(kNs, key_name(k), v);
+      [&](detail::InstanceKey k, int32_t expected, int32_t v, bool* swapped) {
+        return espos_config_set_i32_if(kNs, key_name(k), expected, v, swapped);
       },
       &err);
   if (!done && log) {
@@ -312,6 +324,11 @@ void Node::Impl::loop() {
       }
     }
 
+    if (reload_pending &&
+        static_cast<int32_t>(xTaskGetTickCount() - reload_at) >= 0) {
+      reload_pending = false;
+      settings_changed.store(true);
+    }
     if (instances.pending() &&
         static_cast<int32_t>(xTaskGetTickCount() - store_retry_at) >= 0) {
       store_instances(false);

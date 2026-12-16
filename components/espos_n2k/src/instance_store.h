@@ -48,18 +48,24 @@ class InstanceStore {
     return pending_[key] ? value_[key] : stored;
   }
 
-  /// Saves every pending key. `read(key, int32_t*)` and `write(key, int32_t)`
-  /// return esp_err_t. A key whose read or write fails stays pending; the
+  /// Saves every pending key. `read(key, int32_t*)` and
+  /// `write_if(key, expected, value, bool* swapped)` return esp_err_t;
+  /// write_if writes only while the key still holds `expected`, so a value
+  /// someone wrote after the read is kept, and the change from the bus is
+  /// dropped for it. A key whose read or write fails stays pending; the
   /// first such error goes to `*first_err` when given. True when nothing is
   /// left pending.
-  template <class Read, class Write>
-  bool save(Read read, Write write, esp_err_t* first_err = nullptr) {
+  template <class Read, class WriteIf>
+  bool save(Read read, WriteIf write_if, esp_err_t* first_err = nullptr) {
     for (uint8_t i = 0; i < kInstanceKeyCount; i++) {
       const auto key = static_cast<InstanceKey>(i);
       if (!pending_[key]) continue;
       int32_t cur = 0;
       esp_err_t err = read(key, &cur);
-      if (err == ESP_OK && cur != value_[key]) err = write(key, value_[key]);
+      if (err == ESP_OK && cur != value_[key]) {
+        bool swapped = false;
+        err = write_if(key, cur, value_[key], &swapped);
+      }
       if (err == ESP_OK) {
         pending_[key] = false;
       } else if (first_err && *first_err == ESP_OK) {

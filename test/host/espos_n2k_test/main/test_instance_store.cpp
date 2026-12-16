@@ -28,17 +28,27 @@ struct Store {
         return ESP_OK;
     }
 
-    esp_err_t write(InstanceKey k, int32_t v)
+    /// Someone else's write, landing between the save's read and its write.
+    int32_t edit_after_read[kInstanceKeyCount] = { -1, -1 };
+
+    esp_err_t write_if(InstanceKey k, int32_t expected, int32_t v, bool *swapped)
     {
-        value[k] = v;
-        writes++;
+        if (edit_after_read[k] >= 0) {
+            value[k] = edit_after_read[k];
+            edit_after_read[k] = -1;
+        }
+        *swapped = value[k] == expected;
+        if (*swapped) {
+            value[k] = v;
+            writes++;
+        }
         return ESP_OK;
     }
 
     bool save(InstanceStore &s)
     {
         return s.save([this](InstanceKey k, int32_t *v) { return read(k, v); },
-                      [this](InstanceKey k, int32_t v) { return write(k, v); });
+                      [this](InstanceKey k, int32_t e, int32_t v, bool *sw) { return write_if(k, e, v, sw); });
     }
 };
 
@@ -65,7 +75,8 @@ TEST_CASE("a failed save is kept and retried", "[instances]")
     s.changed(kSystemInstanceKey, 4);
     esp_err_t err = ESP_OK;
     TEST_ASSERT_FALSE(s.save([&](InstanceKey k, int32_t *v) { return st.read(k, v); },
-                             [&](InstanceKey k, int32_t v) { return st.write(k, v); }, &err));
+                             [&](InstanceKey k, int32_t e, int32_t v, bool *sw) { return st.write_if(k, e, v, sw); },
+                             &err));
     TEST_ASSERT_EQUAL(ESP_FAIL, err);
     TEST_ASSERT_EQUAL(3, st.value[kSystemInstanceKey]);
     TEST_ASSERT_EQUAL(4, s.effective(kSystemInstanceKey, st.value[kSystemInstanceKey]));
@@ -133,4 +144,16 @@ TEST_CASE("a person's edit beats a pending change from the bus", "[instances]")
     TEST_ASSERT_EQUAL(9, s.effective(kDeviceInstanceKey, st.value[kDeviceInstanceKey]));
     TEST_ASSERT_TRUE(st.save(s));
     TEST_ASSERT_EQUAL(9, st.value[kDeviceInstanceKey]);
+}
+
+TEST_CASE("an edit between the read and the write is kept", "[instances]")
+{
+    Store st;
+    InstanceStore s;
+    s.changed(kDeviceInstanceKey, 8);
+    st.edit_after_read[kDeviceInstanceKey] = 9;
+    TEST_ASSERT_TRUE(st.save(s));
+    TEST_ASSERT_EQUAL(9, st.value[kDeviceInstanceKey]);
+    TEST_ASSERT_EQUAL(0, st.writes);
+    TEST_ASSERT_EQUAL(9, s.effective(kDeviceInstanceKey, st.value[kDeviceInstanceKey]));
 }
