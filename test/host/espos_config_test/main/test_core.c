@@ -324,15 +324,15 @@ TEST_CASE("a read failure is reported, with the default filled in", "[core]")
     char buf[16] = "";
     TEST_ASSERT_EQUAL(ESP_FAIL, espos_config_get_str(ESPOS_CFG_NS_MIG, ESPOS_CFG_MIG_LABEL, buf, sizeof(buf), NULL));
     TEST_ASSERT_EQUAL_STRING("x", buf);
-    /* A value the store cannot read can still be overwritten, and the
-     * write is announced even when it is the default: nothing tells what
-     * subscribers last read. */
+    /* A value the store cannot read can still be overwritten. It compares
+     * as its default, so writing the default announces nothing: a
+     * subscriber would only reload defaults over its live settings. */
     change_rec_t rec = { 0 };
     TEST_ESP_OK(espos_config_subscribe(rec_cb, &rec));
     TEST_ESP_OK(espos_config_set_i32(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, 42));
-    TEST_ASSERT_EQUAL(1, rec.count);
+    TEST_ASSERT_EQUAL(0, rec.count);
     TEST_ESP_OK(espos_config_set_i32(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, 8));
-    TEST_ASSERT_EQUAL(2, rec.count);
+    TEST_ASSERT_EQUAL(1, rec.count);
     TEST_ESP_OK(espos_config_unsubscribe(rec_cb, &rec));
     espos_config_mem_set_read_fault(m, ESP_OK);
     TEST_ESP_OK(espos_config_get_i32(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, &i));

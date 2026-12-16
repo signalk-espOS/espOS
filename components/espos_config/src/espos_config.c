@@ -467,14 +467,13 @@ static esp_err_t value_equals_effective(const espos_cfg_ns_t *nd, const espos_cf
             return ESP_ERR_NO_MEM;
         }
     }
-    /* A value the store cannot read is never equal: the write still goes
-     * in, and subscribers hear of it, since nothing tells what they last
-     * read. One that answers the next read with an error keeps what it has. */
+    /* A value the store cannot read compares as its default, which
+     * read_effective() put in cur: a write that differs from the default
+     * still replaces it, and one that equals it notifies no one, so a
+     * subscriber never reloads defaults over its live settings. */
     esp_err_t err = espos_config_read_effective(nd, key, &cur, sbuf, bbuf, &blen, NULL);
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
-        free(sbuf);
-        free(bbuf);
-        return ESP_OK;
+        err = ESP_OK;
     }
     if (err == ESP_OK) {
         switch (key->type) {
