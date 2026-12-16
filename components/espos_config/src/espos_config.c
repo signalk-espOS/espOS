@@ -528,17 +528,20 @@ static void note_write_locked(const espos_cfg_key_t *key)
     s_wlog[slot].stamp = ++s_wlog_stamp;
 }
 
-static bool written_since_locked(const espos_cfg_key_t *key, uint32_t since)
+/* ESP_OK: not written since. ESP_ERR_INVALID_STATE: written since (it is in
+ * the log). ESP_ERR_INVALID_VERSION: the log no longer reaches back to
+ * `since`, or `since` is no stamp of this boot, so it cannot tell. */
+static esp_err_t written_since_locked(const espos_cfg_key_t *key, uint32_t since)
 {
-    if (since < s_wlog_floor || since > s_wlog_stamp) {
-        return true;
-    }
     for (size_t i = 0; i < WRITE_LOG_LEN; i++) {
         if (s_wlog[i].stamp > since && (s_wlog[i].key == key || !s_wlog[i].key)) {
-            return true;
+            return ESP_ERR_INVALID_STATE;
         }
     }
-    return false;
+    if (since < s_wlog_floor || since > s_wlog_stamp) {
+        return ESP_ERR_INVALID_VERSION;
+    }
+    return ESP_OK;
 }
 
 /* Store one validated value and commit it. Lock held. */
@@ -1517,9 +1520,12 @@ esp_err_t espos_config_set_i32_unless_written(const char *ns, const char *key, u
     }
     bool changed = false;
     cfg_lock();
-    if (!written_since_locked(kd, since)) {
+    const esp_err_t since_err = written_since_locked(kd, since);
+    if (since_err == ESP_OK) {
         err = write_locked(nss, kd, &val, &changed);
         *swapped = err == ESP_OK;
+    } else if (since_err == ESP_ERR_INVALID_VERSION) {
+        err = since_err;
     }
     cfg_unlock();
     if (err == ESP_OK && changed) {

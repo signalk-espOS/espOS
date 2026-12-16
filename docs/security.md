@@ -73,13 +73,19 @@ server fails closed and tries again every 5 s: while it cannot read the
 API key it ends every session and answers every protected request and
 login with `503 auth_unavailable`, whatever key comes with it and on the
 setup network too (an events stream opened before stays open until it
-disconnects),
-and while it cannot read `httpd.allowed_hosts` it trusts none of the
-names in it. The N2K node keeps the instances the bus has, and
+disconnects); a key that cannot be read at start brings the server up
+in that state rather than not at all. While it cannot read
+`httpd.allowed_hosts` it trusts none of the names in it, and while it
+cannot read `httpd.session_ttl_s` no new session lasts longer than the
+default day. The N2K node keeps the instances the bus has, and
 provisioning uses a fresh PoP for that boot without saving it. An
 instance an MFD set is saved only if nobody wrote that setting after the
-bus changed it (`espos_config_set_i32_unless_written()`), so a person's
-edit wins even when the store could not tell them apart by value.
+bus pass that changed it began (`espos_config_set_i32_unless_written()`),
+so a person's edit wins even when the store could not tell them apart by
+value; one made during that same pass wins too, and the node logs that
+the MFD's choice was not kept. When the store's write log no longer
+reaches back that far, a setting that still holds the value read before
+the change counts as not edited.
 
 What is not covered: a write of a setting's default value over a value
 that cannot be read notifies no one (see above), so the components keep

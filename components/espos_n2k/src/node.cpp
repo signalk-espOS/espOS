@@ -196,15 +196,22 @@ void Node::Impl::apply_settings() {
   // else would put the setting on the bus once the store reads again.
   int32_t v = 0;
   bool unread = false;
+  // Before the reads: what they return is the store's value at this stamp
+  // or later, which InstanceStore compares a refused save against.
+  const uint32_t stamp = espos_config_write_stamp();
   if (espos_config_get_i32(kNs, ESPOS_CFG_N2K_DEVICE_INSTANCE, &v) == ESP_OK) {
     di = v;
+    instances.loaded(detail::kDeviceInstanceKey, v, stamp);
   } else {
     unread = true;
+    instances.unloaded(detail::kDeviceInstanceKey);
   }
   if (espos_config_get_i32(kNs, ESPOS_CFG_N2K_SYSTEM_INSTANCE, &v) == ESP_OK) {
     si = v;
+    instances.loaded(detail::kSystemInstanceKey, v, stamp);
   } else {
     unread = true;
+    instances.unloaded(detail::kSystemInstanceKey);
   }
   reload_pending = unread;
   reload_at = xTaskGetTickCount() + kStoreRetryTicks;
@@ -236,9 +243,21 @@ void Node::Impl::store_instances(bool log) {
         return espos_config_set_i32_unless_written(kNs, key_name(k), since, v,
                                                    swapped);
       },
+      [&](detail::InstanceKey k, int32_t* v, uint32_t* stamp) {
+        *stamp = espos_config_write_stamp();
+        return espos_config_get_i32(kNs, key_name(k), v);
+      },
       &err, &edited);
-  // The edit's own notification may not have come yet: apply it now.
-  if (edited) settings_changed.store(true);
+  if (edited) {
+    // A change made in the settings while the MFD set the instance counts
+    // as the newer one. Say so: the MFD's choice is gone and is set again
+    // there, if it was the one meant.
+    ESP_LOGW(kTag,
+             "instance set on the bus not saved: the setting was changed "
+             "meanwhile and wins");
+    // The edit's own notification may not have come yet: apply it now.
+    settings_changed.store(true);
+  }
   if (!done && log) {
     ESP_LOGW(kTag, "instance not saved (%s); retrying", esp_err_to_name(err));
   }

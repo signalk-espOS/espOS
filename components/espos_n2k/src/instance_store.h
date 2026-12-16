@@ -52,20 +52,45 @@ class InstanceStore {
     return pending_[key] ? value_[key] : stored;
   }
 
+  /// The store held `value` for `key` when it was last read, by a read that
+  /// began at write stamp `stamp`.
+  void loaded(InstanceKey key, int32_t value, uint32_t stamp) {
+    stored_[key] = value;
+    stored_at_[key] = stamp;
+    stored_known_[key] = true;
+  }
+
+  /// The last read of `key` failed: nothing is known of what the store has.
+  void unloaded(InstanceKey key) { stored_known_[key] = false; }
+
   /// Saves every pending key. `write(key, since, value, bool* swapped)`
   /// returns esp_err_t and writes only if nobody wrote the key since
   /// `since`. A key whose write fails stays pending; the first such error
-  /// goes to `*first_err` when given. A key someone else wrote is dropped
-  /// and `*edited` set, so the caller applies the settings again. True when
-  /// nothing is left pending.
-  template <class Write>
-  bool save(Write write, esp_err_t* first_err = nullptr,
+  /// goes to `*first_err` when given.
+  ///
+  /// `write` answers ESP_ERR_INVALID_VERSION when the store's write log no
+  /// longer reaches back to `since`. Then `reread(key, int32_t* value,
+  /// uint32_t* stamp)`, which takes the stamp and then reads the key, decides:
+  /// a key that still holds what was read before the bus changed it was not
+  /// edited in any way that matters, and is written unless written after
+  /// that read. A key someone wrote since is dropped and `*edited` set, so
+  /// the caller applies the settings again. True when nothing is left
+  /// pending.
+  template <class Write, class Reread>
+  bool save(Write write, Reread reread, esp_err_t* first_err = nullptr,
             bool* edited = nullptr) {
     for (uint8_t i = 0; i < kInstanceKeyCount; i++) {
       const auto key = static_cast<InstanceKey>(i);
       if (!pending_[key]) continue;
       bool swapped = false;
-      const esp_err_t err = write(key, since_[key], value_[key], &swapped);
+      esp_err_t err = write(key, since_[key], value_[key], &swapped);
+      if (err == ESP_ERR_INVALID_VERSION) {
+        // The log cannot say: the value can, if it was read before.
+        err = ESP_OK;
+        if (unchanged_since(key, reread)) {
+          err = write(key, recheck_at_, value_[key], &swapped);
+        }
+      }
       if (err != ESP_OK) {
         if (first_err && *first_err == ESP_OK) *first_err = err;
         continue;
@@ -77,9 +102,24 @@ class InstanceStore {
   }
 
  private:
+  template <class Reread>
+  bool unchanged_since(InstanceKey key, Reread reread) {
+    // Only a value read before the bus change can say what it was then.
+    if (!stored_known_[key] ||
+        static_cast<int32_t>(since_[key] - stored_at_[key]) < 0) {
+      return false;
+    }
+    int32_t cur = 0;
+    return reread(key, &cur, &recheck_at_) == ESP_OK && cur == stored_[key];
+  }
+
   int32_t value_[kInstanceKeyCount] = {0, 0};
   uint32_t since_[kInstanceKeyCount] = {0, 0};
   bool pending_[kInstanceKeyCount] = {false, false};
+  int32_t stored_[kInstanceKeyCount] = {0, 0};
+  uint32_t stored_at_[kInstanceKeyCount] = {0, 0};
+  bool stored_known_[kInstanceKeyCount] = {false, false};
+  uint32_t recheck_at_ = 0;
 };
 
 }  // namespace detail

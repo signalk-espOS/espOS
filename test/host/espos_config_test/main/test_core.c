@@ -392,9 +392,10 @@ TEST_CASE("a write goes in only if the key was not written since", "[core]")
     }
     TEST_ESP_OK(espos_config_set_i32_unless_written(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, since, 5, &swapped));
     TEST_ASSERT_TRUE(swapped);
-    /* A stamp from the future is no stamp. */
-    TEST_ESP_OK(espos_config_set_i32_unless_written(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT,
-                                                    espos_config_write_stamp() + 1, 6, &swapped));
+    /* A stamp from the future is no stamp: the store cannot tell. */
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_VERSION,
+                      espos_config_set_i32_unless_written(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT,
+                                                          espos_config_write_stamp() + 1, 6, &swapped));
     TEST_ASSERT_FALSE(swapped);
     TEST_ESP_OK(espos_config_unsubscribe(rec_cb, &rec));
     TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, espos_config_set_i32_unless_written(ESPOS_CFG_NS_MIG, ESPOS_CFG_MIG_LABEL,

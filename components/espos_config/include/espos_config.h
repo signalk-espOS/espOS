@@ -135,9 +135,10 @@ uint32_t espos_config_write_stamp(void);
  * import or a factory reset after the stamp wins, whatever value it wrote,
  * even one equal to what was there or one written while reads failed.
  * *swapped says whether it was written. The store remembers when the 32
- * keys written most recently were last written; a key pushed out of that
- * counts as written over. Validation and callbacks as for
- * espos_config_set_i32(). */
+ * keys written most recently were last written; when that no longer reaches
+ * back to `since`, nothing is written and ESP_ERR_INVALID_VERSION says the
+ * store cannot tell (see espos_config_write_stamp() for a fresh stamp).
+ * Validation and callbacks as for espos_config_set_i32(). */
 esp_err_t espos_config_set_i32_unless_written(const char *ns, const char *key, uint32_t since, int32_t v,
                                               bool *swapped);
 

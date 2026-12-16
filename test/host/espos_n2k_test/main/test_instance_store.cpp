@@ -19,6 +19,7 @@ struct Store {
     int32_t value[kInstanceKeyCount] = { 7, 3 };
     uint32_t written_at[kInstanceKeyCount] = { 0, 0 };
     uint32_t clock = 0;
+    uint32_t floor = 0;
     bool write_fails[kInstanceKeyCount] = { false, false };
     int writes = 0;
     bool edited = false;
@@ -40,6 +41,9 @@ struct Store {
         if (written_at[k] > since) {
             return ESP_OK;
         }
+        if (since < floor) {
+            return ESP_ERR_INVALID_VERSION;
+        }
         if (write_fails[k]) {
             return ESP_FAIL;
         }
@@ -50,9 +54,24 @@ struct Store {
         return ESP_OK;
     }
 
+    /// Writes elsewhere pushed the write log past everything up to now.
+    void forget()
+    {
+        floor = ++clock;
+        written_at[kDeviceInstanceKey] = written_at[kSystemInstanceKey] = 0;
+    }
+
+    /// The node read the store, as apply_settings() does.
+    void load(InstanceStore &s, InstanceKey k) { s.loaded(k, value[k], clock); }
+
     bool save(InstanceStore &s, esp_err_t *err = nullptr)
     {
         return s.save([this](InstanceKey k, uint32_t since, int32_t v, bool *sw) { return write(k, since, v, sw); },
+                      [this](InstanceKey k, int32_t *v, uint32_t *at) {
+                          *at = clock;
+                          *v = value[k];
+                          return ESP_OK;
+                      },
                       err, &edited);
     }
 };
@@ -153,6 +172,66 @@ TEST_CASE("an edit wins over a pending change while writes fail", "[instances]")
     TEST_ASSERT_TRUE(st.save(s));
     TEST_ASSERT_TRUE(st.edited);
     TEST_ASSERT_EQUAL(9, s.effective(kDeviceInstanceKey, st.value[kDeviceInstanceKey]));
+}
+
+TEST_CASE("a lost write history alone does not drop a bus change", "[instances]")
+{
+    // The node read 3; the MFD sets 8; then enough other settings are
+    // written that the store can no longer tell whether the key was.
+    Store st;
+    InstanceStore s;
+    st.value[kDeviceInstanceKey] = 3;
+    st.load(s, kDeviceInstanceKey);
+    s.changed(kDeviceInstanceKey, 8, st.stamp());
+    st.forget();
+    TEST_ASSERT_TRUE(st.save(s));
+    TEST_ASSERT_FALSE(st.edited);
+    TEST_ASSERT_EQUAL(8, st.value[kDeviceInstanceKey]);
+}
+
+TEST_CASE("a lost write history with a changed value drops the bus change", "[instances]")
+{
+    Store st;
+    InstanceStore s;
+    st.value[kDeviceInstanceKey] = 3;
+    st.load(s, kDeviceInstanceKey);
+    s.changed(kDeviceInstanceKey, 8, st.stamp());
+    st.edit(kDeviceInstanceKey, 9);
+    st.forget();
+    TEST_ASSERT_TRUE(st.save(s));
+    TEST_ASSERT_TRUE(st.edited);
+    TEST_ASSERT_EQUAL(9, st.value[kDeviceInstanceKey]);
+}
+
+TEST_CASE("a value read after the bus change says nothing about before", "[instances]")
+{
+    // The read came after the edit: it cannot show the key unchanged.
+    Store st;
+    InstanceStore s;
+    s.changed(kDeviceInstanceKey, 8, st.stamp());
+    st.edit(kDeviceInstanceKey, 9);
+    st.load(s, kDeviceInstanceKey);
+    TEST_ASSERT_TRUE(st.save(s));
+    TEST_ASSERT_TRUE(st.edited);
+    TEST_ASSERT_EQUAL(9, st.value[kDeviceInstanceKey]);
+}
+
+TEST_CASE("an edit back to the value read is still an edit", "[instances]")
+{
+    // The node read 7; the MFD sets 8 and the save fails; someone saves 7
+    // to cancel it. The log has that write, so the 8 goes.
+    Store st;
+    InstanceStore s;
+    st.value[kDeviceInstanceKey] = 7;
+    st.load(s, kDeviceInstanceKey);
+    st.write_fails[kDeviceInstanceKey] = true;
+    s.changed(kDeviceInstanceKey, 8, st.stamp());
+    TEST_ASSERT_FALSE(st.save(s));
+    st.write_fails[kDeviceInstanceKey] = false;
+    st.edit(kDeviceInstanceKey, 7);
+    TEST_ASSERT_TRUE(st.save(s));
+    TEST_ASSERT_TRUE(st.edited);
+    TEST_ASSERT_EQUAL(7, st.value[kDeviceInstanceKey]);
 }
 
 static void edit_kept(InstanceKey k, int32_t edit)
