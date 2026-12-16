@@ -127,8 +127,8 @@ esp_err_t espos_config_set_str(const char *ns, const char *key, const char *v);
 esp_err_t espos_config_set_blob(const char *ns, const char *key, const void *buf, size_t len);
 
 /** A point in the store's write order, for espos_config_set_i32_unless_written().
- * 0 before init. */
-uint32_t espos_config_write_stamp(void);
+ * 0 before init. 64 bits, so the count of writes never wraps. */
+uint64_t espos_config_write_stamp(void);
 
 /** Writes v only if nobody wrote the key since `since` (a stamp from
  * espos_config_write_stamp()), under the store's lock: a set, a reset, an
@@ -139,7 +139,7 @@ uint32_t espos_config_write_stamp(void);
  * the store never handed out writes nothing and gives
  * ESP_ERR_INVALID_VERSION.
  * Validation and callbacks as for espos_config_set_i32(). */
-esp_err_t espos_config_set_i32_unless_written(const char *ns, const char *key, uint32_t since, int32_t v,
+esp_err_t espos_config_set_i32_unless_written(const char *ns, const char *key, uint64_t since, int32_t v,
                                               bool *swapped);
 
 /** Erase a key so it reads its default again. */

@@ -249,7 +249,7 @@ TEST_CASE("registration before init is opened by init", "[runtime]")
      * during static construction must not lose its settings. */
     TEST_ESP_OK(espos_config_register_ns(&s_rate_ns));
     TEST_ASSERT_EQUAL(1, espos_config_runtime_ns_count());
-    const uint32_t before_init = espos_config_write_stamp();
+    const uint64_t before_init = espos_config_write_stamp();
     espos_config_mem_t *m = fixture_setup();
     /* Init sets the namespace up (opens and migrates it): a stamp from
      * before cannot say its keys were left alone. */
@@ -688,7 +688,7 @@ TEST_CASE("a key's write is remembered however many other keys follow", "[runtim
         snprintf(s_many_names[i], sizeof(s_many_names[i]), "k%d", i);
         s_many_keys[i] = (espos_cfg_key_t) { .name = s_many_names[i], .title = "", .description = "", .unit = "", .type = ESPOS_CFG_TYPE_INT, .min.i = -100, .max.i = 100 };
     }
-    uint32_t before = espos_config_write_stamp();
+    uint64_t before = espos_config_write_stamp();
     TEST_ESP_OK(espos_config_register_ns(&s_many_ns));
     bool swapped = true;
     /* Setting the namespace up counts as a write: what came before is not
@@ -697,7 +697,7 @@ TEST_CASE("a key's write is remembered however many other keys follow", "[runtim
     TEST_ASSERT_FALSE(swapped);
 
     /* The value already there, then every other key, twice over. */
-    uint32_t since = espos_config_write_stamp();
+    uint64_t since = espos_config_write_stamp();
     TEST_ESP_OK(espos_config_set_i32("f_many", "k0", 0));
     for (int n = 0; n < 2; n++) {
         for (int i = 1; i < MANY_KEYS; i++) {

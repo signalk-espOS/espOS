@@ -17,15 +17,15 @@ namespace
 /// a write fault per key.
 struct Store {
     int32_t value[kInstanceKeyCount] = { 7, 3 };
-    uint32_t written_at[kInstanceKeyCount] = { 0, 0 };
-    uint32_t clock = 0;
+    uint64_t written_at[kInstanceKeyCount] = { 0, 0 };
+    uint64_t clock = 0;
     bool lost = false;
     bool write_fails[kInstanceKeyCount] = { false, false };
     int writes = 0;
     bool edited = false;
     bool unknown = false;
 
-    uint32_t stamp() const { return clock; }
+    uint64_t stamp() const { return clock; }
 
     /// Someone else's write: a person, an import, a reset.
     void edit(InstanceKey k, int32_t v)
@@ -34,7 +34,7 @@ struct Store {
         written_at[k] = ++clock;
     }
 
-    esp_err_t write(InstanceKey k, uint32_t since, int32_t v, bool *swapped)
+    esp_err_t write(InstanceKey k, uint64_t since, int32_t v, bool *swapped)
     {
         *swapped = false;
         /* As espos_config_set_i32_unless_written: the write log is looked
@@ -57,7 +57,7 @@ struct Store {
 
     bool save(InstanceStore &s, esp_err_t *err = nullptr)
     {
-        return s.save([this](InstanceKey k, uint32_t since, int32_t v, bool *sw) { return write(k, since, v, sw); },
+        return s.save([this](InstanceKey k, uint64_t since, int32_t v, bool *sw) { return write(k, since, v, sw); },
                       err, &edited, &unknown);
     }
 };
@@ -103,7 +103,7 @@ static void partial_save(InstanceKey fails, InstanceKey saves)
     // of one key is no edit of the other.
     Store st;
     InstanceStore s;
-    const uint32_t stamp = st.stamp();
+    const uint64_t stamp = st.stamp();
     s.changed(kDeviceInstanceKey, 8, stamp);
     s.changed(kSystemInstanceKey, 4, stamp);
     st.write_fails[fails] = true;

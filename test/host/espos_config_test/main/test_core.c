@@ -349,7 +349,7 @@ TEST_CASE("a write goes in only if the key was not written since", "[core]")
 {
     espos_config_mem_t *m = fixture_setup();
     bool swapped = false;
-    uint32_t since = espos_config_write_stamp();
+    uint64_t since = espos_config_write_stamp();
     change_rec_t rec = { 0 };
     TEST_ESP_OK(espos_config_subscribe(rec_cb, &rec));
     TEST_ESP_OK(espos_config_set_i32_unless_written(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, since, 8, &swapped));
@@ -406,7 +406,7 @@ TEST_CASE("a write goes in only if the key was not written since", "[core]")
 TEST_CASE("a factory reset counts as a write of every key", "[core]")
 {
     espos_config_mem_t *m = fixture_setup();
-    uint32_t since = espos_config_write_stamp();
+    uint64_t since = espos_config_write_stamp();
     TEST_ESP_OK(espos_config_factory_reset());
     bool swapped = true;
     TEST_ESP_OK(espos_config_set_i32_unless_written(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, since, 5, &swapped));

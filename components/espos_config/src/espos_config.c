@@ -37,7 +37,7 @@ typedef struct {
     espos_config_bh_t h;
     /* When each key was last written, by index into desc->keys: see
      * note_write_locked(). */
-    uint32_t *written;
+    uint64_t *written;
 } ns_state_t;
 
 typedef struct {
@@ -504,13 +504,13 @@ static esp_err_t value_equals_effective(const espos_cfg_ns_t *nd, const espos_cf
  * (s_reset_stamp). Setting up a namespace counts as a write of its keys:
  * what happened to them before, a migration included, is not known. Under
  * the lock. */
-static uint32_t s_wlog_stamp;
-static uint32_t s_reset_stamp;
+static uint64_t s_wlog_stamp;
+static uint64_t s_reset_stamp;
 
 /* Lock held, or the namespace not yet visible to other tasks. */
 static void ns_restamp(ns_state_t *nss)
 {
-    const uint32_t at = ++s_wlog_stamp;
+    const uint64_t at = ++s_wlog_stamp;
     for (size_t i = 0; i < nss->desc->key_count; i++) {
         nss->written[i] = at;
     }
@@ -519,7 +519,7 @@ static void ns_restamp(ns_state_t *nss)
 static esp_err_t ns_stamps_alloc(ns_state_t *nss)
 {
     size_t n = nss->desc->key_count ? nss->desc->key_count : 1;
-    nss->written = malloc(n * sizeof(uint32_t));
+    nss->written = malloc(n * sizeof(uint64_t));
     if (!nss->written) {
         return ESP_ERR_NO_MEM;
     }
@@ -559,7 +559,7 @@ static void note_write_locked(ns_state_t *nss, const espos_cfg_key_t *key)
 /* ESP_OK: not written since. ESP_ERR_INVALID_STATE: written since.
  * ESP_ERR_INVALID_VERSION: `since` is no stamp the store has handed out, so
  * it cannot tell. */
-static esp_err_t written_since_locked(const ns_state_t *nss, const espos_cfg_key_t *key, uint32_t since)
+static esp_err_t written_since_locked(const ns_state_t *nss, const espos_cfg_key_t *key, uint64_t since)
 {
     if (since > s_wlog_stamp) {
         return ESP_ERR_INVALID_VERSION;
@@ -1516,18 +1516,18 @@ esp_err_t espos_config_set_i32(const char *ns, const char *key, int32_t v)
     return set_value(ns, key, &val);
 }
 
-uint32_t espos_config_write_stamp(void)
+uint64_t espos_config_write_stamp(void)
 {
     if (!s.lock) {
         return 0;
     }
     cfg_lock();
-    uint32_t stamp = s_wlog_stamp;
+    uint64_t stamp = s_wlog_stamp;
     cfg_unlock();
     return stamp;
 }
 
-esp_err_t espos_config_set_i32_unless_written(const char *ns, const char *key, uint32_t since, int32_t v,
+esp_err_t espos_config_set_i32_unless_written(const char *ns, const char *key, uint64_t since, int32_t v,
                                               bool *swapped)
 {
     if (!swapped) {

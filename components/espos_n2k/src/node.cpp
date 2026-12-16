@@ -122,7 +122,7 @@ class Node::Impl : public tNMEA2000::tMsgHandler {
   void loop();
   void apply_settings();
   void store_instances(bool log);
-  void bus_changed(detail::InstanceKey key, int32_t value, uint32_t stamp);
+  void bus_changed(detail::InstanceKey key, int32_t value, uint64_t stamp);
   void publish_state();
   esp_err_t undo_start(esp_err_t err);
 
@@ -228,7 +228,7 @@ void Node::Impl::apply_settings() {
 
 // The bus set `key` to `value` in the pass that began at `stamp`.
 void Node::Impl::bus_changed(detail::InstanceKey key, int32_t value,
-                             uint32_t stamp) {
+                             uint64_t stamp) {
   instances.changed(key, value, stamp);
 }
 
@@ -240,7 +240,7 @@ void Node::Impl::store_instances(bool log) {
   esp_err_t err = ESP_OK;
   bool edited = false, unknown = false;
   const bool done = instances.save(
-      [&](detail::InstanceKey k, uint32_t since, int32_t v, bool* swapped) {
+      [&](detail::InstanceKey k, uint64_t since, int32_t v, bool* swapped) {
         return espos_config_set_i32_unless_written(kNs, instance_key_name(k),
                                                    since, v, swapped);
       },
@@ -287,7 +287,7 @@ void Node::Impl::loop() {
   for (;;) {
     // Before the bus is read: an edit written after this is newer than any
     // instance an MFD sets in this pass, and wins over it.
-    const uint32_t stamp = espos_config_write_stamp();
+    const uint64_t stamp = espos_config_write_stamp();
     // Also opens the bus: until it is open, ParseMessages() retries Open().
     bus.ParseMessages();
     if (!bus.IsOpen()) {

@@ -35,7 +35,7 @@ class InstanceStore {
  public:
   /// The bus now uses `value` for `key`; `stamp` was taken before the bus
   /// was read.
-  void changed(InstanceKey key, int32_t value, uint32_t stamp) {
+  void changed(InstanceKey key, int32_t value, uint64_t stamp) {
     value_[key] = value;
     since_[key] = stamp;
     pending_[key] = true;
@@ -85,7 +85,7 @@ class InstanceStore {
 
  private:
   int32_t value_[kInstanceKeyCount] = {0, 0};
-  uint32_t since_[kInstanceKeyCount] = {0, 0};
+  uint64_t since_[kInstanceKeyCount] = {0, 0};
   bool pending_[kInstanceKeyCount] = {false, false};
 };
 
