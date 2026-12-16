@@ -31,6 +31,8 @@ typedef enum {
 /* This many checks in a row that heard no 5 GHz AP to move to, and the next
  * one scans all of 5 GHz: an AP that chooses its own channel moves without
  * saying so, and a neighbor report may name only the other APs. */
+/* Most 5 GHz channels a neighbor report may name and still be scanned. */
+#define ESPOS_WIFI_BAND_NEIGHBORS_MAX     4u
 #define ESPOS_WIFI_BAND_MISSES_BEFORE_ALL 2u
 
 /* IDF's 5 GHz scan bitmap (wifi_scan_channel_bitmap_t.ghz_5_channels): bit 1
@@ -93,6 +95,10 @@ espos_wifi_band_scope_t espos_wifi_band_scope(const espos_wifi_band_t *b, bool h
 /* The scan of a check of `scope` started. A scan of all of 5 GHz clears the
  * misses here, not at its result: one whose result is lost is not run again
  * at the next check, and one that never started is. */
+/* The scope for a network without a password: only the remembered channel.
+ * Nothing tells one open network from another of the same name, so a check
+ * must not look for one beyond where this network's AP was seen. */
+espos_wifi_band_scope_t espos_wifi_band_scope_open(espos_wifi_band_scope_t scope, bool have_last);
 void espos_wifi_band_on_scan_start(espos_wifi_band_t *b, espos_wifi_band_scope_t scope);
 
 /* A check heard a 5 GHz AP of the network within the preference (`movable`)

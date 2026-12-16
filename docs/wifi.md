@@ -131,7 +131,9 @@ DFS channel, which is scanned passively):
    offers radio measurements, the station asks it for its neighbor report
    before each check and scans the 5 GHz channels the report names, plus the
    remembered channel below. It moves to the strongest of them within the
-   preference, whichever access point of the network that is. Networks whose
+   preference, whichever access point of the network that is. A report that
+   names more than four 5 GHz channels is not used: it counts as no report.
+   Networks whose
    access points choose their own channel (UniFi, Omada and most
    controller-managed ones) move channels without telling the station; the
    report says where they went. The access point has about a second to
@@ -153,6 +155,10 @@ DFS channel, which is scanned passively):
    of the radio. That also covers a neighbor report that names only the
    other access points. Then it goes back to the report or the remembered
    channel, and scans all of 5 GHz again only after two more such checks.
+
+A network without a password only ever gets the remembered channel: nothing
+tells one open network from another of the same name, so the station does not
+go looking for one elsewhere.
 
 Whatever a check hears on 5 GHz becomes the remembered access point, whether
 the station moves or not, so the next check looks on the new channel.

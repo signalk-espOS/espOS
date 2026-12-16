@@ -200,3 +200,23 @@ TEST_CASE("another network starts without the old one's misses", "[band]")
     TEST_ASSERT_EQUAL(ESPOS_WIFI_BAND_SCAN_LAST, espos_wifi_band_scope(&b, true, 0));
     espos_wifi_band_on_new_network(NULL); /* no crash */
 }
+
+TEST_CASE("a report naming too many channels counts as no report", "[band]")
+{
+    espos_wifi_band_t b = { .base_s = 300 };
+    uint32_t four = espos_wifi_band_5g_bit(36) | espos_wifi_band_5g_bit(40) | espos_wifi_band_5g_bit(149) |
+                    espos_wifi_band_5g_bit(153);
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_BAND_SCAN_NEIGHBORS, espos_wifi_band_scope(&b, true, four));
+    uint32_t five = four | espos_wifi_band_5g_bit(157);
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_BAND_SCAN_LAST, espos_wifi_band_scope(&b, true, five));
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_BAND_SCAN_NONE, espos_wifi_band_scope(&b, false, ESPOS_WIFI_BAND_5G_ALL));
+}
+
+TEST_CASE("an open network looks only on the remembered channel", "[band]")
+{
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_BAND_SCAN_LAST, espos_wifi_band_scope_open(ESPOS_WIFI_BAND_SCAN_ALL, true));
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_BAND_SCAN_LAST, espos_wifi_band_scope_open(ESPOS_WIFI_BAND_SCAN_NEIGHBORS, true));
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_BAND_SCAN_NONE, espos_wifi_band_scope_open(ESPOS_WIFI_BAND_SCAN_ALL, false));
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_BAND_SCAN_LAST, espos_wifi_band_scope_open(ESPOS_WIFI_BAND_SCAN_LAST, true));
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_BAND_SCAN_NONE, espos_wifi_band_scope_open(ESPOS_WIFI_BAND_SCAN_NONE, false));
+}

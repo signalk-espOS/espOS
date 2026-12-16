@@ -679,6 +679,10 @@ static void band_check(uint32_t neighbors)
     band_count_all();
     bool have_last = band_have_last();
     espos_wifi_band_scope_t scope = espos_wifi_band_scope(&s_band, have_last, neighbors);
+    wifi_config_t sta_cfg;
+    if (esp_wifi_get_config(WIFI_IF_STA, &sta_cfg) == ESP_OK && sta_cfg.sta.password[0] == 0) {
+        scope = espos_wifi_band_scope_open(scope, have_last);
+    }
     uint32_t bitmap = 0;
     switch (scope) {
     case ESPOS_WIFI_BAND_SCAN_NEIGHBORS: {

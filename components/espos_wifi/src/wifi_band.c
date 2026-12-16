@@ -93,12 +93,23 @@ espos_wifi_band_scope_t espos_wifi_band_scope(const espos_wifi_band_t *b, bool h
     if (b->misses >= ESPOS_WIFI_BAND_MISSES_BEFORE_ALL) {
         return ESPOS_WIFI_BAND_SCAN_ALL;
     }
-    if (neighbors & ESPOS_WIFI_BAND_5G_ALL) {
+    /* A report naming more channels than a real neighborhood has would buy
+     * band-wide radio time without the misses that earn it. */
+    uint32_t named = neighbors & ESPOS_WIFI_BAND_5G_ALL;
+    if (named && (unsigned)__builtin_popcount(named) <= ESPOS_WIFI_BAND_NEIGHBORS_MAX) {
         return ESPOS_WIFI_BAND_SCAN_NEIGHBORS;
     }
     /* Without a 5 GHz AP seen since power-on or named by the AP, all of
      * 5 GHz is not worth its 3 s of radio: the network may have none. */
     return have_last ? ESPOS_WIFI_BAND_SCAN_LAST : ESPOS_WIFI_BAND_SCAN_NONE;
+}
+
+espos_wifi_band_scope_t espos_wifi_band_scope_open(espos_wifi_band_scope_t scope, bool have_last)
+{
+    if (scope == ESPOS_WIFI_BAND_SCAN_NEIGHBORS || scope == ESPOS_WIFI_BAND_SCAN_ALL) {
+        return have_last ? ESPOS_WIFI_BAND_SCAN_LAST : ESPOS_WIFI_BAND_SCAN_NONE;
+    }
+    return scope;
 }
 
 void espos_wifi_band_on_scan_start(espos_wifi_band_t *b, espos_wifi_band_scope_t scope)
