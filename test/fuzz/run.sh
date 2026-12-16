@@ -95,7 +95,7 @@ build_one() {
 
     echo "  building $name"
     # shellcheck disable=SC2086
-    "$compiler" $FUZZ_FLAGS "${common[@]}" -o "$out/$name" "$src" "$@" "${driver[@]}" 2>&1 | head -20
+    "$compiler" $FUZZ_FLAGS "${common[@]}" -o "$out/$name" "$src" "$@" "${driver[@]}" 2>&1 | head -20 || return 1
     [ -x "$out/$name" ]
 }
 

@@ -881,6 +881,11 @@ static esp_err_t d_band_scan(void)
     uint32_t bitmap = s_band_bitmap;
     uint32_t gen = s_band_gen;
     taskEXIT_CRITICAL(&s_band_mux);
+    /* Connected is not enough: the check was chosen for one association, and
+     * a later one owes it no radio time, least of all for all of 5 GHz. */
+    if (gen != atomic_load(&s_assoc_gen)) {
+        return ESP_ERR_INVALID_STATE;
+    }
     wifi_scan_config_t sc = { 0 };
     sc.ssid = (uint8_t *)s_band_run_probe.ssid;
     sc.channel = s_band_run_probe.channel;
