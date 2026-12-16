@@ -83,9 +83,8 @@ instance an MFD set is saved only if nobody wrote that setting after the
 bus pass that changed it began (`espos_config_set_i32_unless_written()`),
 so a person's edit wins even when the store could not tell them apart by
 value; one made during that same pass wins too, and the node logs that
-the MFD's choice was not kept. When the store's write log no longer
-reaches back that far, a setting that still holds the value it had when
-the bus changed it, read with no write in between, counts as not edited.
+the MFD's choice was not kept. The store keeps the time of the last write
+of every setting, so no number of writes to other settings hides one.
 
 What is not covered: a write of a setting's default value over a value
 that cannot be read notifies no one (see above), so the components keep

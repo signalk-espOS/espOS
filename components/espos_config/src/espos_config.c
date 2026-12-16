@@ -35,6 +35,9 @@ static const char *TAG = "espos_config";
 typedef struct {
     const espos_cfg_ns_t *desc;
     espos_config_bh_t h;
+    /* When each key was last written, by index into desc->keys: see
+     * note_write_locked(). */
+    uint32_t *written;
 } ns_state_t;
 
 typedef struct {
@@ -492,54 +495,72 @@ static esp_err_t value_equals_effective(const espos_cfg_ns_t *nd, const espos_cf
     return err;
 }
 
-/* When each recently written key was last written, so a caller can ask
- * whether a key was written since a point in the store's write order
+/* When each key was last written, so a caller can ask whether a key was
+ * written since a point in the store's write order
  * (espos_config_write_stamp()). A value cannot tell: a write of the value
- * already there, or of the default over a value that cannot be read,
- * leaves no trace in it. One entry per key, so writes to a few other keys,
- * however many, never push a key out; only WRITE_LOG_LEN other keys
- * written after it do. Under the lock. key NULL stands for every key
- * (factory reset). A key not in the log counts as written at
- * s_wlog_floor, the newest stamp that fell out of it. */
-#define WRITE_LOG_LEN 32
-static struct {
-    const espos_cfg_key_t *key;
-    uint32_t stamp;
-} s_wlog[WRITE_LOG_LEN];
+ * already there, or of the default over a value that cannot be read, leaves
+ * no trace in it. Every key keeps its own stamp, so no number of writes to
+ * other keys hides one. A factory reset writes every key at once
+ * (s_reset_stamp). Setting up a namespace counts as a write of its keys:
+ * what happened to them before, a migration included, is not known. Under
+ * the lock. */
 static uint32_t s_wlog_stamp;
-static uint32_t s_wlog_floor;
+static uint32_t s_reset_stamp;
 
-static void note_write_locked(const espos_cfg_key_t *key)
+/* Lock held, or the namespace not yet visible to other tasks. */
+static esp_err_t ns_stamps_alloc(ns_state_t *nss)
 {
-    size_t slot = 0;
-    for (size_t i = 0; i < WRITE_LOG_LEN; i++) {
-        if (s_wlog[i].stamp && s_wlog[i].key == key) {
-            slot = i;
-            break;
-        }
-        if (s_wlog[i].stamp < s_wlog[slot].stamp) {
-            slot = i;
-        }
+    size_t n = nss->desc->key_count ? nss->desc->key_count : 1;
+    nss->written = malloc(n * sizeof(uint32_t));
+    if (!nss->written) {
+        return ESP_ERR_NO_MEM;
     }
-    if (s_wlog[slot].key != key && s_wlog[slot].stamp > s_wlog_floor) {
-        s_wlog_floor = s_wlog[slot].stamp;
+    const uint32_t at = ++s_wlog_stamp;
+    for (size_t i = 0; i < n; i++) {
+        nss->written[i] = at;
     }
-    s_wlog[slot].key = key;
-    s_wlog[slot].stamp = ++s_wlog_stamp;
+    return ESP_OK;
 }
 
-/* ESP_OK: not written since. ESP_ERR_INVALID_STATE: written since (it is in
- * the log). ESP_ERR_INVALID_VERSION: the log no longer reaches back to
- * `since`, or `since` is no stamp of this boot, so it cannot tell. */
-static esp_err_t written_since_locked(const espos_cfg_key_t *key, uint32_t since)
+/* Drop a namespace slot: its handle must be closed already. */
+static void ns_slot_clear(ns_state_t *nss)
 {
-    for (size_t i = 0; i < WRITE_LOG_LEN; i++) {
-        if (s_wlog[i].stamp > since && (s_wlog[i].key == key || !s_wlog[i].key)) {
-            return ESP_ERR_INVALID_STATE;
-        }
+    free(nss->written);
+    nss->written = NULL;
+    nss->desc = NULL;
+    nss->h = NULL;
+}
+
+/* Release the built-in namespaces' state (handles closed already). */
+static void free_static_ns(void)
+{
+    for (size_t i = 0; s.ns && i < s.ns_count; i++) {
+        free(s.ns[i].written);
     }
-    if (since < s_wlog_floor || since > s_wlog_stamp) {
+    free(s.ns);
+    s.ns = NULL;
+}
+
+static void note_write_locked(ns_state_t *nss, const espos_cfg_key_t *key)
+{
+    ++s_wlog_stamp;
+    if (!nss) {
+        s_reset_stamp = s_wlog_stamp;
+        return;
+    }
+    nss->written[key - nss->desc->keys] = s_wlog_stamp;
+}
+
+/* ESP_OK: not written since. ESP_ERR_INVALID_STATE: written since.
+ * ESP_ERR_INVALID_VERSION: `since` is no stamp the store has handed out, so
+ * it cannot tell. */
+static esp_err_t written_since_locked(const ns_state_t *nss, const espos_cfg_key_t *key, uint32_t since)
+{
+    if (since > s_wlog_stamp) {
         return ESP_ERR_INVALID_VERSION;
+    }
+    if (s_reset_stamp > since || nss->written[key - nss->desc->keys] > since) {
+        return ESP_ERR_INVALID_STATE;
     }
     return ESP_OK;
 }
@@ -582,7 +603,7 @@ static esp_err_t store_locked(ns_state_t *nss, const espos_cfg_key_t *key, const
     }
     err = s.be->commit(s.be_ctx, nss->h);
     if (err == ESP_OK) {
-        note_write_locked(key);
+        note_write_locked(nss, key);
     }
     return err;
 }
@@ -641,7 +662,7 @@ static esp_err_t reset_locked(ns_state_t *nss, const espos_cfg_key_t *key, bool 
     if (err != ESP_OK) {
         *changed = false;
     } else {
-        note_write_locked(key);
+        note_write_locked(nss, key);
     }
     return err;
 }
@@ -897,8 +918,7 @@ static esp_err_t open_all_locked(void)
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "cannot open runtime namespace '%s': %s", s.rt[i].desc->name,
                      esp_err_to_name(err));
-            s.rt[i].desc = NULL;
-            s.rt[i].h = NULL;
+            ns_slot_clear(&s.rt[i]);
             s.generation++;
         }
     }
@@ -947,13 +967,16 @@ esp_err_t espos_config_init(const espos_config_backend_t *backend, void *backend
     }
     for (size_t i = 0; i < s.ns_count; i++) {
         s.ns[i].desc = &espos_cfg_namespaces[i];
+        if (ns_stamps_alloc(&s.ns[i]) != ESP_OK) {
+            free_static_ns();
+            return ESP_ERR_NO_MEM;
+        }
     }
     bool reset = false;
     esp_err_t err = s.be->init(s.be_ctx, &reset);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "backend init failed: %s", esp_err_to_name(err));
-        free(s.ns);
-        s.ns = NULL;
+        free_static_ns();
         return err;
     }
     s.storage_reset = reset;
@@ -974,8 +997,7 @@ esp_err_t espos_config_init(const espos_config_backend_t *backend, void *backend
     }
     cfg_unlock();
     if (err != ESP_OK) {
-        free(s.ns);
-        s.ns = NULL;
+        free_static_ns();
         return err;
     }
     ESP_LOGI(TAG, "ready: %u namespace(s), schema %s", (unsigned)s.ns_count, espos_cfg_schema_etag);
@@ -990,8 +1012,7 @@ void espos_config_deinit(void)
     cfg_lock();
     close_all_locked();
     s.inited = false;
-    free(s.ns);
-    s.ns = NULL;
+    free_static_ns();
     s.ns_count = 0;
     s.migration_count = 0;
     memset(s.subs, 0, sizeof(s.subs));
@@ -999,7 +1020,9 @@ void espos_config_deinit(void)
      * to nodes that are torn down with the graph, and a stale entry would let
      * the next espos_config_init() open a namespace for a freed ParamSet. A
      * node re-registers when it is built again. */
-    memset(s.rt, 0, sizeof(s.rt));
+    for (size_t i = 0; i < CONFIG_ESPOS_CONFIG_MAX_RUNTIME_NS; i++) {
+        ns_slot_clear(&s.rt[i]);
+    }
     s.generation++;
     cfg_unlock();
 }
@@ -1015,7 +1038,7 @@ esp_err_t espos_config_factory_reset(void)
         return ESP_ERR_INVALID_STATE;
     }
     cfg_lock();
-    note_write_locked(NULL);
+    note_write_locked(NULL, NULL);
     close_all_locked();
     esp_err_t err = s.be->erase_storage(s.be_ctx);
     if (err == ESP_OK) {
@@ -1035,8 +1058,7 @@ esp_err_t espos_config_factory_reset(void)
          * espos_config_init() (or deinit) does not leak. */
         ESP_LOGE(TAG, "factory reset left the store unusable: %s", esp_err_to_name(err));
         s.inited = false;
-        free(s.ns);
-        s.ns = NULL;
+        free_static_ns();
         s.ns_count = 0;
     }
     cfg_unlock();
@@ -1192,10 +1214,16 @@ esp_err_t espos_config_register_ns(const espos_cfg_ns_t *ns)
     }
     slot->desc = ns;
     slot->h = NULL;
+    if (ns_stamps_alloc(slot) != ESP_OK) {
+        slot->desc = NULL;
+        cfg_unlock();
+        flow_config_alarm("no memory for namespace '%s'", ns->name);
+        return ESP_ERR_NO_MEM;
+    }
     if (s.inited) {
         err = s.be->open(s.be_ctx, ns->name, &slot->h);
         if (err != ESP_OK) {
-            slot->desc = NULL;
+            ns_slot_clear(slot);
             cfg_unlock();
             flow_config_alarm("cannot open namespace '%s': %s", ns->name, esp_err_to_name(err));
             return err;
@@ -1228,8 +1256,7 @@ esp_err_t espos_config_unregister_ns(const char *ns)
             if (s.rt[i].h) {
                 s.be->close(s.be_ctx, s.rt[i].h);
             }
-            s.rt[i].desc = NULL;
-            s.rt[i].h = NULL;
+            ns_slot_clear(&s.rt[i]);
             s.generation++;
             err = ESP_OK;
             break;
@@ -1520,7 +1547,7 @@ esp_err_t espos_config_set_i32_unless_written(const char *ns, const char *key, u
     }
     bool changed = false;
     cfg_lock();
-    const esp_err_t since_err = written_since_locked(kd, since);
+    const esp_err_t since_err = written_since_locked(nss, kd, since);
     if (since_err == ESP_OK) {
         err = write_locked(nss, kd, &val, &changed);
         *swapped = err == ESP_OK;
