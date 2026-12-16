@@ -188,3 +188,15 @@ TEST_CASE("all of 5 GHz runs once, then the cheap scan again", "[band]")
     espos_wifi_band_on_scan(NULL, ESPOS_WIFI_BAND_SCAN_LAST, false); /* no crash */
     espos_wifi_band_on_scan_start(NULL, ESPOS_WIFI_BAND_SCAN_ALL);
 }
+
+TEST_CASE("another network starts without the old one's misses", "[band]")
+{
+    espos_wifi_band_t b = { .base_s = 300, .misses = ESPOS_WIFI_BAND_MISSES_BEFORE_ALL };
+    /* a 2.4 GHz join keeps them on the same network */
+    espos_wifi_band_on_join(&b, 6);
+    TEST_ASSERT_EQUAL_UINT8(2, b.misses);
+    espos_wifi_band_on_new_network(&b);
+    TEST_ASSERT_EQUAL_UINT8(0, b.misses);
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_BAND_SCAN_LAST, espos_wifi_band_scope(&b, true, 0));
+    espos_wifi_band_on_new_network(NULL); /* no crash */
+}

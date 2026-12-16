@@ -157,6 +157,13 @@ void espos_wifi_band_on_move(espos_wifi_band_t *b)
     }
 }
 
+void espos_wifi_band_on_new_network(espos_wifi_band_t *b)
+{
+    if (b) {
+        b->misses = 0;
+    }
+}
+
 void espos_wifi_band_on_join(espos_wifi_band_t *b, uint8_t channel)
 {
     if (!b) {

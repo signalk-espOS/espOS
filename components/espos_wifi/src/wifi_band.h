@@ -66,6 +66,9 @@ void espos_wifi_band_on_move(espos_wifi_band_t *b);
  * take the station is not retried every few minutes; one that ends on 5 GHz
  * resets it. */
 void espos_wifi_band_on_join(espos_wifi_band_t *b, uint8_t channel);
+/* The station joined another network than before: misses counted against the
+ * old network's 5 GHz APs say nothing about the new one's. */
+void espos_wifi_band_on_new_network(espos_wifi_band_t *b);
 
 /* The bit of a 5 GHz channel in IDF's scan bitmap, 0 for a channel it has
  * none for (2.4 GHz, 6 GHz numbers outside the 5 GHz raster). */

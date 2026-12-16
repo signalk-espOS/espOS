@@ -238,6 +238,8 @@ static void scanq_reset(void)
 static RTC_NOINIT_ATTR espos_wifi_last_ap_t s_last_5g;
 /* Owned by the default event loop, as the hold is. */
 static espos_wifi_band_t s_band = { .base_s = CONFIG_ESPOS_WIFI_BAND_RETURN_S };
+/* The network s_band's misses were counted on (event loop only). */
+static char s_band_ssid[33];
 static esp_timer_handle_t s_band_timer;
 static const char s_band_base[] = "ESPOS_WIFI_BAND";
 /* Channel of the current association, and whether the operator pinned its
@@ -974,6 +976,10 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         atomic_store(&s_assoc_pinned, atomic_load(&s_attempt_pinned));
         if (atomic_exchange(&s_band_moved, false)) {
             espos_wifi_band_on_move(&s_band);
+        }
+        if (strcmp(s_band_ssid, link.ssid) != 0) {
+            espos_wifi_band_on_new_network(&s_band);
+            memcpy(s_band_ssid, link.ssid, sizeof(s_band_ssid));
         }
         espos_wifi_band_on_join(&s_band, e->channel);
 #endif
