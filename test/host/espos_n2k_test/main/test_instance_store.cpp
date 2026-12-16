@@ -24,6 +24,7 @@ struct Store {
     bool write_fails[kInstanceKeyCount] = { false, false };
     int writes = 0;
     bool edited = false;
+    bool unknown = false;
 
     uint32_t stamp() const { return clock; }
 
@@ -73,7 +74,7 @@ struct Store {
                           *v = value[k];
                           return read_fails ? ESP_FAIL : ESP_OK;
                       },
-                      err, &edited);
+                      err, &edited, &unknown);
     }
 };
 
@@ -240,6 +241,7 @@ TEST_CASE("a lost write history with a changed value drops the bus change", "[in
     st.forget();
     TEST_ASSERT_TRUE(st.save(s));
     TEST_ASSERT_TRUE(st.edited);
+    TEST_ASSERT_FALSE(st.unknown);
     TEST_ASSERT_EQUAL(9, st.value[kDeviceInstanceKey]);
 }
 
@@ -253,6 +255,7 @@ TEST_CASE("a value read after the bus change says nothing about before", "[insta
     st.load(s, kDeviceInstanceKey);
     TEST_ASSERT_TRUE(st.save(s));
     TEST_ASSERT_TRUE(st.edited);
+    TEST_ASSERT_FALSE(st.unknown);
     TEST_ASSERT_EQUAL(9, st.value[kDeviceInstanceKey]);
 }
 
@@ -327,4 +330,18 @@ TEST_CASE("a value already stored is saved without harm", "[instances]")
     TEST_ASSERT_TRUE(st.save(s));
     TEST_ASSERT_EQUAL(7, st.value[kDeviceInstanceKey]);
     TEST_ASSERT_FALSE(s.pending());
+}
+
+TEST_CASE("a lost write history without a value read first is reported", "[instances]")
+{
+    // Nothing was read before the bus change and the log cannot reach
+    // back: the setting is kept, and the caller is told why.
+    Store st;
+    InstanceStore s;
+    s.changed(kDeviceInstanceKey, 8, st.stamp());
+    st.forget();
+    TEST_ASSERT_TRUE(st.save(s));
+    TEST_ASSERT_TRUE(st.edited);
+    TEST_ASSERT_TRUE(st.unknown);
+    TEST_ASSERT_EQUAL(0, st.writes);
 }

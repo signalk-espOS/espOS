@@ -248,7 +248,7 @@ void Node::Impl::bus_changed(detail::InstanceKey key, int32_t value,
 // failed save is tried again.
 void Node::Impl::store_instances(bool log) {
   esp_err_t err = ESP_OK;
-  bool edited = false;
+  bool edited = false, unknown = false;
   const bool done = instances.save(
       [&](detail::InstanceKey k, uint32_t since, int32_t v, bool* swapped) {
         return espos_config_set_i32_unless_written(kNs, instance_key_name(k),
@@ -258,14 +258,21 @@ void Node::Impl::store_instances(bool log) {
         *stamp = espos_config_write_stamp();
         return espos_config_get_i32(kNs, instance_key_name(k), v);
       },
-      &err, &edited);
+      &err, &edited, &unknown);
   if (edited) {
     // A change made in the settings while the MFD set the instance counts
-    // as the newer one. Say so: the MFD's choice is gone and is set again
-    // there, if it was the one meant.
-    ESP_LOGW(kTag,
-             "instance set on the bus not saved: the setting was changed "
-             "meanwhile and wins");
+    // as the newer one, and so does a setting the store could not compare.
+    // Say so: the MFD's choice is gone and is set again there, if it was
+    // the one meant.
+    if (unknown) {
+      ESP_LOGW(kTag,
+               "instance set on the bus not saved: the setting could not be "
+               "read when it changed, and may have been edited since");
+    } else {
+      ESP_LOGW(kTag,
+               "instance set on the bus not saved: the setting was changed "
+               "meanwhile and wins");
+    }
     // The edit's own notification may not have come yet: apply it now.
     settings_changed.store(true);
   }
