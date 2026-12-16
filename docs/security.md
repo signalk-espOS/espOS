@@ -76,17 +76,15 @@ setup network too (an events stream opened before stays open until it
 disconnects),
 and while it cannot read `httpd.allowed_hosts` it trusts none of the
 names in it. The N2K node keeps the instances the bus has, and
-provisioning uses a fresh PoP for that boot without saving it. What is
-not covered is a change made while reads fail:
+provisioning uses a fresh PoP for that boot without saving it. An
+instance an MFD set is saved only if nobody wrote that setting after the
+bus changed it (`espos_config_set_i32_unless_written()`), so a person's
+edit wins even when the store could not tell them apart by value.
 
-* A write of a setting's default value over a value that cannot be read
-  notifies no one (see above), so the components keep what they had.
-* An NMEA 2000 instance an MFD set while reads failed can, in a narrow
-  window, be saved over an instance a person set to its default at the
-  same time.
-
-Both need a failing store and a settings change at the same moment.
-Change the setting again, or reboot, once the store reads.
+What is not covered: a write of a setting's default value over a value
+that cannot be read notifies no one (see above), so the components keep
+what they had. Change the setting again, or reboot, once the store
+reads.
 
 ## REST authentication
 

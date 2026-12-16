@@ -492,6 +492,45 @@ static esp_err_t value_equals_effective(const espos_cfg_ns_t *nd, const espos_cf
     return err;
 }
 
+/* The last writes, by key, so a caller can ask whether a key was written
+ * since a point in the store's write order (espos_config_write_stamp()).
+ * A value cannot tell: a write of the value already there, or of the
+ * default over a value that cannot be read, leaves no trace in it. Under
+ * the lock. key NULL stands for every key (factory reset). Writes that
+ * fell out of the log count as writes to every key: s_wlog_floor is the
+ * newest stamp no longer in it. */
+#define WRITE_LOG_LEN 32
+static struct {
+    const espos_cfg_key_t *key;
+    uint32_t stamp;
+} s_wlog[WRITE_LOG_LEN];
+static size_t s_wlog_pos;
+static uint32_t s_wlog_stamp;
+static uint32_t s_wlog_floor;
+
+static void note_write_locked(const espos_cfg_key_t *key)
+{
+    if (s_wlog[s_wlog_pos].stamp) {
+        s_wlog_floor = s_wlog[s_wlog_pos].stamp;
+    }
+    s_wlog[s_wlog_pos].key = key;
+    s_wlog[s_wlog_pos].stamp = ++s_wlog_stamp;
+    s_wlog_pos = (s_wlog_pos + 1) % WRITE_LOG_LEN;
+}
+
+static bool written_since_locked(const espos_cfg_key_t *key, uint32_t since)
+{
+    if (since < s_wlog_floor || since > s_wlog_stamp) {
+        return true;
+    }
+    for (size_t i = 0; i < WRITE_LOG_LEN; i++) {
+        if (s_wlog[i].stamp > since && (s_wlog[i].key == key || !s_wlog[i].key)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* Store one validated value and commit it. Lock held. */
 static esp_err_t store_locked(ns_state_t *nss, const espos_cfg_key_t *key, const espos_cfg_value_t *val)
 {
@@ -528,7 +567,11 @@ static esp_err_t store_locked(ns_state_t *nss, const espos_cfg_key_t *key, const
     if (err != ESP_OK) {
         return err;
     }
-    return s.be->commit(s.be_ctx, nss->h);
+    err = s.be->commit(s.be_ctx, nss->h);
+    if (err == ESP_OK) {
+        note_write_locked(key);
+    }
+    return err;
 }
 
 /* Write one validated value. Lock held. *changed reports effective change. */
@@ -584,6 +627,8 @@ static esp_err_t reset_locked(ns_state_t *nss, const espos_cfg_key_t *key, bool 
     }
     if (err != ESP_OK) {
         *changed = false;
+    } else {
+        note_write_locked(key);
     }
     return err;
 }
@@ -957,6 +1002,7 @@ esp_err_t espos_config_factory_reset(void)
         return ESP_ERR_INVALID_STATE;
     }
     cfg_lock();
+    note_write_locked(NULL);
     close_all_locked();
     esp_err_t err = s.be->erase_storage(s.be_ctx);
     if (err == ESP_OK) {
@@ -1421,8 +1467,19 @@ esp_err_t espos_config_set_i32(const char *ns, const char *key, int32_t v)
     return set_value(ns, key, &val);
 }
 
-esp_err_t espos_config_set_i32_if(const char *ns, const char *key, int32_t expected, int32_t v,
-                                  bool *swapped)
+uint32_t espos_config_write_stamp(void)
+{
+    if (!s.lock) {
+        return 0;
+    }
+    cfg_lock();
+    uint32_t stamp = s_wlog_stamp;
+    cfg_unlock();
+    return stamp;
+}
+
+esp_err_t espos_config_set_i32_unless_written(const char *ns, const char *key, uint32_t since, int32_t v,
+                                              bool *swapped)
 {
     if (!swapped) {
         return ESP_ERR_INVALID_ARG;
@@ -1450,14 +1507,9 @@ esp_err_t espos_config_set_i32_if(const char *ns, const char *key, int32_t expec
     }
     bool changed = false;
     cfg_lock();
-    espos_cfg_value_t cur;
-    err = espos_config_read_effective(nss->desc, kd, &cur, NULL, NULL, NULL, NULL);
-    /* The value just read decides the change: a second read could fail
-     * and pass for the default. */
-    if (err == ESP_OK && cur.v.i == expected) {
-        err = store_locked(nss, kd, &val);
+    if (!written_since_locked(kd, since)) {
+        err = write_locked(nss, kd, &val, &changed);
         *swapped = err == ESP_OK;
-        changed = *swapped && v != expected;
     }
     cfg_unlock();
     if (err == ESP_OK && changed) {

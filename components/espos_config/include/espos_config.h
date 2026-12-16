@@ -126,13 +126,19 @@ esp_err_t espos_config_set_float(const char *ns, const char *key, float v);
 esp_err_t espos_config_set_str(const char *ns, const char *key, const char *v);
 esp_err_t espos_config_set_blob(const char *ns, const char *key, const void *buf, size_t len);
 
-/** Writes v only while the key still reads `expected`, under the store's
- * lock, so a value someone else wrote after the caller read it is never
- * replaced. *swapped says whether it was written. Validation and callbacks as
- * for espos_config_set_i32(); a failed read is returned and nothing is
- * written. */
-esp_err_t espos_config_set_i32_if(const char *ns, const char *key, int32_t expected, int32_t v,
-                                  bool *swapped);
+/** A point in the store's write order, for espos_config_set_i32_unless_written().
+ * 0 before init. */
+uint32_t espos_config_write_stamp(void);
+
+/** Writes v only if nobody wrote the key since `since` (a stamp from
+ * espos_config_write_stamp()), under the store's lock: a set, a reset, an
+ * import or a factory reset after the stamp wins, whatever value it wrote,
+ * even one equal to what was there or one written while reads failed.
+ * *swapped says whether it was written. The store remembers its last 32
+ * writes; a stamp older than that counts as written over. Validation and
+ * callbacks as for espos_config_set_i32(). */
+esp_err_t espos_config_set_i32_unless_written(const char *ns, const char *key, uint32_t since, int32_t v,
+                                              bool *swapped);
 
 /** Erase a key so it reads its default again. */
 esp_err_t espos_config_reset_key(const char *ns, const char *key);

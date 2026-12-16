@@ -210,13 +210,11 @@ void Node::Impl::apply_settings() {
   bool unread = false;
   if (espos_config_get_i32(kNs, ESPOS_CFG_N2K_DEVICE_INSTANCE, &v) == ESP_OK) {
     di = v;
-    instances.loaded(detail::kDeviceInstanceKey, v);
   } else {
     unread = true;
   }
   if (espos_config_get_i32(kNs, ESPOS_CFG_N2K_SYSTEM_INSTANCE, &v) == ESP_OK) {
     si = v;
-    instances.loaded(detail::kSystemInstanceKey, v);
   } else {
     unread = true;
   }
@@ -256,8 +254,9 @@ void Node::Impl::store_instances(bool log) {
   esp_err_t err = ESP_OK;
   bool edited = false;
   const bool done = instances.save(
-      [&](detail::InstanceKey k, int32_t expected, int32_t v, bool* swapped) {
-        return espos_config_set_i32_if(kNs, key_name(k), expected, v, swapped);
+      [&](detail::InstanceKey k, uint32_t since, int32_t v, bool* swapped) {
+        return espos_config_set_i32_unless_written(kNs, key_name(k), since, v,
+                                                   swapped);
       },
       &err, &edited);
   // The edit's own notification may not have come yet: apply it now.
@@ -285,6 +284,9 @@ void Node::Impl::loop() {
   uint32_t dropped_seen = 0;
 
   for (;;) {
+    // Before the bus is read: an edit written after this is newer than any
+    // instance an MFD sets in this pass, and wins over it.
+    const uint32_t stamp = espos_config_write_stamp();
     // Also opens the bus: until it is open, ParseMessages() retries Open().
     bus.ParseMessages();
     if (!bus.IsOpen()) {
@@ -317,9 +319,11 @@ void Node::Impl::loop() {
       publish_state();
       if (device_instance.load() != di || system_instance.load() != si) {
         if (device_instance.load() != di)
-          instances.changed(detail::kDeviceInstanceKey, device_instance.load());
+          instances.changed(detail::kDeviceInstanceKey, device_instance.load(),
+                            stamp);
         if (system_instance.load() != si)
-          instances.changed(detail::kSystemInstanceKey, system_instance.load());
+          instances.changed(detail::kSystemInstanceKey, system_instance.load(),
+                            stamp);
         store_instances(true);
         ESP_LOGI(kTag, "device instance %u, system instance %u",
                  (unsigned)device_instance.load(),
