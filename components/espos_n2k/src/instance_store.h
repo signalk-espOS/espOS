@@ -39,8 +39,8 @@ class InstanceStore {
     value_[key] = value;
     since_[key] = stamp;
     pending_[key] = true;
-    // What the store held before this change, kept with it: a later
-    // loaded() reads a store the change may already be racing with.
+    // What the store held when the bus changed, kept with the change: a
+    // later loaded() must not replace it.
     base_[key] = stored_[key];
     base_at_[key] = stored_at_[key];
     base_known_[key] = stored_known_[key];

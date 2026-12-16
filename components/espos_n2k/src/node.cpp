@@ -122,6 +122,7 @@ class Node::Impl : public tNMEA2000::tMsgHandler {
   void loop();
   void apply_settings();
   void store_instances(bool log);
+  void bus_changed(detail::InstanceKey key, int32_t value, uint32_t stamp);
   void publish_state();
   esp_err_t undo_start(esp_err_t err);
 
@@ -174,6 +175,11 @@ esp_err_t Node::Impl::undo_start(esp_err_t err) {
   return err;
 }
 
+static const char* instance_key_name(detail::InstanceKey k) {
+  return k == detail::kDeviceInstanceKey ? ESPOS_CFG_N2K_DEVICE_INSTANCE
+                                         : ESPOS_CFG_N2K_SYSTEM_INSTANCE;
+}
+
 void Node::Impl::task(void* arg) { static_cast<Impl*>(arg)->loop(); }
 
 // On the writer's task: only note it, the node task applies it. Which of an
@@ -192,28 +198,17 @@ void Node::Impl::apply_settings() {
   // A setting that cannot be read keeps what the bus has: its default would
   // look like a change and be saved over the stored instance.
   int32_t di = cur.GetDeviceInstance(), si = cur.GetSystemInstance();
-  // InstanceStore compares a refused save against these values, so they
-  // count only as the store's value at `stamp` if nothing was written
-  // between the stamp and the reads.
-  const uint32_t stamp = espos_config_write_stamp();
-  int32_t dv = 0, sv = 0;
-  const bool dok =
-      espos_config_get_i32(kNs, ESPOS_CFG_N2K_DEVICE_INSTANCE, &dv) == ESP_OK;
-  const bool sok =
-      espos_config_get_i32(kNs, ESPOS_CFG_N2K_SYSTEM_INSTANCE, &sv) == ESP_OK;
-  const bool quiet = espos_config_write_stamp() == stamp;
-  if (dok) di = dv;
-  if (sok) si = sv;
-  const bool unread = !dok || !sok;
-  if (dok && quiet) {
-    instances.loaded(detail::kDeviceInstanceKey, dv, stamp);
+  int32_t v = 0;
+  bool unread = false;
+  if (espos_config_get_i32(kNs, ESPOS_CFG_N2K_DEVICE_INSTANCE, &v) == ESP_OK) {
+    di = v;
   } else {
-    instances.unloaded(detail::kDeviceInstanceKey);
+    unread = true;
   }
-  if (sok && quiet) {
-    instances.loaded(detail::kSystemInstanceKey, sv, stamp);
+  if (espos_config_get_i32(kNs, ESPOS_CFG_N2K_SYSTEM_INSTANCE, &v) == ESP_OK) {
+    si = v;
   } else {
-    instances.unloaded(detail::kSystemInstanceKey);
+    unread = true;
   }
   // Read again later: the flag that brought us here is gone, and nothing
   // else would put the setting on the bus once the store reads again.
@@ -231,25 +226,37 @@ void Node::Impl::apply_settings() {
   publish_state();
 }
 
+// The bus set `key` to `value` in the pass that began at `stamp`. What the
+// store holds now is what it held then if nothing was written since; only
+// such a value may later stand in for a write log that no longer reaches
+// back (InstanceStore::save()).
+void Node::Impl::bus_changed(detail::InstanceKey key, int32_t value,
+                             uint32_t stamp) {
+  int32_t cur = 0;
+  if (espos_config_get_i32(kNs, instance_key_name(key), &cur) == ESP_OK &&
+      espos_config_write_stamp() == stamp) {
+    instances.loaded(key, cur, stamp);
+  } else {
+    instances.unloaded(key);
+  }
+  instances.changed(key, value, stamp);
+}
+
 // NAME -> settings: an MFD that set the instance through a group function
 // changed the library's copy, and the next boot must come up with it.
 // InstanceStore has the rules: only what the bus changed is written, and a
 // failed save is tried again.
 void Node::Impl::store_instances(bool log) {
-  const auto key_name = [](detail::InstanceKey k) {
-    return k == detail::kDeviceInstanceKey ? ESPOS_CFG_N2K_DEVICE_INSTANCE
-                                           : ESPOS_CFG_N2K_SYSTEM_INSTANCE;
-  };
   esp_err_t err = ESP_OK;
   bool edited = false;
   const bool done = instances.save(
       [&](detail::InstanceKey k, uint32_t since, int32_t v, bool* swapped) {
-        return espos_config_set_i32_unless_written(kNs, key_name(k), since, v,
-                                                   swapped);
+        return espos_config_set_i32_unless_written(kNs, instance_key_name(k),
+                                                   since, v, swapped);
       },
       [&](detail::InstanceKey k, int32_t* v, uint32_t* stamp) {
         *stamp = espos_config_write_stamp();
-        return espos_config_get_i32(kNs, key_name(k), v);
+        return espos_config_get_i32(kNs, instance_key_name(k), v);
       },
       &err, &edited);
   if (edited) {
@@ -320,11 +327,11 @@ void Node::Impl::loop() {
       publish_state();
       if (device_instance.load() != di || system_instance.load() != si) {
         if (device_instance.load() != di)
-          instances.changed(detail::kDeviceInstanceKey, device_instance.load(),
-                            stamp);
+          bus_changed(detail::kDeviceInstanceKey, device_instance.load(),
+                      stamp);
         if (system_instance.load() != si)
-          instances.changed(detail::kSystemInstanceKey, system_instance.load(),
-                            stamp);
+          bus_changed(detail::kSystemInstanceKey, system_instance.load(),
+                      stamp);
         store_instances(true);
         ESP_LOGI(kTag, "device instance %u, system instance %u",
                  (unsigned)device_instance.load(),
