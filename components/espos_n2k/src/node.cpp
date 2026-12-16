@@ -21,6 +21,7 @@
 
 #include "NMEA2000.h"
 #include "bus_pair.h"
+#include "instance_store.h"
 #include "listener_table.h"
 #include "node_identity.h"
 
@@ -120,8 +121,7 @@ class Node::Impl : public tNMEA2000::tMsgHandler {
   static void on_config(const char* ns, const char* key, void* arg);
   void loop();
   void apply_settings();
-  bool store_instances(bool log);
-  bool store_instance(const char* key, int32_t value, bool log);
+  void store_instances(bool log);
   void publish_state();
   esp_err_t undo_start(esp_err_t err);
 
@@ -148,9 +148,8 @@ class Node::Impl : public tNMEA2000::tMsgHandler {
   std::atomic<uint8_t> device_instance{0};
   std::atomic<uint8_t> system_instance{0};
   std::atomic<uint32_t> frames_dropped{0};
-  // Node task only: an instance change whose save failed, retried until
-  // the store reads again.
-  bool store_pending = false;
+  // Node task only: instance changes from the bus not saved yet.
+  detail::InstanceStore instances;
   TickType_t store_retry_at = 0;
 };
 
@@ -188,6 +187,8 @@ void Node::Impl::apply_settings() {
   int32_t di = 0, si = 0;
   espos_config_get_i32(kNs, ESPOS_CFG_N2K_DEVICE_INSTANCE, &di);
   espos_config_get_i32(kNs, ESPOS_CFG_N2K_SYSTEM_INSTANCE, &si);
+  di = instances.effective(detail::kDeviceInstanceKey, di);
+  si = instances.effective(detail::kSystemInstanceKey, si);
   const tNMEA2000::tDeviceInformation cur = bus.GetDeviceInformation();
   if (cur.GetDeviceInstance() == di && cur.GetSystemInstance() == si) return;
   const auto inst = static_cast<uint8_t>(di);
@@ -198,27 +199,26 @@ void Node::Impl::apply_settings() {
 
 // NAME -> settings: an MFD that set the instance through a group function
 // changed the library's copy, and the next boot must come up with it.
-// A setting that cannot be read is not written: the library may hold the
-// default it got from that failed read at start, and writing it back would
-// replace the stored instance for good. The loop tries again later.
-bool Node::Impl::store_instances(bool log) {
-  const tNMEA2000::tDeviceInformation di = bus.GetDeviceInformation();
-  const bool d = store_instance(ESPOS_CFG_N2K_DEVICE_INSTANCE,
-                                di.GetDeviceInstance(), log);
-  const bool s = store_instance(ESPOS_CFG_N2K_SYSTEM_INSTANCE,
-                                di.GetSystemInstance(), log);
-  return d && s;
-}
-
-bool Node::Impl::store_instance(const char* key, int32_t value, bool log) {
-  int32_t cur = -1;
-  esp_err_t err = espos_config_get_i32(kNs, key, &cur);
-  if (err == ESP_OK && cur != value)
-    err = espos_config_set_i32(kNs, key, value);
-  if (err != ESP_OK && log) {
-    ESP_LOGW(kTag, "%s not saved (%s); retrying", key, esp_err_to_name(err));
+// InstanceStore has the rules: only what the bus changed is written, and a
+// failed save is tried again.
+void Node::Impl::store_instances(bool log) {
+  const auto key_name = [](detail::InstanceKey k) {
+    return k == detail::kDeviceInstanceKey ? ESPOS_CFG_N2K_DEVICE_INSTANCE
+                                           : ESPOS_CFG_N2K_SYSTEM_INSTANCE;
+  };
+  esp_err_t err = ESP_OK;
+  const bool done = instances.save(
+      [&](detail::InstanceKey k, int32_t* v) {
+        return espos_config_get_i32(kNs, key_name(k), v);
+      },
+      [&](detail::InstanceKey k, int32_t v) {
+        return espos_config_set_i32(kNs, key_name(k), v);
+      },
+      &err);
+  if (!done && log) {
+    ESP_LOGW(kTag, "instance not saved (%s); retrying", esp_err_to_name(err));
   }
-  return err == ESP_OK;
+  store_retry_at = xTaskGetTickCount() + kStoreRetryTicks;
 }
 
 void Node::Impl::publish_state() {
@@ -268,18 +268,20 @@ void Node::Impl::loop() {
       const uint8_t di = device_instance.load(), si = system_instance.load();
       publish_state();
       if (device_instance.load() != di || system_instance.load() != si) {
-        store_pending = !store_instances(true);
-        store_retry_at = xTaskGetTickCount() + kStoreRetryTicks;
+        if (device_instance.load() != di)
+          instances.changed(detail::kDeviceInstanceKey, device_instance.load());
+        if (system_instance.load() != si)
+          instances.changed(detail::kSystemInstanceKey, system_instance.load());
+        store_instances(true);
         ESP_LOGI(kTag, "device instance %u, system instance %u",
                  (unsigned)device_instance.load(),
                  (unsigned)system_instance.load());
       }
     }
 
-    if (store_pending &&
+    if (instances.pending() &&
         static_cast<int32_t>(xTaskGetTickCount() - store_retry_at) >= 0) {
-      store_pending = !store_instances(false);
-      store_retry_at = xTaskGetTickCount() + kStoreRetryTicks;
+      store_instances(false);
     }
 
     const uint8_t src = bus.GetN2kSource();
