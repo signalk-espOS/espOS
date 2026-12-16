@@ -118,3 +118,19 @@ TEST_CASE("a value already stored is not written again", "[instances]")
     TEST_ASSERT_EQUAL(0, st.writes);
     TEST_ASSERT_FALSE(s.pending());
 }
+
+TEST_CASE("a person's edit beats a pending change from the bus", "[instances]")
+{
+    // The MFD's 8 could not be saved; then someone sets 9 in the web UI.
+    Store st;
+    InstanceStore s;
+    st.read_fails[kDeviceInstanceKey] = true;
+    s.changed(kDeviceInstanceKey, 8);
+    TEST_ASSERT_FALSE(st.save(s));
+    st.read_fails[kDeviceInstanceKey] = false;
+    st.value[kDeviceInstanceKey] = 9;
+    s.drop(kDeviceInstanceKey);
+    TEST_ASSERT_EQUAL(9, s.effective(kDeviceInstanceKey, st.value[kDeviceInstanceKey]));
+    TEST_ASSERT_TRUE(st.save(s));
+    TEST_ASSERT_EQUAL(9, st.value[kDeviceInstanceKey]);
+}
