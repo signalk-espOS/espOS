@@ -569,6 +569,11 @@ static espos_wifi_last_ap_t s_band_probe;
 /* Its scope and, unless that is the remembered channel, its channels. */
 static espos_wifi_band_scope_t s_band_scope;
 static uint32_t s_band_bitmap;
+/* What the scan in flight looks for: copied by the drainer as the scan
+ * starts, read on the event loop at its end. A later check may rewrite the
+ * ones above meanwhile (its scan then does not start, band_running()). */
+static espos_wifi_last_ap_t s_band_run_probe;
+static espos_wifi_band_scope_t s_band_run_scope;
 
 static void band_stop(void)
 {
@@ -753,9 +758,9 @@ static void band_neighbor_report(const wifi_event_neighbor_report_t *r)
  * whose result is the one to act on. */
 static void band_scan_done(bool ok, uint32_t gen, bool newer)
 {
-    const char *ssid = s_band_probe.ssid;
-    uint8_t ch = s_band_probe.channel;
-    espos_wifi_band_scope_t scope = s_band_scope;
+    const char *ssid = s_band_run_probe.ssid;
+    uint8_t ch = s_band_run_probe.channel;
+    espos_wifi_band_scope_t scope = s_band_run_scope;
     wifi_ap_record_t best = { 0 };
     bool found = false;
     /* The floor p_connect() sets: with a password, no open or WEP AP. One
@@ -841,9 +846,11 @@ static void band_scan_done(bool ok, uint32_t gen, bool newer)
  * after the remembered channel stayed empty. */
 static esp_err_t d_band_scan(void)
 {
+    s_band_run_probe = s_band_probe;
+    s_band_run_scope = s_band_scope;
     wifi_scan_config_t sc = { 0 };
-    sc.ssid = (uint8_t *)s_band_probe.ssid;
-    sc.channel = s_band_probe.channel;
+    sc.ssid = (uint8_t *)s_band_run_probe.ssid;
+    sc.channel = s_band_run_probe.channel;
     if (sc.channel == 0) {
         /* channel 0 scans by bitmap; bit 0 of the 2.4 GHz map skips that band */
         sc.channel_bitmap.ghz_2_channels = 1;

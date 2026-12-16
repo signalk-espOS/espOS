@@ -97,7 +97,7 @@ TEST_CASE("the 5 GHz scan bitmap follows IDF's channel bits", "[band]")
 
 TEST_CASE("a neighbor report gives its 5 GHz channels", "[band]")
 {
-    /* the issue's network: 2.4 GHz on 11, 5 GHz moved to 161, another AP on 36 */
+    /* a report lists the AP's own 2.4 GHz BSS beside the 5 GHz ones */
     const uint8_t rep[] = { 7, NR(81, 11), NR(125, 161), NR(115, 36) };
     TEST_ASSERT_EQUAL_HEX32(espos_wifi_band_5g_bit(161) | espos_wifi_band_5g_bit(36),
                             espos_wifi_band_neighbors_5g(rep, sizeof(rep)));
@@ -141,7 +141,7 @@ TEST_CASE("the neighbor report wins, else the last channel", "[band]")
 
 TEST_CASE("two checks with nothing to move to, then all of 5 GHz", "[band]")
 {
-    /* the issue: the AP moved from 149 to 161 and sends no report */
+    /* an AP that changed channel and sends no report is found by the fallback */
     espos_wifi_band_t b = { .base_s = 300 };
     espos_wifi_band_on_scan(&b, ESPOS_WIFI_BAND_SCAN_LAST, false);
     TEST_ASSERT_EQUAL(ESPOS_WIFI_BAND_SCAN_LAST, espos_wifi_band_scope(&b, true, 0));

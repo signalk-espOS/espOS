@@ -135,8 +135,9 @@ DFS channel, which is scanned passively):
    access points choose their own channel (UniFi, Omada and most
    controller-managed ones) move channels without telling the station; the
    report says where they went. The access point has about a second to
-   answer. `CONFIG_ESPOS_WIFI_BAND_NEIGHBOR_REPORT` (on by default) turns
-   this off, and with it IDF's 802.11k code in the image. To get the answer,
+   answer. Turning `CONFIG_ESPOS_WIFI_BAND_NEIGHBOR_REPORT` off (it is on by
+   default) leaves the report out, and with it IDF's 802.11k code in the
+   image. To get the answer,
    the station tells the access point at every join that it takes radio
    measurements, and IDF then answers beacon measurement requests with scans
    of its own. Controllers that ask clients for those (for location, or for
