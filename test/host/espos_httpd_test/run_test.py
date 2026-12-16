@@ -863,6 +863,17 @@ class AuthTests(unittest.TestCase):
             data, took = self.read_until_closed(s, 5)
         self.assertTrue(data.startswith(b"HTTP/1.1 415"), data[:64])
         self.assertLess(took, 1)
+        # nor a logout, whose body is never used
+        with socket.create_connection(("127.0.0.1", PORT), timeout=5) as s:
+            s.sendall(b"POST /api/v1/auth/logout HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"
+                      b"Content-Length: 100000\r\n\r\n{")
+            start = time.time()
+            st, _, _, _ = req("GET", "/api/v1/system/ping")
+            self.assertEqual(st, 200)
+            self.assertLess(time.time() - start, 1)
+            data, took = self.read_until_closed(s, 5)
+        self.assertTrue(data.startswith(b"HTTP/1.1 204"), data[:64])
+        self.assertLess(took, 1)
 
     def test_03_bearer(self):
         st, _, _, js = req("GET", "/api/v1/config", headers=self.BEARER)
@@ -2023,6 +2034,36 @@ class OtaTests(unittest.TestCase):
         js = wait_for(lambda: (lambda o: o if o["running"]["rolled_back"] else None)(self.ota()), timeout=5)
         self.assertIsNotNone(js)
         self.assertEqual(js["running"]["image_state"], "invalid")
+
+
+class AuthUnreadableAtStartTests(unittest.TestCase):
+    """An API key that cannot be read at start leaves the server up and
+    closed, not down: the retry opens it once the store reads."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.h = Harness(fresh=True, extra_env={"ESPOS_SIM_FAIL_KEY": "1"})
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.h.stop()
+
+    def test_01_closed_then_retried(self):
+        st, _, _, js = req("GET", "/api/v1/system/ping")
+        self.assertEqual(st, 200)
+        self.assertTrue(js["auth"], "a key that cannot be read may be set")
+        st, _, _, js = req("GET", "/api/v1/auth/status")
+        self.assertEqual(st, 200)
+        self.assertTrue(js["required"])
+        self.assertFalse(js["authenticated"])
+        st, _, _, js = req("GET", "/api/v1/config")
+        self.assertEqual((st, js["error"]), (503, "auth_unavailable"))
+        st, _, _, _ = req("DELETE", "/__harness/config/fail_key")
+        self.assertEqual(st, 200)
+        time.sleep(6)  # past the retry interval (RELOAD_RETRY_S in auth.c)
+        st, _, _, _ = req("GET", "/api/v1/config")
+        self.assertEqual(st, 200, "no key is set: open once it reads")
+        self.assertFalse(req("GET", "/api/v1/system/ping")[3]["auth"])
 
 
 class OtaRollbackTimeoutTests(unittest.TestCase):

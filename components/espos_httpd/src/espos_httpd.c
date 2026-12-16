@@ -284,9 +284,10 @@ esp_err_t espos_httpd_start(void)
     }
     err = espos_httpd_auth_init();
     if (err != ESP_OK) {
-        /* No API rather than an open one: without the key, no protected
-         * handler may exist. */
-        ESP_LOGE(TAG, "auth settings unreadable (%s); not serving", esp_err_to_name(err));
+        /* No API rather than an open one: without the auth state, no
+         * protected handler may exist. An unreadable key is no failure
+         * here: the API serves 503 until it reads. */
+        ESP_LOGE(TAG, "auth state not set up (%s); not serving", esp_err_to_name(err));
         espos_config_unsubscribe(config_changed, NULL);
         httpd_stop(s_server);
         s_server = NULL;

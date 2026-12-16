@@ -476,6 +476,8 @@ void app_main(void)
     if (getenv("ESPOS_TEST_FRESH")) {
         (void)nvs_flash_erase_partition("nvs");
     }
+    /* The key unreadable from the start: the server must come up closed. */
+    s_fail_key_read = getenv("ESPOS_SIM_FAIL_KEY") != NULL;
     s_faulty_nvs = *espos_config_backend_nvs();
     s_faulty_nvs.get = faulty_get;
     ESP_ERROR_CHECK(espos_config_init(&s_faulty_nvs, NULL));

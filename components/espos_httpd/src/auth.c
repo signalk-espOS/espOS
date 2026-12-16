@@ -151,8 +151,13 @@ static void unlock(void)
  * outside its own lock, so this nests no locks. A failed read of the key
  * shuts the API until a later request reads it (s_reload, see decide()):
  * the key may have just been replaced, so neither the one loaded before nor
- * an empty one may let anyone in, through the portal neither. At start there is nothing loaded yet, so espos_httpd_auth_init()
- * fails instead. */
+ * an empty one may let anyone in, through the portal neither. At start the
+ * same holds: the server comes up closed and the retry opens it, so one
+ * failed read does not take the device off the network. */
+#if RECOVERY
+static void recovery_boot_check(void);
+#endif
+
 static esp_err_t load_key(void)
 {
     char key[ESPOS_HTTPD_AUTH_KEY_MAX + 1] = { 0 };
@@ -175,6 +180,11 @@ static esp_err_t load_key(void)
         }
         return err;
     }
+#if RECOVERY
+    /* Once the key is known, which is what decides whether counting
+     * applies: at start, or at the first retry that reads it. */
+    recovery_boot_check();
+#endif
     size_t n = strlen(key);
     if (n == 0) {
         ESP_LOGW(TAG, "no API key set: the REST API is open to the network (httpd.api_key)");
@@ -210,11 +220,15 @@ static void load_ttl(void)
     esp_err_t err = espos_config_get_i32(ESPOS_CFG_NS_HTTPD, ESPOS_CFG_HTTPD_SESSION_TTL_S, &ttl);
     if (err == ESP_OK) {
         espos_httpd_auth_policy_set_ttl(&s.policy, (uint32_t)ttl);
+    } else if ((uint32_t)ttl < s.policy.ttl_s) {
+        /* The unread value may be a shortened lifetime: until it reads, no
+         * session outlives the default (filled in by the getter). */
+        espos_httpd_auth_policy_set_ttl(&s.policy, (uint32_t)ttl);
     }
     bool newly = reload_mark(RELOAD_TTL, err);
     unlock();
     if (newly) {
-        ESP_LOGE(TAG, "reading httpd.session_ttl_s failed (%s); keeping the lifetime loaded before",
+        ESP_LOGE(TAG, "reading httpd.session_ttl_s failed (%s); new sessions last at most the default",
                  esp_err_to_name(err));
     }
 }
@@ -387,16 +401,9 @@ esp_err_t espos_httpd_auth_init(void)
         espos_httpd_auth_policy_init(&s.policy, &PORT, NULL, s.sessions, CONFIG_ESPOS_HTTPD_MAX_SESSIONS, 86400,
                                      AUTH_REQUIRED);
     }
-    esp_err_t err = load_key();
-    if (err != ESP_OK) {
-        return err;
-    }
+    (void)load_key(); /* a failure leaves RELOAD_KEY set: closed, retried */
     load_ttl();
     load_hosts();
-#if RECOVERY
-    /* After load_key(), which is what decides whether counting applies. */
-    recovery_boot_check();
-#endif
     return ESP_OK;
 }
 
@@ -420,7 +427,8 @@ bool espos_httpd_auth_required(void)
         return false;
     }
     lock();
-    bool r = espos_httpd_auth_policy_required(&s.policy);
+    /* A key that cannot be read may be set: a client must expect to need one. */
+    bool r = (atomic_load(&s_reload) & RELOAD_KEY) || espos_httpd_auth_policy_required(&s.policy);
     unlock();
     return r;
 }
@@ -714,11 +722,19 @@ static esp_err_t send_no_content(httpd_req_t *req)
     return httpd_resp_send(req, NULL, 0);
 }
 
+/* A public route refused before its body is read: ESP_FAIL closes the socket, as the
+ * trampoline does for protected routes. ESP_OK would leave esp_http_server
+ * to purge the rest of the body, blocking, on the one server task. */
+static esp_err_t refused_unread_body(httpd_req_t *req)
+{
+    return req->content_len > 0 ? ESP_FAIL : ESP_OK;
+}
+
 /* POST /api/v1/auth/login {"key": "..."} → 204 + Set-Cookie */
 static esp_err_t login_post(httpd_req_t *req)
 {
     if (!espos_httpd_require_json(req)) {
-        return ESP_OK;
+        return refused_unread_body(req);
     }
     retry_failed_reads();
     lock();
@@ -726,17 +742,15 @@ static esp_err_t login_post(httpd_req_t *req)
     bool required = espos_httpd_auth_policy_required(&s.policy);
     bool unreadable = atomic_load(&s_reload) & RELOAD_KEY;
     unlock();
-    if (unreadable) {
+    if (unreadable || (!configured && required)) {
         espos_httpd_drain_refused_body(req);
-        return send_verdict(req, ESPOS_HTTPD_AUTH_UNAVAILABLE);
+        send_verdict(req, unreadable ? ESPOS_HTTPD_AUTH_UNAVAILABLE : ESPOS_HTTPD_AUTH_UNCONFIGURED);
+        return refused_unread_body(req);
     }
     if (!configured) {
-        if (required) {
-            espos_httpd_drain_refused_body(req);
-            return send_verdict(req, ESPOS_HTTPD_AUTH_UNCONFIGURED);
-        }
         espos_httpd_drain_refused_body(req);
-        return espos_httpd_send_error(req, "409 Conflict", "auth_open", "no API key is configured; the API is open");
+        espos_httpd_send_error(req, "409 Conflict", "auth_open", "no API key is configured; the API is open");
+        return refused_unread_body(req);
     }
     char *body = NULL;
     size_t len = 0;
@@ -782,7 +796,7 @@ static esp_err_t login_post(httpd_req_t *req)
 static esp_err_t logout_post(httpd_req_t *req)
 {
     if (!espos_httpd_require_json(req)) {
-        return ESP_OK;
+        return refused_unread_body(req);
     }
     char sid[ESPOS_HTTPD_AUTH_SID_LEN + 1];
     size_t n = sizeof(sid);
@@ -794,7 +808,12 @@ static esp_err_t logout_post(httpd_req_t *req)
     }
     char cookie[80];
     set_cookie(req, "", 0, cookie, sizeof(cookie));
-    return send_no_content(req);
+    /* Nothing in the body is used, and logout is public: never wait for it. */
+    if (req->content_len > 0) {
+        espos_httpd_drain_refused_body(req);
+    }
+    esp_err_t err = send_no_content(req);
+    return err != ESP_OK ? err : refused_unread_body(req);
 }
 
 /* GET /api/v1/auth/status → {"required","configured","authenticated","method","recovery_s"} */
@@ -803,7 +822,7 @@ static esp_err_t status_get(httpd_req_t *req)
     espos_httpd_auth_method_t m = ESPOS_HTTPD_AUTH_NONE;
     (void)decide(req, &m);
     lock();
-    bool required = espos_httpd_auth_policy_required(&s.policy);
+    bool required = (atomic_load(&s_reload) & RELOAD_KEY) || espos_httpd_auth_policy_required(&s.policy);
     bool configured = espos_httpd_auth_policy_configured(&s.policy);
     /* Readable without a credential, like the rest of this endpoint: it says
      * that the portal is currently exempt, which anyone on the portal can
