@@ -40,6 +40,9 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  DOCKERHUB_LOGIN: ${{ vars.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+
 jobs:
   build:
     name: build and check the pin
@@ -92,6 +95,18 @@ jobs:
             echo "sha=$sha"
             echo "idf=$(cat .idf-version)"
           } >> "$GITHUB_OUTPUT"
+      # Anonymous pulls of the ESP-IDF image are rate limited per runner
+      # address, and other repositories' jobs spend the same limit. A failed
+      # or skipped login (a fork's pull request has no secrets) falls back to
+      # the anonymous pull.
+      - name: log in to Docker Hub
+        if: env.DOCKERHUB_LOGIN == 'true'
+        continue-on-error: true
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
       - uses: espressif/esp-idf-ci-action@v1
         with:
           esp_idf_version: ${{ steps.pin.outputs.idf }}
