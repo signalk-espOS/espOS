@@ -134,9 +134,10 @@ uint32_t espos_config_write_stamp(void);
  * espos_config_write_stamp()), under the store's lock: a set, a reset, an
  * import or a factory reset after the stamp wins, whatever value it wrote,
  * even one equal to what was there or one written while reads failed.
- * *swapped says whether it was written. The store remembers its last 32
- * writes; a stamp older than that counts as written over. Validation and
- * callbacks as for espos_config_set_i32(). */
+ * *swapped says whether it was written. The store remembers when the 32
+ * keys written most recently were last written; a key pushed out of that
+ * counts as written over. Validation and callbacks as for
+ * espos_config_set_i32(). */
 esp_err_t espos_config_set_i32_unless_written(const char *ns, const char *key, uint32_t since, int32_t v,
                                               bool *swapped);
 

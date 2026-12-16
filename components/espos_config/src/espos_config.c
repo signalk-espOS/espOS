@@ -492,30 +492,40 @@ static esp_err_t value_equals_effective(const espos_cfg_ns_t *nd, const espos_cf
     return err;
 }
 
-/* The last writes, by key, so a caller can ask whether a key was written
- * since a point in the store's write order (espos_config_write_stamp()).
- * A value cannot tell: a write of the value already there, or of the
- * default over a value that cannot be read, leaves no trace in it. Under
- * the lock. key NULL stands for every key (factory reset). Writes that
- * fell out of the log count as writes to every key: s_wlog_floor is the
- * newest stamp no longer in it. */
+/* When each recently written key was last written, so a caller can ask
+ * whether a key was written since a point in the store's write order
+ * (espos_config_write_stamp()). A value cannot tell: a write of the value
+ * already there, or of the default over a value that cannot be read,
+ * leaves no trace in it. One entry per key, so writes to a few other keys,
+ * however many, never push a key out; only WRITE_LOG_LEN other keys
+ * written after it do. Under the lock. key NULL stands for every key
+ * (factory reset). A key not in the log counts as written at
+ * s_wlog_floor, the newest stamp that fell out of it. */
 #define WRITE_LOG_LEN 32
 static struct {
     const espos_cfg_key_t *key;
     uint32_t stamp;
 } s_wlog[WRITE_LOG_LEN];
-static size_t s_wlog_pos;
 static uint32_t s_wlog_stamp;
 static uint32_t s_wlog_floor;
 
 static void note_write_locked(const espos_cfg_key_t *key)
 {
-    if (s_wlog[s_wlog_pos].stamp) {
-        s_wlog_floor = s_wlog[s_wlog_pos].stamp;
+    size_t slot = 0;
+    for (size_t i = 0; i < WRITE_LOG_LEN; i++) {
+        if (s_wlog[i].stamp && s_wlog[i].key == key) {
+            slot = i;
+            break;
+        }
+        if (s_wlog[i].stamp < s_wlog[slot].stamp) {
+            slot = i;
+        }
     }
-    s_wlog[s_wlog_pos].key = key;
-    s_wlog[s_wlog_pos].stamp = ++s_wlog_stamp;
-    s_wlog_pos = (s_wlog_pos + 1) % WRITE_LOG_LEN;
+    if (s_wlog[slot].key != key && s_wlog[slot].stamp > s_wlog_floor) {
+        s_wlog_floor = s_wlog[slot].stamp;
+    }
+    s_wlog[slot].key = key;
+    s_wlog[slot].stamp = ++s_wlog_stamp;
 }
 
 static bool written_since_locked(const espos_cfg_key_t *key, uint32_t since)
