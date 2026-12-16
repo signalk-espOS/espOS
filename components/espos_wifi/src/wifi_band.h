@@ -83,13 +83,13 @@ uint32_t espos_wifi_band_neighbors_5g(const uint8_t *rep, size_t len);
 /* Where the next check looks: all of 5 GHz once
  * ESPOS_WIFI_BAND_MISSES_BEFORE_ALL checks in a row heard nothing to move
  * to, else the neighbor report's channels when it names any (`neighbors`, a
- * bitmap), else the remembered channel (`have_last`). NONE without a report
- * or a remembered channel. */
+ * bitmap), else the remembered channel (`have_last`). NONE without misses,
+ * a report or a remembered channel. */
 espos_wifi_band_scope_t espos_wifi_band_scope(const espos_wifi_band_t *b, bool have_last, uint32_t neighbors);
 
-/* A check of `scope` starts its scan. A scan of all of 5 GHz clears the
+/* The scan of a check of `scope` started. A scan of all of 5 GHz clears the
  * misses here, not at its result: one whose result is lost is not run again
- * at the next check. */
+ * at the next check, and one that never started is. */
 void espos_wifi_band_on_scan_start(espos_wifi_band_t *b, espos_wifi_band_scope_t scope);
 
 /* A check heard a 5 GHz AP of the network within the preference (`movable`)

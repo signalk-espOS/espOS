@@ -574,6 +574,20 @@ static uint32_t s_band_bitmap;
  * ones above meanwhile (its scan then does not start, band_running()). */
 static espos_wifi_last_ap_t s_band_run_probe;
 static espos_wifi_band_scope_t s_band_run_scope;
+/* The check's fields above are written on the event loop and copied by the
+ * drainer, so both hold this while they do. */
+static portMUX_TYPE s_band_mux = portMUX_INITIALIZER_UNLOCKED;
+/* A scan of all of 5 GHz started; the event loop counts it (band_count_all). */
+static atomic_bool s_band_all_started;
+
+/* Event loop: a scan of all of 5 GHz that started clears the misses, also
+ * when its result never comes. */
+static void band_count_all(void)
+{
+    if (atomic_exchange(&s_band_all_started, false)) {
+        espos_wifi_band_on_scan_start(&s_band, ESPOS_WIFI_BAND_SCAN_ALL);
+    }
+}
 
 static void band_stop(void)
 {
@@ -657,15 +671,17 @@ static void band_timer_cb(void *arg)
  * Event loop. */
 static void band_check(uint32_t neighbors)
 {
+    band_count_all();
     bool have_last = band_have_last();
     espos_wifi_band_scope_t scope = espos_wifi_band_scope(&s_band, have_last, neighbors);
+    uint32_t bitmap = 0;
     switch (scope) {
     case ESPOS_WIFI_BAND_SCAN_NEIGHBORS: {
         uint32_t bits = neighbors & ESPOS_WIFI_BAND_5G_ALL;
         if (have_last) {
             bits |= espos_wifi_band_5g_bit(s_last_5g.channel); /* one more channel, 100 ms */
         }
-        s_band_bitmap = bits;
+        bitmap = bits;
         char list[28 * 4 + 1] = ""; /* "36 40 ... 177" */
         size_t used = 0;
         for (uint32_t rest = bits; rest && used + 5 <= sizeof(list);) {
@@ -678,10 +694,9 @@ static void band_check(uint32_t neighbors)
         break;
     }
     case ESPOS_WIFI_BAND_SCAN_LAST:
-        s_band_bitmap = 0;
         break;
     case ESPOS_WIFI_BAND_SCAN_ALL:
-        s_band_bitmap = ESPOS_WIFI_BAND_5G_ALL;
+        bitmap = ESPOS_WIFI_BAND_5G_ALL;
         ESP_LOGI(TAG, "5 GHz check: no access point of \"%s\" to move to in %u checks; scanning all of 5 GHz once",
                  s_ssid, (unsigned)s_band.misses);
         break;
@@ -691,11 +706,14 @@ static void band_check(uint32_t neighbors)
                  s_ssid);
         return;
     }
-    espos_wifi_band_on_scan_start(&s_band, scope);
+    espos_wifi_last_ap_t probe = { 0 };
+    strncpy(probe.ssid, s_ssid, sizeof(probe.ssid) - 1);
+    probe.channel = scope == ESPOS_WIFI_BAND_SCAN_LAST ? s_last_5g.channel : 0;
+    taskENTER_CRITICAL(&s_band_mux);
+    s_band_probe = probe;
     s_band_scope = scope;
-    memset(&s_band_probe, 0, sizeof(s_band_probe));
-    strncpy(s_band_probe.ssid, s_ssid, sizeof(s_band_probe.ssid) - 1);
-    s_band_probe.channel = scope == ESPOS_WIFI_BAND_SCAN_LAST ? s_last_5g.channel : 0;
+    s_band_bitmap = bitmap;
+    taskEXIT_CRITICAL(&s_band_mux);
     espos_wifi_request_band(false);
 }
 
@@ -761,6 +779,7 @@ static void band_scan_done(bool ok, uint32_t gen, bool newer)
     const char *ssid = s_band_run_probe.ssid;
     uint8_t ch = s_band_run_probe.channel;
     espos_wifi_band_scope_t scope = s_band_run_scope;
+    band_count_all();
     wifi_ap_record_t best = { 0 };
     bool found = false;
     /* The floor p_connect() sets: with a password, no open or WEP AP. One
@@ -846,15 +865,18 @@ static void band_scan_done(bool ok, uint32_t gen, bool newer)
  * after the remembered channel stayed empty. */
 static esp_err_t d_band_scan(void)
 {
+    taskENTER_CRITICAL(&s_band_mux);
     s_band_run_probe = s_band_probe;
     s_band_run_scope = s_band_scope;
+    uint32_t bitmap = s_band_bitmap;
+    taskEXIT_CRITICAL(&s_band_mux);
     wifi_scan_config_t sc = { 0 };
     sc.ssid = (uint8_t *)s_band_run_probe.ssid;
     sc.channel = s_band_run_probe.channel;
     if (sc.channel == 0) {
         /* channel 0 scans by bitmap; bit 0 of the 2.4 GHz map skips that band */
         sc.channel_bitmap.ghz_2_channels = 1;
-        sc.channel_bitmap.ghz_5_channels = s_band_bitmap;
+        sc.channel_bitmap.ghz_5_channels = bitmap;
     }
     sc.scan_type = WIFI_SCAN_TYPE_ACTIVE;
     sc.scan_time.active.min = 0;
@@ -868,6 +890,8 @@ static esp_err_t d_band_scan(void)
     if (err != ESP_OK) {
         scanq_unpush();
         ESP_LOGW(TAG, "5 GHz check: esp_wifi_scan_start: %s", esp_err_to_name(err));
+    } else if (s_band_run_scope == ESPOS_WIFI_BAND_SCAN_ALL) {
+        atomic_store(&s_band_all_started, true);
     }
     return err;
 }

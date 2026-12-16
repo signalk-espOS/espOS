@@ -84,16 +84,21 @@ uint32_t espos_wifi_band_neighbors_5g(const uint8_t *rep, size_t len)
 
 espos_wifi_band_scope_t espos_wifi_band_scope(const espos_wifi_band_t *b, bool have_last, uint32_t neighbors)
 {
-    bool report = (neighbors & ESPOS_WIFI_BAND_5G_ALL) != 0;
-    if (!b || (!report && !have_last)) {
-        /* Without a 5 GHz AP seen since power-on or named by the AP, all of
-         * 5 GHz is not worth its 3 s of radio: the network may have none. */
+    if (!b) {
         return ESPOS_WIFI_BAND_SCAN_NONE;
     }
+    /* Misses come only from checks that had somewhere to look, so they
+     * stand for a 5 GHz network once seen or named, even when this check
+     * has neither. */
     if (b->misses >= ESPOS_WIFI_BAND_MISSES_BEFORE_ALL) {
         return ESPOS_WIFI_BAND_SCAN_ALL;
     }
-    return report ? ESPOS_WIFI_BAND_SCAN_NEIGHBORS : ESPOS_WIFI_BAND_SCAN_LAST;
+    if (neighbors & ESPOS_WIFI_BAND_5G_ALL) {
+        return ESPOS_WIFI_BAND_SCAN_NEIGHBORS;
+    }
+    /* Without a 5 GHz AP seen since power-on or named by the AP, all of
+     * 5 GHz is not worth its 3 s of radio: the network may have none. */
+    return have_last ? ESPOS_WIFI_BAND_SCAN_LAST : ESPOS_WIFI_BAND_SCAN_NONE;
 }
 
 void espos_wifi_band_on_scan_start(espos_wifi_band_t *b, espos_wifi_band_scope_t scope)

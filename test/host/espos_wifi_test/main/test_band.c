@@ -149,8 +149,9 @@ TEST_CASE("two checks with nothing to move to, then all of 5 GHz", "[band]")
     TEST_ASSERT_EQUAL(ESPOS_WIFI_BAND_SCAN_ALL, espos_wifi_band_scope(&b, true, 0));
     /* the fallback wins over a report too: the report may name only other APs */
     TEST_ASSERT_EQUAL(ESPOS_WIFI_BAND_SCAN_ALL, espos_wifi_band_scope(&b, true, espos_wifi_band_5g_bit(36)));
-    /* but not without anything to look for */
-    TEST_ASSERT_EQUAL(ESPOS_WIFI_BAND_SCAN_NONE, espos_wifi_band_scope(&b, false, 0));
+    /* also when this check has no report and nothing remembered: the misses
+     * came from checks that had somewhere to look */
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_BAND_SCAN_ALL, espos_wifi_band_scope(&b, false, 0));
 }
 
 TEST_CASE("a report that names only a far AP still leads to all of 5 GHz", "[band]")

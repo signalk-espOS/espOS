@@ -198,7 +198,7 @@ Without one, after the access point changed channel:
 5 GHz check: aa:bb:cc:dd:ee:f0 on channel 161 is back at -48 dBm (channel 11: -57 dBm); moving to it
 ```
 
-The station does not take BSS transition requests (802.11v) yet: IDF answers
+The station does not take BSS transition requests (802.11v): IDF answers
 one by leaving the access point and joining the target on its own, beside the
 state machine that runs the station's connects. Band steering and roaming
 assistants of a controller therefore do not reach it.
