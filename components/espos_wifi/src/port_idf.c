@@ -569,6 +569,9 @@ static espos_wifi_last_ap_t s_band_probe;
 /* Its scope and, unless that is the remembered channel, its channels. */
 static espos_wifi_band_scope_t s_band_scope;
 static uint32_t s_band_bitmap;
+/* s_assoc_gen when the check chose them: a scan that starts only after
+ * another association is judged as that association's, and dropped. */
+static uint32_t s_band_gen;
 /* What the scan in flight looks for: copied by the drainer as the scan
  * starts, read on the event loop at its end. A later check may rewrite the
  * ones above meanwhile (its scan then does not start, band_running()). */
@@ -713,6 +716,7 @@ static void band_check(uint32_t neighbors)
     s_band_probe = probe;
     s_band_scope = scope;
     s_band_bitmap = bitmap;
+    s_band_gen = atomic_load(&s_assoc_gen);
     taskEXIT_CRITICAL(&s_band_mux);
     espos_wifi_request_band(false);
 }
@@ -869,6 +873,7 @@ static esp_err_t d_band_scan(void)
     s_band_run_probe = s_band_probe;
     s_band_run_scope = s_band_scope;
     uint32_t bitmap = s_band_bitmap;
+    uint32_t gen = s_band_gen;
     taskEXIT_CRITICAL(&s_band_mux);
     wifi_scan_config_t sc = { 0 };
     sc.ssid = (uint8_t *)s_band_run_probe.ssid;
@@ -885,7 +890,7 @@ static esp_err_t d_band_scan(void)
      * the driver's 360 ms would be long for 802.15.4, and one beacon
      * interval (102 ms) with a margin is enough to hear the AP. */
     sc.scan_time.passive = 120;
-    scanq_push(ESPOS_WIFI_SCAN_BAND, atomic_load(&s_assoc_gen), ESPOS_WIFI_SCANQ_BAND_LOST_MS);
+    scanq_push(ESPOS_WIFI_SCAN_BAND, gen, ESPOS_WIFI_SCANQ_BAND_LOST_MS);
     esp_err_t err = esp_wifi_scan_start(&sc, false);
     if (err != ESP_OK) {
         scanq_unpush();
