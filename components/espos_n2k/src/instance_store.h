@@ -41,10 +41,6 @@ class InstanceStore {
     pending_[key] = true;
   }
 
-  /// A person set `key` in the settings: that wins over a change from the
-  /// bus not saved yet.
-  void drop(InstanceKey key) { pending_[key] = false; }
-
   bool pending() const {
     return pending_[kDeviceInstanceKey] || pending_[kSystemInstanceKey];
   }

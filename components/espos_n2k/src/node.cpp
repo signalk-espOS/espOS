@@ -122,7 +122,6 @@ class Node::Impl : public tNMEA2000::tMsgHandler {
   void loop();
   void apply_settings();
   void store_instances(bool log);
-  void drop_edited_instances();
   void publish_state();
   esp_err_t undo_start(esp_err_t err);
 
@@ -143,11 +142,6 @@ class Node::Impl : public tNMEA2000::tMsgHandler {
 
   std::atomic<bool> started{false};
   std::atomic<bool> settings_changed{false};
-  // Bits by detail::InstanceKey: instance settings written by anyone but
-  // the node task, which is a person's edit and beats a change from the bus
-  // that is still waiting to be saved.
-  std::atomic<uint8_t> instance_edits{0};
-  std::atomic<TaskHandle_t> task_handle{nullptr};
   std::atomic<bool> on_bus{false};
   std::atomic<uint8_t> address{detail::kNullAddress};
   std::atomic<uint64_t> name{0};
@@ -182,18 +176,12 @@ esp_err_t Node::Impl::undo_start(esp_err_t err) {
 
 void Node::Impl::task(void* arg) { static_cast<Impl*>(arg)->loop(); }
 
-// On the writer's task: only note it, the node task applies it.
-void Node::Impl::on_config(const char* ns, const char* key, void* arg) {
+// On the writer's task: only note it, the node task applies it. Which of an
+// edit and a bus change is newer is the store's write stamp to say, not the
+// order notifications arrive in.
+void Node::Impl::on_config(const char* ns, const char* /*key*/, void* arg) {
   if (strcmp(ns, kNs) != 0) return;
-  auto* self = static_cast<Impl*>(arg);
-  if (xTaskGetCurrentTaskHandle() != self->task_handle.load()) {
-    if (strcmp(key, ESPOS_CFG_N2K_DEVICE_INSTANCE) == 0) {
-      self->instance_edits.fetch_or(1u << detail::kDeviceInstanceKey);
-    } else if (strcmp(key, ESPOS_CFG_N2K_SYSTEM_INSTANCE) == 0) {
-      self->instance_edits.fetch_or(1u << detail::kSystemInstanceKey);
-    }
-  }
-  self->settings_changed.store(true);
+  static_cast<Impl*>(arg)->settings_changed.store(true);
 }
 
 // Settings -> NAME. The library announces a changed NAME with a fresh
@@ -236,17 +224,7 @@ void Node::Impl::apply_settings() {
 // changed the library's copy, and the next boot must come up with it.
 // InstanceStore has the rules: only what the bus changed is written, and a
 // failed save is tried again.
-void Node::Impl::drop_edited_instances() {
-  const uint8_t edits = instance_edits.exchange(0);
-  for (uint8_t k = 0; k < detail::kInstanceKeyCount; k++) {
-    if (edits & (1u << k)) instances.drop(static_cast<detail::InstanceKey>(k));
-  }
-}
-
 void Node::Impl::store_instances(bool log) {
-  // An edit that came in since the settings were last applied must not be
-  // written over; settings_changed stays set, so the next pass applies it.
-  drop_edited_instances();
   const auto key_name = [](detail::InstanceKey k) {
     return k == detail::kDeviceInstanceKey ? ESPOS_CFG_N2K_DEVICE_INSTANCE
                                            : ESPOS_CFG_N2K_SYSTEM_INSTANCE;
@@ -333,10 +311,10 @@ void Node::Impl::loop() {
 
     // Applying the settings comes after the bus change, or a change an MFD
     // made in this pass is set back to the stored value before it is
-    // pending. The flag before the edit bits: on_config sets the bit first,
-    // so an edit whose flag is taken here has its bit in place too.
+    // pending. A change still waiting to be saved is tried first: the store
+    // drops it if someone wrote the key since, so the edit is what applies.
     if (settings_changed.exchange(false)) {
-      drop_edited_instances();
+      if (instances.pending()) store_instances(false);
       apply_settings();
     }
     if (reload_pending &&
@@ -487,12 +465,10 @@ esp_err_t Node::start() {
   // Not Open() here: the library opens only once a millisecond has passed
   // since it was made, so an Open() this early returns false without trying.
   // The task's ParseMessages() opens it and keeps retrying.
-  TaskHandle_t handle = nullptr;
   if (xTaskCreate(&Impl::task, "n2k_node", CONFIG_ESPOS_N2K_NODE_TASK_STACK, &s,
-                  4, &handle) != pdPASS) {
+                  4, nullptr) != pdPASS) {
     return s.undo_start(ESP_ERR_NO_MEM);
   }
-  s.task_handle.store(handle);
   ESP_LOGI(kTag, "%s: class %u function %u, unique number %lu, serial %s",
            c.model_id, (unsigned)c.device_class, (unsigned)c.device_function,
            (unsigned long)unique, s.serial);

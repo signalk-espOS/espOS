@@ -35,11 +35,13 @@ struct Store {
     esp_err_t write(InstanceKey k, uint32_t since, int32_t v, bool *swapped)
     {
         *swapped = false;
-        if (write_fails[k]) {
-            return ESP_FAIL;
-        }
+        /* As espos_config_set_i32_unless_written: the write log is looked
+         * at before the backend is touched. */
         if (written_at[k] > since) {
             return ESP_OK;
+        }
+        if (write_fails[k]) {
+            return ESP_FAIL;
         }
         value[k] = v;
         written_at[k] = ++clock;
@@ -125,21 +127,32 @@ TEST_CASE("a system instance fault survives the device save", "[instances]")
     partial_save(kSystemInstanceKey, kDeviceInstanceKey);
 }
 
-TEST_CASE("a person's edit beats a pending change from the bus", "[instances]")
+TEST_CASE("an edit from before the bus change does not cancel it", "[instances]")
 {
-    // The MFD's 8 could not be saved; then someone sets 9 in the web UI,
-    // and its notification arrives first.
+    // Someone sets 9, then an MFD sets 8 in a later pass; the 9's
+    // notification arrives only then. The bus change is the newer one.
+    Store st;
+    InstanceStore s;
+    st.edit(kDeviceInstanceKey, 9);
+    s.changed(kDeviceInstanceKey, 8, st.stamp());
+    TEST_ASSERT_TRUE(st.save(s));
+    TEST_ASSERT_FALSE(st.edited);
+    TEST_ASSERT_EQUAL(8, st.value[kDeviceInstanceKey]);
+}
+
+TEST_CASE("an edit wins over a pending change while writes fail", "[instances]")
+{
+    // The MFD's 8 could not be saved; someone stores 9, and the store
+    // fails again for the retry: the 9 is still newer, so the 8 goes.
     Store st;
     InstanceStore s;
     st.write_fails[kDeviceInstanceKey] = true;
     s.changed(kDeviceInstanceKey, 8, st.stamp());
     TEST_ASSERT_FALSE(st.save(s));
-    st.write_fails[kDeviceInstanceKey] = false;
     st.edit(kDeviceInstanceKey, 9);
-    s.drop(kDeviceInstanceKey);
-    TEST_ASSERT_EQUAL(9, s.effective(kDeviceInstanceKey, st.value[kDeviceInstanceKey]));
     TEST_ASSERT_TRUE(st.save(s));
-    TEST_ASSERT_EQUAL(9, st.value[kDeviceInstanceKey]);
+    TEST_ASSERT_TRUE(st.edited);
+    TEST_ASSERT_EQUAL(9, s.effective(kDeviceInstanceKey, st.value[kDeviceInstanceKey]));
 }
 
 static void edit_kept(InstanceKey k, int32_t edit)
