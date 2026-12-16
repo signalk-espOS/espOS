@@ -295,10 +295,11 @@ static void recovery_boot_check(void)
     /* Nothing to protect and nothing to recover: an open device would only be
      * paying flash writes for it. The count starts the first time a device
      * with a key is power-cycled. */
-    /* A key that cannot be read may be set: count. A window this opens
-     * exempts nothing until the key reads (decide()), and closes on time. */
+    /* A key that cannot be read is not known to be set: no count, as for a
+     * device with none. A window opened then could outlive the setup of a
+     * first key. Missing one power cycle only delays a recovery. */
     lock();
-    bool configured = (atomic_load(&s_reload) & RELOAD_KEY) || espos_httpd_auth_policy_configured(&s.policy);
+    bool configured = !(atomic_load(&s_reload) & RELOAD_KEY) && espos_httpd_auth_policy_configured(&s.policy);
     unlock();
     if (!configured) {
         return;

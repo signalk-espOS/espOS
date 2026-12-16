@@ -84,8 +84,8 @@ bus pass that changed it began (`espos_config_set_i32_unless_written()`),
 so a person's edit wins even when the store could not tell them apart by
 value; one made during that same pass wins too, and the node logs that
 the MFD's choice was not kept. When the store's write log no longer
-reaches back that far, a setting that still holds the value read before
-the change counts as not edited.
+reaches back that far, a setting that still holds the value it had when
+the bus changed it, read with no write in between, counts as not edited.
 
 What is not covered: a write of a setting's default value over a value
 that cannot be read notifies no one (see above), so the components keep
@@ -202,7 +202,9 @@ The details:
   itself up.
 * The count is kept in NVS, because RTC memory doesn't survive a power cut.
   It is only written while a key is set, so a device without a key pays no
-  flash writes for it.
+  flash writes for it. A boot that cannot read the key does not count
+  either: it may have none, and a window it opened could outlive the setup
+  of a first key.
 * A boot that lasts longer than `CONFIG_ESPOS_HTTPD_RECOVERY_CLEAR_S` resets
   the count, so only quick cycles add up.
 * The window lives in RAM, so a reboot ends it.
