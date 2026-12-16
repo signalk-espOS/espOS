@@ -192,27 +192,31 @@ void Node::Impl::apply_settings() {
   // A setting that cannot be read keeps what the bus has: its default would
   // look like a change and be saved over the stored instance.
   int32_t di = cur.GetDeviceInstance(), si = cur.GetSystemInstance();
-  // Read again later: the flag that brought us here is gone, and nothing
-  // else would put the setting on the bus once the store reads again.
-  int32_t v = 0;
-  bool unread = false;
-  // Before the reads: what they return is the store's value at this stamp
-  // or later, which InstanceStore compares a refused save against.
+  // InstanceStore compares a refused save against these values, so they
+  // count only as the store's value at `stamp` if nothing was written
+  // between the stamp and the reads.
   const uint32_t stamp = espos_config_write_stamp();
-  if (espos_config_get_i32(kNs, ESPOS_CFG_N2K_DEVICE_INSTANCE, &v) == ESP_OK) {
-    di = v;
-    instances.loaded(detail::kDeviceInstanceKey, v, stamp);
+  int32_t dv = 0, sv = 0;
+  const bool dok =
+      espos_config_get_i32(kNs, ESPOS_CFG_N2K_DEVICE_INSTANCE, &dv) == ESP_OK;
+  const bool sok =
+      espos_config_get_i32(kNs, ESPOS_CFG_N2K_SYSTEM_INSTANCE, &sv) == ESP_OK;
+  const bool quiet = espos_config_write_stamp() == stamp;
+  if (dok) di = dv;
+  if (sok) si = sv;
+  const bool unread = !dok || !sok;
+  if (dok && quiet) {
+    instances.loaded(detail::kDeviceInstanceKey, dv, stamp);
   } else {
-    unread = true;
     instances.unloaded(detail::kDeviceInstanceKey);
   }
-  if (espos_config_get_i32(kNs, ESPOS_CFG_N2K_SYSTEM_INSTANCE, &v) == ESP_OK) {
-    si = v;
-    instances.loaded(detail::kSystemInstanceKey, v, stamp);
+  if (sok && quiet) {
+    instances.loaded(detail::kSystemInstanceKey, sv, stamp);
   } else {
-    unread = true;
     instances.unloaded(detail::kSystemInstanceKey);
   }
+  // Read again later: the flag that brought us here is gone, and nothing
+  // else would put the setting on the bus once the store reads again.
   reload_pending = unread;
   reload_at = xTaskGetTickCount() + kStoreRetryTicks;
   di = instances.effective(detail::kDeviceInstanceKey, di);

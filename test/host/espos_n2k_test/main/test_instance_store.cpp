@@ -20,6 +20,7 @@ struct Store {
     uint32_t written_at[kInstanceKeyCount] = { 0, 0 };
     uint32_t clock = 0;
     uint32_t floor = 0;
+    bool read_fails = false;
     bool write_fails[kInstanceKeyCount] = { false, false };
     int writes = 0;
     bool edited = false;
@@ -70,7 +71,7 @@ struct Store {
                       [this](InstanceKey k, int32_t *v, uint32_t *at) {
                           *at = clock;
                           *v = value[k];
-                          return ESP_OK;
+                          return read_fails ? ESP_FAIL : ESP_OK;
                       },
                       err, &edited);
     }
@@ -186,6 +187,45 @@ TEST_CASE("a lost write history alone does not drop a bus change", "[instances]"
     st.forget();
     TEST_ASSERT_TRUE(st.save(s));
     TEST_ASSERT_FALSE(st.edited);
+    TEST_ASSERT_EQUAL(8, st.value[kDeviceInstanceKey]);
+}
+
+TEST_CASE("a reload while a save is pending keeps its baseline", "[instances]")
+{
+    // The node read 3; the MFD sets 8; the save fails, other writes move
+    // the stamp, and the settings are read again before the retry.
+    Store st;
+    InstanceStore s;
+    st.value[kSystemInstanceKey] = 3;
+    st.load(s, kSystemInstanceKey);
+    st.write_fails[kSystemInstanceKey] = true;
+    s.changed(kSystemInstanceKey, 8, st.stamp());
+    TEST_ASSERT_FALSE(st.save(s));
+    st.edit(kDeviceInstanceKey, 1);
+    st.load(s, kSystemInstanceKey);
+    st.write_fails[kSystemInstanceKey] = false;
+    st.forget();
+    TEST_ASSERT_TRUE(st.save(s));
+    TEST_ASSERT_FALSE(st.edited);
+    TEST_ASSERT_EQUAL(8, st.value[kSystemInstanceKey]);
+}
+
+TEST_CASE("a failed reread keeps the bus change pending", "[instances]")
+{
+    Store st;
+    InstanceStore s;
+    st.value[kDeviceInstanceKey] = 3;
+    st.load(s, kDeviceInstanceKey);
+    s.changed(kDeviceInstanceKey, 8, st.stamp());
+    st.forget();
+    st.read_fails = true;
+    esp_err_t err = ESP_OK;
+    TEST_ASSERT_FALSE(st.save(s, &err));
+    TEST_ASSERT_EQUAL(ESP_FAIL, err);
+    TEST_ASSERT_FALSE(st.edited);
+    TEST_ASSERT_EQUAL(8, s.effective(kDeviceInstanceKey, st.value[kDeviceInstanceKey]));
+    st.read_fails = false;
+    TEST_ASSERT_TRUE(st.save(s));
     TEST_ASSERT_EQUAL(8, st.value[kDeviceInstanceKey]);
 }
 

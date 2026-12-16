@@ -39,6 +39,11 @@ class InstanceStore {
     value_[key] = value;
     since_[key] = stamp;
     pending_[key] = true;
+    // What the store held before this change, kept with it: a later
+    // loaded() reads a store the change may already be racing with.
+    base_[key] = stored_[key];
+    base_at_[key] = stored_at_[key];
+    base_known_[key] = stored_known_[key];
   }
 
   bool pending() const {
@@ -52,8 +57,8 @@ class InstanceStore {
     return pending_[key] ? value_[key] : stored;
   }
 
-  /// The store held `value` for `key` when it was last read, by a read that
-  /// began at write stamp `stamp`.
+  /// The store held `value` for `key` at write stamp `stamp`: nothing was
+  /// written between taking the stamp and reading the value.
   void loaded(InstanceKey key, int32_t value, uint32_t stamp) {
     stored_[key] = value;
     stored_at_[key] = stamp;
@@ -85,9 +90,11 @@ class InstanceStore {
       bool swapped = false;
       esp_err_t err = write(key, since_[key], value_[key], &swapped);
       if (err == ESP_ERR_INVALID_VERSION) {
-        // The log cannot say: the value can, if it was read before.
-        err = ESP_OK;
-        if (unchanged_since(key, reread)) {
+        // The log cannot say: the value can, if it was read before. A
+        // failed read says nothing either way, so the change stays pending.
+        bool unchanged = false;
+        err = unchanged_since(key, reread, &unchanged);
+        if (err == ESP_OK && unchanged) {
           err = write(key, recheck_at_, value_[key], &swapped);
         }
       }
@@ -103,14 +110,17 @@ class InstanceStore {
 
  private:
   template <class Reread>
-  bool unchanged_since(InstanceKey key, Reread reread) {
+  esp_err_t unchanged_since(InstanceKey key, Reread reread, bool* unchanged) {
+    *unchanged = false;
     // Only a value read before the bus change can say what it was then.
-    if (!stored_known_[key] ||
-        static_cast<int32_t>(since_[key] - stored_at_[key]) < 0) {
-      return false;
+    if (!base_known_[key] ||
+        static_cast<int32_t>(since_[key] - base_at_[key]) < 0) {
+      return ESP_OK;
     }
     int32_t cur = 0;
-    return reread(key, &cur, &recheck_at_) == ESP_OK && cur == stored_[key];
+    const esp_err_t err = reread(key, &cur, &recheck_at_);
+    *unchanged = err == ESP_OK && cur == base_[key];
+    return err;
   }
 
   int32_t value_[kInstanceKeyCount] = {0, 0};
@@ -119,6 +129,9 @@ class InstanceStore {
   int32_t stored_[kInstanceKeyCount] = {0, 0};
   uint32_t stored_at_[kInstanceKeyCount] = {0, 0};
   bool stored_known_[kInstanceKeyCount] = {false, false};
+  int32_t base_[kInstanceKeyCount] = {0, 0};
+  uint32_t base_at_[kInstanceKeyCount] = {0, 0};
+  bool base_known_[kInstanceKeyCount] = {false, false};
   uint32_t recheck_at_ = 0;
 };
 
