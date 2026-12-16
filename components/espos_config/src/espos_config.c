@@ -508,6 +508,14 @@ static uint32_t s_wlog_stamp;
 static uint32_t s_reset_stamp;
 
 /* Lock held, or the namespace not yet visible to other tasks. */
+static void ns_restamp(ns_state_t *nss)
+{
+    const uint32_t at = ++s_wlog_stamp;
+    for (size_t i = 0; i < nss->desc->key_count; i++) {
+        nss->written[i] = at;
+    }
+}
+
 static esp_err_t ns_stamps_alloc(ns_state_t *nss)
 {
     size_t n = nss->desc->key_count ? nss->desc->key_count : 1;
@@ -515,10 +523,7 @@ static esp_err_t ns_stamps_alloc(ns_state_t *nss)
     if (!nss->written) {
         return ESP_ERR_NO_MEM;
     }
-    const uint32_t at = ++s_wlog_stamp;
-    for (size_t i = 0; i < n; i++) {
-        nss->written[i] = at;
-    }
+    ns_restamp(nss);
     return ESP_OK;
 }
 
@@ -920,6 +925,10 @@ static esp_err_t open_all_locked(void)
                      esp_err_to_name(err));
             ns_slot_clear(&s.rt[i]);
             s.generation++;
+        } else {
+            /* Registered before init: opening it now, migrations next, is
+             * setting it up, whatever stamp was taken in between. */
+            ns_restamp(&s.rt[i]);
         }
     }
     return ESP_OK;

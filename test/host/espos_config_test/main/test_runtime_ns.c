@@ -249,7 +249,13 @@ TEST_CASE("registration before init is opened by init", "[runtime]")
      * during static construction must not lose its settings. */
     TEST_ESP_OK(espos_config_register_ns(&s_rate_ns));
     TEST_ASSERT_EQUAL(1, espos_config_runtime_ns_count());
+    const uint32_t before_init = espos_config_write_stamp();
     espos_config_mem_t *m = fixture_setup();
+    /* Init sets the namespace up (opens and migrates it): a stamp from
+     * before cannot say its keys were left alone. */
+    bool swapped = true;
+    TEST_ESP_OK(espos_config_set_i32_unless_written("f_rate", "hz", before_init, 50, &swapped));
+    TEST_ASSERT_FALSE(swapped);
     int32_t hz = 0;
     TEST_ESP_OK(espos_config_get_i32("f_rate", "hz", &hz));
     TEST_ASSERT_EQUAL_INT32(10, hz);
