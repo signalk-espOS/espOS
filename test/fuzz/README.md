@@ -10,7 +10,7 @@ Needs `clang` for the real thing. With only `gcc` the harnesses still build
 and replay the corpus under ASan and UBSan, which is a useful regression check
 after a parser change but discovers nothing new.
 
-## Why these five
+## Why these six
 
 espOS is C, and the [language decision](../../docs/decisions.md) that settled
 on C rather than Rust is only defensible if the code a hostile input reaches is
@@ -25,8 +25,9 @@ reaches:
 | `candump` | `candump_decode()`, `candump_resync_offset()` | any TCP peer that connects to the NMEA 2000 gateway |
 | `b64` | `espos_b64_decode()`, `espos_b64_encode()` | a BLOB key in the body of `PUT /api/v1/config` |
 | `rtttl` | `espos_rtttl_parse()`, `espos_tone_library_parse()` | a tone-library table setting, typed by whoever can change the config |
+| `band_neighbors` | `espos_wifi_band_neighbors_5g()` | the 802.11k neighbor report the associated access point sends |
 
-All five are pure C or C++ with no ESP-IDF dependency beyond `esp_err.h` —
+All six are pure C or C++ with no ESP-IDF dependency beyond `esp_err.h` —
 which is *why* they were written that way — so the harnesses build them
 directly with the host compiler. There is no IDF project here, no component
 manager and no `sdkconfig`.
@@ -69,6 +70,10 @@ failures that matter on a boat are quieter than a crash:
   again with one note less room to see the cap is honoured. The same bytes
   then go through the library parser, which may only return rows with a name
   and at least one note.
+- **`band_neighbors`** parses from a heap block of exactly the report's
+  length, checks the bitmap holds only 5 GHz channel bits, and parses every
+  cut of the report: a report cut short may name only channels the whole one
+  names.
 
 ## Two bugs this found
 
