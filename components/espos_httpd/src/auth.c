@@ -154,10 +154,6 @@ static void unlock(void)
  * an empty one may let anyone in, through the portal neither. At start the
  * same holds: the server comes up closed and the retry opens it, so one
  * failed read does not take the device off the network. */
-#if RECOVERY
-static void recovery_boot_check(void);
-#endif
-
 static esp_err_t load_key(void)
 {
     char key[ESPOS_HTTPD_AUTH_KEY_MAX + 1] = { 0 };
@@ -180,11 +176,6 @@ static esp_err_t load_key(void)
         }
         return err;
     }
-#if RECOVERY
-    /* Once the key is known, which is what decides whether counting
-     * applies: at start, or at the first retry that reads it. */
-    recovery_boot_check();
-#endif
     size_t n = strlen(key);
     if (n == 0) {
         ESP_LOGW(TAG, "no API key set: the REST API is open to the network (httpd.api_key)");
@@ -304,8 +295,10 @@ static void recovery_boot_check(void)
     /* Nothing to protect and nothing to recover: an open device would only be
      * paying flash writes for it. The count starts the first time a device
      * with a key is power-cycled. */
+    /* A key that cannot be read may be set: count. A window this opens
+     * exempts nothing until the key reads (decide()), and closes on time. */
     lock();
-    bool configured = espos_httpd_auth_policy_configured(&s.policy);
+    bool configured = (atomic_load(&s_reload) & RELOAD_KEY) || espos_httpd_auth_policy_configured(&s.policy);
     unlock();
     if (!configured) {
         return;
@@ -404,6 +397,11 @@ esp_err_t espos_httpd_auth_init(void)
     (void)load_key(); /* a failure leaves RELOAD_KEY set: closed, retried */
     load_ttl();
     load_hosts();
+#if RECOVERY
+    /* At start only, so the window it may open is timed from the power
+     * cycle; after load_key(), which decides whether counting applies. */
+    recovery_boot_check();
+#endif
     return ESP_OK;
 }
 
