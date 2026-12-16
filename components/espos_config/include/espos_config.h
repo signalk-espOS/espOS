@@ -119,7 +119,8 @@ esp_err_t espos_config_get_blob(const char *ns, const char *key, void *buf, size
 
 /* Writes: validated against the descriptor. ESP_ERR_INVALID_ARG on type/range/
  * length/enum violation, ESP_ERR_NOT_FOUND on undeclared key. Change callbacks
- * fire only if the effective value actually changed. */
+ * fire only if the effective value actually changed, or if the old one could
+ * not be read. */
 esp_err_t espos_config_set_bool(const char *ns, const char *key, bool v);
 esp_err_t espos_config_set_i32(const char *ns, const char *key, int32_t v);
 esp_err_t espos_config_set_float(const char *ns, const char *key, float v);

@@ -467,13 +467,14 @@ static esp_err_t value_equals_effective(const espos_cfg_ns_t *nd, const espos_cf
             return ESP_ERR_NO_MEM;
         }
     }
-    /* A value the store cannot read compares as its default, which
-     * read_effective() put in cur: a write that differs from the default
-     * still replaces it, and one that equals it notifies no one, so a
-     * subscriber never reloads defaults over its live settings. */
+    /* A value the store cannot read is never equal: the write still goes
+     * in, and subscribers hear of it, since nothing tells what they last
+     * read. One that answers the next read with an error keeps what it has. */
     esp_err_t err = espos_config_read_effective(nd, key, &cur, sbuf, bbuf, &blen, NULL);
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
-        err = ESP_OK;
+        free(sbuf);
+        free(bbuf);
+        return ESP_OK;
     }
     if (err == ESP_OK) {
         switch (key->type) {
@@ -492,17 +493,10 @@ static esp_err_t value_equals_effective(const espos_cfg_ns_t *nd, const espos_cf
     return err;
 }
 
-/* Write one validated value. Lock held. *changed reports effective change. */
-static esp_err_t write_locked(ns_state_t *nss, const espos_cfg_key_t *key,
-                              const espos_cfg_value_t *val, bool *changed)
+/* Store one validated value and commit it. Lock held. */
+static esp_err_t store_locked(ns_state_t *nss, const espos_cfg_key_t *key, const espos_cfg_value_t *val)
 {
-    bool eq = false;
-    esp_err_t err = value_equals_effective(nss->desc, key, val, &eq);
-    if (err != ESP_OK) {
-        *changed = false;
-        return err;
-    }
-    *changed = !eq;
+    esp_err_t err;
     switch (key->type) {
     case ESPOS_CFG_TYPE_BOOL: {
         uint8_t u = val->v.b ? 1 : 0;
@@ -533,13 +527,23 @@ static esp_err_t write_locked(ns_state_t *nss, const espos_cfg_key_t *key,
         return ESP_ERR_INVALID_ARG;
     }
     if (err != ESP_OK) {
-        *changed = false;
         return err;
     }
-    err = s.be->commit(s.be_ctx, nss->h);
+    return s.be->commit(s.be_ctx, nss->h);
+}
+
+/* Write one validated value. Lock held. *changed reports effective change. */
+static esp_err_t write_locked(ns_state_t *nss, const espos_cfg_key_t *key,
+                              const espos_cfg_value_t *val, bool *changed)
+{
+    bool eq = false;
+    *changed = false;
+    esp_err_t err = value_equals_effective(nss->desc, key, val, &eq);
     if (err != ESP_OK) {
-        *changed = false;
+        return err;
     }
+    err = store_locked(nss, key, val);
+    *changed = err == ESP_OK && !eq;
     return err;
 }
 
@@ -1449,9 +1453,12 @@ esp_err_t espos_config_set_i32_if(const char *ns, const char *key, int32_t expec
     cfg_lock();
     espos_cfg_value_t cur;
     err = espos_config_read_effective(nss->desc, kd, &cur, NULL, NULL, NULL, NULL);
+    /* The value just read decides the change: a second read could fail
+     * and pass for the default. */
     if (err == ESP_OK && cur.v.i == expected) {
-        err = write_locked(nss, kd, &val, &changed);
+        err = store_locked(nss, kd, &val);
         *swapped = err == ESP_OK;
+        changed = *swapped && v != expected;
     }
     cfg_unlock();
     if (err == ESP_OK && changed) {
