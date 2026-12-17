@@ -299,6 +299,10 @@ esp_err_t espos_sk_send_raw(const char *json);
  * A path with no handler is answered COMPLETED 405, which is what
  * signalk-server itself replies for an unhandled path (src/put.ts) and what
  * a client expects.
+ *
+ * A registered path is announced with meta {"supportsPut":true} on every
+ * connection, and an unregistered one with false: clients offer a control
+ * only where that flag is set, and the server sets it only for plugins.
  */
 typedef esp_err_t (*espos_sk_put_handler_t)(const char *path, const char *value_json, void *arg);
 

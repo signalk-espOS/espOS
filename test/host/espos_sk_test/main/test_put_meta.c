@@ -1,0 +1,219 @@
+/* SPDX-FileCopyrightText: 2026 Dirk Wahrheit */
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * The supportsPut meta a device sends for the paths it takes PUTs on.
+ * Clients (the HMI designer, signalk-rules) offer a control only where the
+ * meta says supportsPut, and signalk-server sets it only for its plugins'
+ * handlers, so without these frames a device's switch looks read-only.
+ */
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "unity.h"
+#include "espos_sk.h"
+#include "espos_sk_priv.h"
+
+#define MAX_FRAMES 32
+
+static char *s_frames[MAX_FRAMES];
+static int s_n;
+
+static void clear(void)
+{
+    for (int i = 0; i < s_n; i++) {
+        free(s_frames[i]);
+    }
+    s_n = 0;
+}
+
+static void drain(void)
+{
+    clear();
+    char *f;
+    while ((f = espos_sk_inbound_take_frame()) != NULL) {
+        TEST_ASSERT_LESS_THAN(MAX_FRAMES, s_n);
+        s_frames[s_n++] = f;
+    }
+}
+
+static void stream_up(void)
+{
+    espos_sk_inbound_set_connected(false);
+    espos_sk_inbound_set_connected(true);
+}
+
+static void stream_down(void)
+{
+    espos_sk_inbound_set_connected(false);
+    clear();
+}
+
+static esp_err_t on_put(const char *path, const char *value_json, void *arg)
+{
+    (void)path;
+    (void)value_json;
+    (void)arg;
+    return ESP_OK;
+}
+
+static int frames_with(const char *needle)
+{
+    int n = 0;
+    for (int i = 0; i < s_n; i++) {
+        n += strstr(s_frames[i], needle) != NULL;
+    }
+    return n;
+}
+
+#define META_TRUE(p) \
+    "{\"context\":\"vessels.self\",\"updates\":[{\"meta\":[{\"path\":\"" p "\",\"value\":{\"supportsPut\":true}}]}]}"
+#define META_FALSE(p) \
+    "{\"context\":\"vessels.self\",\"updates\":[{\"meta\":[{\"path\":\"" p "\",\"value\":{\"supportsPut\":false}}]}]}"
+
+TEST_CASE("supportsPut frame shape", "[parse][putmeta]")
+{
+    char *f = espos_sk_supports_put_frame("electrical.switches.bilge.state", true);
+    TEST_ASSERT_EQUAL_STRING(META_TRUE("electrical.switches.bilge.state"), f);
+    free(f);
+    f = espos_sk_supports_put_frame("a.b", false);
+    TEST_ASSERT_EQUAL_STRING(META_FALSE("a.b"), f);
+    free(f);
+    /* a quote in the path must not break the frame */
+    f = espos_sk_supports_put_frame("a\"b", true);
+    TEST_ASSERT_NOT_NULL(strstr(f, "\"path\":\"a\\\"b\""));
+    free(f);
+    TEST_ASSERT_NULL(espos_sk_supports_put_frame(NULL, true));
+    TEST_ASSERT_NULL(espos_sk_supports_put_frame("", true));
+}
+
+TEST_CASE("a registered path is announced on every connection", "[inbound][putmeta]")
+{
+    stream_down();
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm1.state", on_put, NULL));
+    stream_up();
+    drain();
+    TEST_ASSERT_EQUAL(1, s_n);
+    TEST_ASSERT_EQUAL_STRING(META_TRUE("pm1.state"), s_frames[0]);
+
+    /* once per connection, not on every poll */
+    drain();
+    TEST_ASSERT_EQUAL(0, s_n);
+
+    stream_up();
+    drain();
+    TEST_ASSERT_EQUAL(1, frames_with(META_TRUE("pm1.state")));
+
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm1.state"));
+    drain();
+    stream_down();
+}
+
+TEST_CASE("registering while connected announces the path at once", "[inbound][putmeta]")
+{
+    stream_up();
+    drain();
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm2.state", on_put, NULL));
+    drain();
+    TEST_ASSERT_EQUAL(1, frames_with(META_TRUE("pm2.state")));
+
+    /* registering the same path again replaces the handler, says nothing new */
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm2.state", on_put, NULL));
+    drain();
+    TEST_ASSERT_EQUAL(0, s_n);
+
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm2.state"));
+    drain();
+    stream_down();
+}
+
+TEST_CASE("an unregistered path is withdrawn once", "[inbound][putmeta]")
+{
+    stream_up();
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm3.state", on_put, NULL));
+    drain();
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm3.state"));
+    drain();
+    TEST_ASSERT_EQUAL(1, s_n);
+    TEST_ASSERT_EQUAL_STRING(META_FALSE("pm3.state"), s_frames[0]);
+
+    stream_up();
+    drain();
+    TEST_ASSERT_EQUAL(0, frames_with("pm3.state"));
+    stream_down();
+}
+
+/* The server keeps the meta while the device is away, so a handler that goes
+ * while offline still owes it a false. */
+TEST_CASE("unregistering while disconnected withdraws on the next connection", "[inbound][putmeta]")
+{
+    stream_up();
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm4.state", on_put, NULL));
+    drain();
+    espos_sk_inbound_set_connected(false);
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm4.state"));
+    stream_up();
+    drain();
+    TEST_ASSERT_EQUAL(1, s_n);
+    TEST_ASSERT_EQUAL_STRING(META_FALSE("pm4.state"), s_frames[0]);
+    stream_down();
+}
+
+TEST_CASE("a path taken back before its withdrawal is never told false", "[inbound][putmeta]")
+{
+    stream_down();
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm5.state", on_put, NULL));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm5.state"));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm5.state", on_put, NULL));
+    stream_up();
+    drain();
+    TEST_ASSERT_EQUAL(1, s_n);
+    TEST_ASSERT_EQUAL_STRING(META_TRUE("pm5.state"), s_frames[0]);
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm5.state"));
+    drain();
+    stream_down();
+}
+
+static void noop_sub(const espos_sk_update_t *u, void *arg)
+{
+    (void)u;
+    (void)arg;
+}
+
+TEST_CASE("subscriptions go out before the supportsPut meta", "[inbound][putmeta]")
+{
+    stream_down();
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm6.state", on_put, NULL));
+    int h = espos_sk_subscribe("pm6.x", 1000, noop_sub, NULL);
+    TEST_ASSERT_GREATER_THAN(0, h);
+    stream_up();
+    drain();
+    TEST_ASSERT_EQUAL(2, s_n);
+    TEST_ASSERT_NOT_NULL(strstr(s_frames[0], "\"subscribe\""));
+    TEST_ASSERT_EQUAL_STRING(META_TRUE("pm6.state"), s_frames[1]);
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_unsubscribe(h));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm6.state"));
+    drain();
+    stream_down();
+}
+
+/* A withdrawal holds its slot only until it goes out, and never at the cost
+ * of a handler the application asks for. */
+TEST_CASE("withdrawals waiting to go out do not fill the handler table", "[inbound][putmeta]")
+{
+    char path[32];
+    stream_down();
+    for (int i = 0; i < ESPOS_SK_MAX_PUT_HANDLERS; i++) {
+        snprintf(path, sizeof(path), "pm7.%d", i);
+        TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register(path, on_put, NULL));
+        TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister(path));
+    }
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm7.new", on_put, NULL));
+    stream_up();
+    drain();
+    TEST_ASSERT_EQUAL(1, frames_with(META_TRUE("pm7.new")));
+    TEST_ASSERT_EQUAL(ESPOS_SK_MAX_PUT_HANDLERS - 1, frames_with("\"supportsPut\":false"));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm7.new"));
+    drain();
+    stream_down();
+}

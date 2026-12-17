@@ -462,6 +462,16 @@ espOS answers every request, including one for a path without a handler and
 one it can't make sense of. No answer is the worst answer: it costs the
 client 60 s and tells it nothing.
 
+### Clients learn which paths they can operate
+
+A client offers a switch or a setpoint only where the path's meta says
+`supportsPut: true`; the HMI designer and signalk-rules both go by it.
+signalk-server sets that flag for its plugins' handlers, not for a device's,
+so espOS sends it itself: on every connection, each registered path gets a
+meta delta `{"supportsPut":true}`, and an unregistered one gets `false`. The
+server merges the delta into the path's meta, so units, zones and names stay
+as they are.
+
 ### Flushing before sleep
 
 ```c

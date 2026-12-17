@@ -66,6 +66,14 @@ typedef struct {
     espos_sk_put_handler_t cb;
     void *arg;
     bool used;
+    /* supportsPut:true has gone out on the live connection. Clients offer a
+     * control only where the meta says so, and signalk-server sets it only
+     * for its plugins' handlers, so a device has to say it itself. */
+    bool announced;
+    /* Unregistered, and the server still holds supportsPut:true for the
+     * path, from this connection or an earlier one: the slot stays taken
+     * until supportsPut:false has gone out. */
+    bool withdraw;
 } put_handler_t;
 
 /* Tables are heap-allocated on first use: ~8 KiB of static .bss here was
@@ -307,7 +315,16 @@ esp_err_t espos_sk_put_handler_register(const char *path, espos_sk_put_handler_t
         }
     }
     put_handler_t *free_slot = NULL;
+    put_handler_t *withdrawn = NULL;
     for (size_t i = 0; i < ESPOS_SK_MAX_PUT_HANDLERS; i++) {
+        if (!s.handlers[i].used && s.handlers[i].withdraw) {
+            if (strcmp(s.handlers[i].path, path) == 0) {
+                /* Taken back before the withdrawal went out: the server is
+                 * told true once more, never false in between. */
+                withdrawn = &s.handlers[i];
+            }
+            continue;
+        }
         if (s.handlers[i].used && strcmp(s.handlers[i].path, path) == 0) {
             /* Re-registering a path replaces it rather than adding a second
              * handler: two handlers for one path have no defined winner, and
@@ -319,6 +336,18 @@ esp_err_t espos_sk_put_handler_register(const char *path, espos_sk_put_handler_t
         }
         if (!s.handlers[i].used && !free_slot) {
             free_slot = &s.handlers[i];
+        }
+    }
+    if (withdrawn) {
+        free_slot = withdrawn;
+    }
+    if (!free_slot) {
+        /* Only withdrawals left: a handler outranks telling the server about
+         * one that went. The stale flag then lasts until the server restarts. */
+        for (size_t i = 0; i < ESPOS_SK_MAX_PUT_HANDLERS && !free_slot; i++) {
+            if (!s.handlers[i].used) {
+                free_slot = &s.handlers[i];
+            }
         }
     }
     if (!free_slot) {
@@ -345,6 +374,8 @@ esp_err_t espos_sk_put_handler_unregister(const char *path)
     for (size_t i = 0; s.handlers && i < ESPOS_SK_MAX_PUT_HANDLERS; i++) {
         if (s.handlers[i].used && strcmp(s.handlers[i].path, path) == 0) {
             s.handlers[i].used = false;
+            s.handlers[i].announced = false;
+            s.handlers[i].withdraw = true;
             unlock();
             return ESP_OK;
         }
@@ -391,6 +422,9 @@ void espos_sk_inbound_set_connected(bool connected)
         s.n_unsub = 0;
         s.resync = false;
         s.dirty = s.n_subs > 0;
+        for (size_t i = 0; s.handlers && i < ESPOS_SK_MAX_PUT_HANDLERS; i++) {
+            s.handlers[i].announced = false;
+        }
         /* pending PUTs cannot complete any more */
         for (size_t i = 0; i < MAX_PUTS; i++) {
             if (s.puts[i].used) {
@@ -420,6 +454,31 @@ static void mark_sent_locked(const char *pattern)
             s.subs[i].sent = true;
         }
     }
+}
+
+/* The next supportsPut meta delta owed to the server, one path per call.
+ * After the subscriptions, so a handler registered at boot is announced on
+ * every connection without holding up what the device asked to receive. */
+static char *take_put_meta_locked(void)
+{
+    for (size_t i = 0; s.connected && s.handlers && i < ESPOS_SK_MAX_PUT_HANDLERS; i++) {
+        put_handler_t *h = &s.handlers[i];
+        bool owed = h->used ? !h->announced : h->withdraw;
+        if (!owed) {
+            continue;
+        }
+        char *out = espos_sk_supports_put_frame(h->path, h->used);
+        if (!out) {
+            return NULL; /* still owed: the next call tries again */
+        }
+        if (h->used) {
+            h->announced = true;
+        } else {
+            h->withdraw = false;
+        }
+        return out;
+    }
+    return NULL;
 }
 
 /* Build the subscribe and unsubscribe frames for what changed, one frame per
@@ -520,6 +579,9 @@ char *espos_sk_inbound_take_frame(void)
                  pattern, pattern, (unsigned)period, (unsigned)period);
         mark_sent_locked(pattern);
         break; /* still dirty: the next call sends the next pattern */
+    }
+    if (!out) {
+        out = take_put_meta_locked();
     }
     unlock();
     return out;
