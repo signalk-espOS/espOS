@@ -201,6 +201,16 @@ TEST_CASE("another network starts without the old one's misses", "[band]")
     espos_wifi_band_on_new_network(NULL); /* no crash */
 }
 
+TEST_CASE("a new password is a new network for the miss count", "[band]")
+{
+    uint32_t k = espos_wifi_band_net_key("boat", "secret");
+    TEST_ASSERT_EQUAL_UINT32(k, espos_wifi_band_net_key("boat", "secret"));
+    TEST_ASSERT_NOT_EQUAL(k, espos_wifi_band_net_key("boat", "secret2"));
+    TEST_ASSERT_NOT_EQUAL(k, espos_wifi_band_net_key("boat2", "secret"));
+    TEST_ASSERT_NOT_EQUAL(espos_wifi_band_net_key("ab", "c"), espos_wifi_band_net_key("a", "bc"));
+    TEST_ASSERT_EQUAL_UINT32(espos_wifi_band_net_key("", ""), espos_wifi_band_net_key(NULL, NULL));
+}
+
 TEST_CASE("a report naming too many channels counts as no report", "[band]")
 {
     espos_wifi_band_t b = { .base_s = 300 };

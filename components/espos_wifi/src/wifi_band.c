@@ -175,6 +175,21 @@ void espos_wifi_band_on_new_network(espos_wifi_band_t *b)
     }
 }
 
+static uint32_t fnv1a(uint32_t h, const char *s)
+{
+    for (; s && *s; s++) {
+        h = (h ^ (uint8_t)*s) * 16777619u;
+    }
+    return h;
+}
+
+uint32_t espos_wifi_band_net_key(const char *ssid, const char *psk)
+{
+    /* Hashing the NUL between the two keeps "ab"+"c" apart from "a"+"bc". */
+    uint32_t h = fnv1a(2166136261u, ssid) * 16777619u;
+    return fnv1a(h, psk);
+}
+
 void espos_wifi_band_on_join(espos_wifi_band_t *b, uint8_t channel)
 {
     if (!b) {

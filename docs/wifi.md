@@ -155,6 +155,8 @@ DFS channel, which is scanned passively):
    of the radio. That also covers a neighbor report that names only the
    other access points. Then it goes back to the report or the remembered
    channel, and scans all of 5 GHz again only after two more such checks.
+   The count starts over with every other saved connection, a new password
+   for the same network name included.
 
 A network without a password only ever gets the remembered channel: nothing
 tells one open network from another of the same name, so the station does not

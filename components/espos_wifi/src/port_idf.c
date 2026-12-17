@@ -238,8 +238,11 @@ static void scanq_reset(void)
 static RTC_NOINIT_ATTR espos_wifi_last_ap_t s_last_5g;
 /* Owned by the default event loop, as the hold is. */
 static espos_wifi_band_t s_band = { .base_s = CONFIG_ESPOS_WIFI_BAND_RETURN_S };
-/* The network s_band's misses were counted on (event loop only). */
-static char s_band_ssid[33];
+/* The saved connection s_band's misses were counted on (event loop only),
+ * and the one the attempt in flight uses (set by p_connect). Keyed on SSID
+ * and password, espos_wifi_band_net_key(). */
+static uint32_t s_band_net;
+static atomic_uint s_attempt_net;
 static esp_timer_handle_t s_band_timer;
 static const char s_band_base[] = "ESPOS_WIFI_BAND";
 /* Channel of the current association, and whether the operator pinned its
@@ -989,9 +992,10 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         if (atomic_exchange(&s_band_moved, false)) {
             espos_wifi_band_on_move(&s_band);
         }
-        if (strcmp(s_band_ssid, link.ssid) != 0) {
+        uint32_t net = atomic_load(&s_attempt_net);
+        if (net != s_band_net) {
             espos_wifi_band_on_new_network(&s_band);
-            memcpy(s_band_ssid, link.ssid, sizeof(s_band_ssid));
+            s_band_net = net;
         }
         espos_wifi_band_on_join(&s_band, e->channel);
 #endif
@@ -1359,6 +1363,7 @@ static esp_err_t p_connect(void *ctx, const espos_wifi_net_t *net)
                                                                   : JOIN_SCAN);
 #if BAND_RETURN
     atomic_store(&s_attempt_pinned, net->has_bssid);
+    atomic_store(&s_attempt_net, espos_wifi_band_net_key(net->ssid, net->psk));
 #endif
     err = esp_wifi_connect();
     if (err != ESP_OK) {
