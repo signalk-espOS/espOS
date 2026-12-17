@@ -352,16 +352,20 @@ esp_err_t espos_sk_put_handler_register(const char *path, espos_sk_put_handler_t
         unlock();
         return ESP_ERR_NO_MEM;
     }
+    bool told = false;
     for (size_t i = 0; i < ESPOS_SK_MAX_PUT_HANDLERS; i++) {
         put_withdraw_t *w = &s.withdraws[i];
         if (w->used && !w->inflight && strcmp(w->path, path) == 0) {
             /* Taken back before the withdrawal went out: the server is told
              * true once more, never false in between. One already in flight
-             * stays, and the true follows it. */
+             * stays, and the true follows it. The server still holds the old
+             * true, so removed again, the path is withdrawn again. */
             w->used = false;
+            told = true;
         }
     }
     memset(free_slot, 0, sizeof(*free_slot));
+    free_slot->told = told;
     snprintf(free_slot->path, sizeof(free_slot->path), "%s", path);
     free_slot->cb = cb;
     free_slot->arg = arg;
