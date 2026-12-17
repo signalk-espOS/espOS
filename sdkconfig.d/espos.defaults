@@ -160,3 +160,10 @@ CONFIG_LWIP_SNTP_MAX_SERVERS=3
 # with the CLI on, a project that trims its component list (MINIMAL_BUILD,
 # COMPONENTS) fails at configure time because console is not in the build.
 CONFIG_MDNS_ENABLE_CONSOLE_CLI=n
+
+# ---- 802.11v. CONFIG_ESPOS_WIFI_BAND_NEIGHBOR_REPORT turns on IDF's 802.11k/v
+# code for the neighbor report on chips with 5 GHz, and 802.11v (BSS
+# transition) would come with it. espos_wifi sets no btm_enabled: IDF answers
+# a transition request with a disconnect and a connect of its own, behind the
+# station state machine, so 802.11v stays out of the image.
+# CONFIG_ESP_WIFI_WNM_SUPPORT is not set

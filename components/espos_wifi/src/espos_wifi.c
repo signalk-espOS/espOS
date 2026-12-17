@@ -874,8 +874,9 @@ static bool scan_running(void)
     return s.scanning;
 }
 
-/* Under the lock. The band scan takes about 120 ms; one still marked running
- * long after that has lost its result, and must keep neither the setup
+/* Under the lock. The band scan takes about 120 ms, a few seconds when it
+ * covers all of 5 GHz; one still marked running long after that has lost its
+ * result, and must keep neither the setup
  * portal from listing networks nor the next check from running. By then the
  * port no longer gives the next result to it (wifi_scanq.c). */
 static bool band_running(void)

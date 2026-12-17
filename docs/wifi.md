@@ -115,17 +115,55 @@ band is chosen through the network slots instead.
 A drop during which only 2.4 GHz answers (an access point that restarts and
 brings 2.4 GHz up first, say) would leave the station on 2.4 GHz until the
 next drop, and on a chip with 802.15.4 every 2.4 GHz frame is noise on the
-Zigbee or Thread channel. So while the station
-is on 2.4 GHz and its network is the one last joined on 5 GHz since power-on
-(one such access point is remembered, as for the fast reconnect), it scans
-that one 5 GHz channel for the same SSID: 30 s after the join (or after
+Zigbee or Thread channel. So while the station is on 2.4 GHz it checks for
+5 GHz now and then: 30 s after the join (or after
 `CONFIG_ESPOS_WIFI_BAND_RETURN_S`, if that is shorter) and then every
 `CONFIG_ESPOS_WIFI_BAND_RETURN_S` (300 s by default, 0 turns it off). After a
 move that failed (below), the longer wait holds, also for the first check after
-a later 2.4 GHz join, until the station joins on 5 GHz again. The scan
-lasts about 100 ms (120 ms on a DFS channel, which is scanned passively), so
-802.15.4 loses the radio only that long. A preference of 0 still checks, and
-moves when 5 GHz is the stronger signal.
+a later 2.4 GHz join, until the station joins on 5 GHz again. A preference of
+0 still checks, and moves when 5 GHz is the stronger signal.
+
+Each check scans for the same SSID, on as few 5 GHz channels as it can, since
+802.15.4 loses the radio while it scans (about 100 ms a channel, 120 ms on a
+DFS channel, which is scanned passively):
+
+1. **The access point's neighbor report (802.11k).** When the access point
+   offers radio measurements, the station asks it for its neighbor report
+   before each check and scans the 5 GHz channels the report names, plus the
+   remembered channel below. It moves to the strongest of them within the
+   preference, whichever access point of the network that is. A report that
+   names more than four 5 GHz channels is not used: it counts as no report.
+   Networks whose
+   access points choose their own channel (UniFi, Omada and most
+   controller-managed ones) move channels without telling the station; the
+   report says where they went. The access point has about a second to
+   answer. Turning `CONFIG_ESPOS_WIFI_BAND_NEIGHBOR_REPORT` off (it is on by
+   default) leaves the report out, and with it IDF's 802.11k code in the
+   image. To get the answer,
+   the station tells the access point at every join that it takes radio
+   measurements, and IDF then answers beacon measurement requests with scans
+   of its own. Controllers that ask clients for those (for location, or for
+   their own roaming decisions) take the radio from 802.15.4 for them; turn
+   the option off on such a network if Zigbee or Thread suffers.
+2. **The remembered channel.** Without a report, the station scans the one
+   channel its network was last joined or heard on at 5 GHz since power-on
+   (one such access point is remembered, as for the fast reconnect). Without
+   one either, it stays until the next scan of all channels.
+3. **All of 5 GHz, rarely.** When two checks in a row heard no access point
+   to move to (nothing, or only ones more than the preference weaker), the
+   next check scans every 5 GHz channel the country allows, once: about 3 s
+   of the radio. That also covers a neighbor report that names only the
+   other access points. Then it goes back to the report or the remembered
+   channel, and scans all of 5 GHz again only after two more such checks.
+   The count starts over with every other saved connection, a new password
+   for the same network name included.
+
+A network without a password only ever gets the remembered channel: nothing
+tells one open network from another of the same name, so the station does not
+go looking for one elsewhere.
+
+Whatever a check hears on 5 GHz becomes the remembered access point, whether
+the station moves or not, so the next check looks on the new channel.
 
 When the access point is back within the preference, the station leaves the
 2.4 GHz one and joins it. To the address hold ([Short drops](#short-drops))
@@ -150,6 +188,28 @@ associated with aa:bb:cc:dd:ee:f1 on channel 11 (2.4 GHz), RSSI -57 dBm, the bes
 on 2.4 GHz: looking for aa:bb:cc:dd:ee:f0 on 5 GHz channel 149 in 30 s
 5 GHz check: aa:bb:cc:dd:ee:f0 on channel 149 is back at -46 dBm (channel 11: -57 dBm); moving to it
 ```
+
+The check logs where it looked. With a neighbor report:
+
+```
+on 2.4 GHz: asking the access point for its 5 GHz neighbors in 30 s
+5 GHz check: the neighbor report names 5 GHz channel(s) 36 161; scanning those and the last one
+5 GHz check: aa:bb:cc:dd:ee:f0 on channel 161 is back at -48 dBm (channel 11: -57 dBm); moving to it
+```
+
+Without one, after the access point changed channel:
+
+```
+5 GHz check: "boat" not heard on channel 149; staying on channel 11 at -57 dBm
+5 GHz check: "boat" not heard on channel 149; staying on channel 11 at -57 dBm
+5 GHz check: no access point of "boat" to move to in 2 checks; scanning all of 5 GHz once
+5 GHz check: aa:bb:cc:dd:ee:f0 on channel 161 is back at -48 dBm (channel 11: -57 dBm); moving to it
+```
+
+The station does not take BSS transition requests (802.11v): IDF answers
+one by leaving the access point and joining the target on its own, beside the
+state machine that runs the station's connects. Band steering and roaming
+assistants of a controller therefore do not reach it.
 
 ## Access points that keep a restarted station
 
