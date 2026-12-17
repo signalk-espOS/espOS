@@ -183,6 +183,28 @@ TEST_CASE("a withdrawal whose send failed goes out again", "[inbound][putmeta]")
     stream_down();
 }
 
+/* Handlers that come and go while offline were never shown to a server, so
+ * they owe it nothing and must not crowd out a path that was. */
+TEST_CASE("only a path some server heard of is withdrawn", "[inbound][putmeta]")
+{
+    char path[32];
+    stream_up();
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm9.state", on_put, NULL));
+    drain();
+    espos_sk_inbound_set_connected(false);
+    for (int i = 0; i < 2 * ESPOS_SK_MAX_PUT_HANDLERS; i++) {
+        snprintf(path, sizeof(path), "pm9.tmp%d", i);
+        TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register(path, on_put, NULL));
+        TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister(path));
+    }
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm9.state"));
+    stream_up();
+    drain();
+    TEST_ASSERT_EQUAL(1, s_n);
+    TEST_ASSERT_EQUAL_STRING(META_FALSE("pm9.state"), s_frames[0]);
+    stream_down();
+}
+
 TEST_CASE("a path taken back before its withdrawal is never told false", "[inbound][putmeta]")
 {
     stream_down();

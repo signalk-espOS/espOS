@@ -70,6 +70,10 @@ typedef struct {
      * control only where the meta says so, and signalk-server sets it only
      * for its plugins' handlers, so a device has to say it itself. */
     bool announced;
+    /* Announced to some server since it was registered. Only such a path is
+     * withdrawn: one no server heard of needs no false, and leaving it out
+     * keeps the withdrawal table for paths a client may show as controls. */
+    bool told;
 } put_handler_t;
 
 /* A path unregistered while the server may still hold supportsPut:true for
@@ -380,8 +384,10 @@ static void withdraw_locked(const char *path)
         }
     }
     if (!free_w) {
-        /* More paths went while offline than a table of handlers holds: the
-         * server keeps this one's stale flag until it restarts. */
+        /* Not expected: only announced paths are withdrawn, and withdrawals
+         * go out before any announcement, so they stay within the handler
+         * count. Should it happen, the server keeps this path's stale flag
+         * until it restarts. */
         ESP_LOGW(TAG, "no room to withdraw supportsPut for %s", path);
         return;
     }
@@ -401,7 +407,9 @@ esp_err_t espos_sk_put_handler_unregister(const char *path)
         if (s.handlers[i].used && strcmp(s.handlers[i].path, path) == 0) {
             s.handlers[i].used = false;
             s.handlers[i].announced = false;
-            withdraw_locked(path);
+            if (s.handlers[i].told) {
+                withdraw_locked(path);
+            }
             unlock();
             return ESP_OK;
         }
@@ -509,6 +517,7 @@ static char *take_put_meta_locked(void)
             char *out = espos_sk_supports_put_frame(h->path, true);
             if (out) {
                 h->announced = true;
+                h->told = true;
             }
             return out;
         }
