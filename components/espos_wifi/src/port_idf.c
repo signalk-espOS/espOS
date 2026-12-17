@@ -628,10 +628,13 @@ static bool band_ask_ap(void)
 #endif
 }
 
-/* Is there a 5 GHz AP of this network to look for, or to ask for? */
+/* Is there a 5 GHz AP of this network to look for, or to ask for? Misses
+ * earned on this network count too: they stand for a 5 GHz AP once seen or
+ * named, and the scan of all of 5 GHz they call for needs neither. */
 static bool band_probe_ready(void)
 {
-    return !atomic_load(&s_assoc_pinned) && (band_have_last() || band_ask_ap());
+    return !atomic_load(&s_assoc_pinned) &&
+           (band_have_last() || band_ask_ap() || s_band.misses >= ESPOS_WIFI_BAND_MISSES_BEFORE_ALL);
 }
 
 /* After a lease on the current association: the first check soon, if the
