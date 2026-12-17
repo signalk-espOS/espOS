@@ -38,6 +38,23 @@ TEST_CASE("meta: an unreadable reply is the server's meta, never overwritten", "
     TEST_ASSERT_EQUAL(ESPOS_SK_META_DONE, espos_sk_meta_after_get(200, ESPOS_SK_META_UNREADABLE));
 }
 
+/* The device's own supportsPut delta reaches the server before this GET on
+ * every connection. Taken for the server's meta, it would keep the declared
+ * units and description off every path with a PUT handler. */
+TEST_CASE("meta: a reply that holds only supportsPut is no meta", "[sk_meta]")
+{
+    TEST_ASSERT_EQUAL(ESPOS_SK_META_NONE, espos_sk_meta_seen("{\"supportsPut\":true}", false, NULL));
+    TEST_ASSERT_EQUAL(ESPOS_SK_META_NONE, espos_sk_meta_seen("{\"supportsPut\":false}", false, NULL));
+    TEST_ASSERT_EQUAL(ESPOS_SK_META_NONE, espos_sk_meta_seen("{}", false, NULL));
+    TEST_ASSERT_EQUAL(ESPOS_SK_META_NONE, espos_sk_meta_seen("", false, NULL));
+    TEST_ASSERT_EQUAL(ESPOS_SK_META_PRESENT,
+                      espos_sk_meta_seen("{\"supportsPut\":true,\"units\":\"V\"}", false, NULL));
+    TEST_ASSERT_EQUAL(ESPOS_SK_META_OURS,
+                      espos_sk_meta_seen("{\"supportsPut\":true,\"units\":\"V\"}", false, "{\"units\":\"V\"}"));
+    TEST_ASSERT_EQUAL(ESPOS_SK_META_UNREADABLE, espos_sk_meta_seen("{\"supportsPut\":tr", false, NULL));
+    TEST_ASSERT_EQUAL(ESPOS_SK_META_UNREADABLE, espos_sk_meta_seen("{\"supportsPut\":true}", true, NULL));
+}
+
 TEST_CASE("meta: a refused token ends the round", "[sk_meta]")
 {
     TEST_ASSERT_EQUAL(ESPOS_SK_META_UNAUTHORIZED, espos_sk_meta_after_get(401, ESPOS_SK_META_NONE));

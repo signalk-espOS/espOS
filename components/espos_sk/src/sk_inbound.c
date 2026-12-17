@@ -74,6 +74,11 @@ typedef struct {
      * path, from this connection or an earlier one: the slot stays taken
      * until supportsPut:false has gone out. */
     bool withdraw;
+    /* The false is with the stream task. The task takes the next frame only
+     * after a send went through, and a failed send disconnects first, so the
+     * next take frees the slot and a disconnect puts the withdrawal back:
+     * lost, it would leave clients a control the device answers 405. */
+    bool withdraw_inflight;
 } put_handler_t;
 
 /* Tables are heap-allocated on first use: ~8 KiB of static .bss here was
@@ -424,6 +429,7 @@ void espos_sk_inbound_set_connected(bool connected)
         s.dirty = s.n_subs > 0;
         for (size_t i = 0; s.handlers && i < ESPOS_SK_MAX_PUT_HANDLERS; i++) {
             s.handlers[i].announced = false;
+            s.handlers[i].withdraw_inflight = false;
         }
         /* pending PUTs cannot complete any more */
         for (size_t i = 0; i < MAX_PUTS; i++) {
@@ -463,7 +469,7 @@ static char *take_put_meta_locked(void)
 {
     for (size_t i = 0; s.connected && s.handlers && i < ESPOS_SK_MAX_PUT_HANDLERS; i++) {
         put_handler_t *h = &s.handlers[i];
-        bool owed = h->used ? !h->announced : h->withdraw;
+        bool owed = h->used ? !h->announced : h->withdraw && !h->withdraw_inflight;
         if (!owed) {
             continue;
         }
@@ -474,7 +480,7 @@ static char *take_put_meta_locked(void)
         if (h->used) {
             h->announced = true;
         } else {
-            h->withdraw = false;
+            h->withdraw_inflight = true;
         }
         return out;
     }
@@ -494,6 +500,13 @@ char *espos_sk_inbound_take_frame(void)
 {
     ensure_init();
     lock();
+    /* Asked again on the same connection: the frame before went out. */
+    for (size_t i = 0; s.handlers && i < ESPOS_SK_MAX_PUT_HANDLERS; i++) {
+        if (s.handlers[i].withdraw_inflight) {
+            s.handlers[i].withdraw = false;
+            s.handlers[i].withdraw_inflight = false;
+        }
+    }
     char *out = NULL;
     if (s.raw_n) {
         out = s.raw[s.raw_head];

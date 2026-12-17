@@ -159,6 +159,30 @@ TEST_CASE("unregistering while disconnected withdraws on the next connection", "
     stream_down();
 }
 
+/* The stream task takes a frame and then sends it; a send that fails
+ * disconnects before the next take. A withdrawal lost there would leave
+ * clients a switch the device answers 405. */
+TEST_CASE("a withdrawal whose send failed goes out again", "[inbound][putmeta]")
+{
+    stream_up();
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm8.state", on_put, NULL));
+    drain();
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm8.state"));
+    char *f = espos_sk_inbound_take_frame();
+    TEST_ASSERT_EQUAL_STRING(META_FALSE("pm8.state"), f);
+    free(f);
+    stream_up(); /* the send failed: no further take on that connection */
+    drain();
+    TEST_ASSERT_EQUAL(1, s_n);
+    TEST_ASSERT_EQUAL_STRING(META_FALSE("pm8.state"), s_frames[0]);
+
+    /* went through this time: the next take freed it */
+    stream_up();
+    drain();
+    TEST_ASSERT_EQUAL(0, s_n);
+    stream_down();
+}
+
 TEST_CASE("a path taken back before its withdrawal is never told false", "[inbound][putmeta]")
 {
     stream_down();

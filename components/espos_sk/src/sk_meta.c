@@ -55,6 +55,33 @@ bool espos_sk_meta_holds(const char *server_json, const char *ours_json)
     return holds;
 }
 
+espos_sk_meta_seen_t espos_sk_meta_seen(const char *server_json, bool truncated, const char *ours_json)
+{
+    if (!server_json || !server_json[0]) {
+        return ESPOS_SK_META_NONE;
+    }
+    /* A cut-off or unparsable reply is a server that has meta, more than the
+     * device can read -- not one that has none. */
+    cJSON *j = truncated ? NULL : cJSON_Parse(server_json);
+    if (!j) {
+        return ESPOS_SK_META_UNREADABLE;
+    }
+    espos_sk_meta_seen_t seen = ESPOS_SK_META_NONE;
+    if (cJSON_IsObject(j)) {
+        /* supportsPut is this device's own word (the PUT handler meta goes out
+         * as a delta at every connect, ahead of this GET). Counted as the
+         * server's, it would keep the declared units and description off a
+         * switch path for good. */
+        cJSON_DeleteItemFromObjectCaseSensitive(j, "supportsPut");
+        if (j->child) {
+            seen = ours_json && espos_sk_meta_holds(server_json, ours_json) ? ESPOS_SK_META_OURS
+                                                                            : ESPOS_SK_META_PRESENT;
+        }
+    }
+    cJSON_Delete(j);
+    return seen;
+}
+
 espos_sk_meta_step_t espos_sk_meta_after_put(int status)
 {
     if (status >= 200 && status < 300) {

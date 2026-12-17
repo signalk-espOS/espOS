@@ -773,13 +773,7 @@ int espos_sk_http_get_meta(const espos_sk_server_t *srv, const char *token, cons
     /* A cut-off or unparsable reply is a server that has meta, more than the
      * device can read -- not one that has none. An empty body has none. */
     if (status == 200 && resp && resp[0]) {
-        cJSON *j = truncated ? NULL : cJSON_Parse(resp);
-        if (!j) {
-            *seen = ESPOS_SK_META_UNREADABLE;
-        } else if (cJSON_IsObject(j) && j->child) {
-            *seen = ours && espos_sk_meta_holds(resp, ours) ? ESPOS_SK_META_OURS : ESPOS_SK_META_PRESENT;
-        }
-        cJSON_Delete(j);
+        *seen = espos_sk_meta_seen(resp, truncated, ours);
     }
     free(resp);
     return status;
