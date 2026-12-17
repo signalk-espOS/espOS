@@ -221,23 +221,38 @@ TEST_CASE("subscriptions go out before the supportsPut meta", "[inbound][putmeta
     stream_down();
 }
 
-/* A withdrawal holds its slot only until it goes out, and never at the cost
- * of a handler the application asks for. */
-TEST_CASE("withdrawals waiting to go out do not fill the handler table", "[inbound][putmeta]")
+/* A full table of handlers, one swapped for another before the stream task
+ * got to it: the new path is announced and the old one still withdrawn. */
+TEST_CASE("a handler that takes a full table's slot keeps the old path's withdrawal", "[inbound][putmeta]")
 {
     char path[32];
-    stream_down();
+    stream_up();
     for (int i = 0; i < ESPOS_SK_MAX_PUT_HANDLERS; i++) {
         snprintf(path, sizeof(path), "pm7.%d", i);
         TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register(path, on_put, NULL));
+    }
+    drain();
+    TEST_ASSERT_EQUAL(ESPOS_SK_MAX_PUT_HANDLERS, frames_with("\"supportsPut\":true"));
+    TEST_ASSERT_EQUAL(ESP_ERR_NO_MEM, espos_sk_put_handler_register("pm7.new", on_put, NULL));
+
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm7.0"));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm7.new", on_put, NULL));
+    drain();
+    TEST_ASSERT_EQUAL(2, s_n);
+    TEST_ASSERT_EQUAL_STRING(META_FALSE("pm7.0"), s_frames[0]);
+    TEST_ASSERT_EQUAL_STRING(META_TRUE("pm7.new"), s_frames[1]);
+
+    /* every path that goes is withdrawn, also all at once while offline */
+    espos_sk_inbound_set_connected(false);
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm7.new"));
+    for (int i = 1; i < ESPOS_SK_MAX_PUT_HANDLERS; i++) {
+        snprintf(path, sizeof(path), "pm7.%d", i);
         TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister(path));
     }
-    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm7.new", on_put, NULL));
     stream_up();
     drain();
-    TEST_ASSERT_EQUAL(1, frames_with(META_TRUE("pm7.new")));
-    TEST_ASSERT_EQUAL(ESPOS_SK_MAX_PUT_HANDLERS - 1, frames_with("\"supportsPut\":false"));
-    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm7.new"));
-    drain();
+    TEST_ASSERT_EQUAL(ESPOS_SK_MAX_PUT_HANDLERS, s_n);
+    TEST_ASSERT_EQUAL(ESPOS_SK_MAX_PUT_HANDLERS, frames_with("\"supportsPut\":false"));
+    TEST_ASSERT_EQUAL(1, frames_with(META_FALSE("pm7.new")));
     stream_down();
 }

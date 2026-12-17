@@ -70,16 +70,20 @@ typedef struct {
      * control only where the meta says so, and signalk-server sets it only
      * for its plugins' handlers, so a device has to say it itself. */
     bool announced;
-    /* Unregistered, and the server still holds supportsPut:true for the
-     * path, from this connection or an earlier one: the slot stays taken
-     * until supportsPut:false has gone out. */
-    bool withdraw;
+} put_handler_t;
+
+/* A path unregistered while the server may still hold supportsPut:true for
+ * it, from this connection or an earlier one; kept apart from the handlers so
+ * a new handler never costs an old path its supportsPut:false. Lost, a
+ * withdrawal leaves clients a control the device answers 405. */
+typedef struct {
+    char path[ESPOS_SK_PATH_MAX];
+    bool used;
     /* The false is with the stream task. The task takes the next frame only
      * after a send went through, and a failed send disconnects first, so the
-     * next take frees the slot and a disconnect puts the withdrawal back:
-     * lost, it would leave clients a control the device answers 405. */
-    bool withdraw_inflight;
-} put_handler_t;
+     * next take ends the withdrawal and a disconnect puts it back. */
+    bool inflight;
+} put_withdraw_t;
 
 /* Tables are heap-allocated on first use: ~8 KiB of static .bss here was
  * enough to push the ESP32-P4 main task stack out of internal RAM into
@@ -108,6 +112,7 @@ static struct {
     bool server_ids;           /* this connection's hello lists subscriptionIds */
     put_t puts[MAX_PUTS];
     put_handler_t *handlers;   /* ESPOS_SK_MAX_PUT_HANDLERS, allocated on first register */
+    put_withdraw_t *withdraws; /* ESPOS_SK_MAX_PUT_HANDLERS, allocated with handlers */
     uint32_t puts_in, puts_rejected;
     char *raw[MAX_RAW];        /* outbound frames waiting for the stream task */
     size_t raw_head, raw_n;
@@ -313,23 +318,19 @@ esp_err_t espos_sk_put_handler_register(const char *path, espos_sk_put_handler_t
     ensure_init();
     lock();
     if (!s.handlers) {
-        s.handlers = calloc(ESPOS_SK_MAX_PUT_HANDLERS, sizeof(put_handler_t));
-        if (!s.handlers) {
+        put_handler_t *h = calloc(ESPOS_SK_MAX_PUT_HANDLERS, sizeof(put_handler_t));
+        put_withdraw_t *w = calloc(ESPOS_SK_MAX_PUT_HANDLERS, sizeof(put_withdraw_t));
+        if (!h || !w) {
+            free(h);
+            free(w);
             unlock();
             return ESP_ERR_NO_MEM;
         }
+        s.handlers = h;
+        s.withdraws = w;
     }
     put_handler_t *free_slot = NULL;
-    put_handler_t *withdrawn = NULL;
     for (size_t i = 0; i < ESPOS_SK_MAX_PUT_HANDLERS; i++) {
-        if (!s.handlers[i].used && s.handlers[i].withdraw) {
-            if (strcmp(s.handlers[i].path, path) == 0) {
-                /* Taken back before the withdrawal went out: the server is
-                 * told true once more, never false in between. */
-                withdrawn = &s.handlers[i];
-            }
-            continue;
-        }
         if (s.handlers[i].used && strcmp(s.handlers[i].path, path) == 0) {
             /* Re-registering a path replaces it rather than adding a second
              * handler: two handlers for one path have no defined winner, and
@@ -343,21 +344,18 @@ esp_err_t espos_sk_put_handler_register(const char *path, espos_sk_put_handler_t
             free_slot = &s.handlers[i];
         }
     }
-    if (withdrawn) {
-        free_slot = withdrawn;
-    }
-    if (!free_slot) {
-        /* Only withdrawals left: a handler outranks telling the server about
-         * one that went. The stale flag then lasts until the server restarts. */
-        for (size_t i = 0; i < ESPOS_SK_MAX_PUT_HANDLERS && !free_slot; i++) {
-            if (!s.handlers[i].used) {
-                free_slot = &s.handlers[i];
-            }
-        }
-    }
     if (!free_slot) {
         unlock();
         return ESP_ERR_NO_MEM;
+    }
+    for (size_t i = 0; i < ESPOS_SK_MAX_PUT_HANDLERS; i++) {
+        put_withdraw_t *w = &s.withdraws[i];
+        if (w->used && !w->inflight && strcmp(w->path, path) == 0) {
+            /* Taken back before the withdrawal went out: the server is told
+             * true once more, never false in between. One already in flight
+             * stays, and the true follows it. */
+            w->used = false;
+        }
     }
     memset(free_slot, 0, sizeof(*free_slot));
     snprintf(free_slot->path, sizeof(free_slot->path), "%s", path);
@@ -367,6 +365,29 @@ esp_err_t espos_sk_put_handler_register(const char *path, espos_sk_put_handler_t
     unlock();
     ESP_LOGI(TAG, "PUT handler for %s", path);
     return ESP_OK;
+}
+
+static void withdraw_locked(const char *path)
+{
+    put_withdraw_t *free_w = NULL;
+    for (size_t i = 0; i < ESPOS_SK_MAX_PUT_HANDLERS; i++) {
+        put_withdraw_t *w = &s.withdraws[i];
+        if (w->used && !w->inflight && strcmp(w->path, path) == 0) {
+            return; /* already owed */
+        }
+        if (!w->used && !free_w) {
+            free_w = w;
+        }
+    }
+    if (!free_w) {
+        /* More paths went while offline than a table of handlers holds: the
+         * server keeps this one's stale flag until it restarts. */
+        ESP_LOGW(TAG, "no room to withdraw supportsPut for %s", path);
+        return;
+    }
+    snprintf(free_w->path, sizeof(free_w->path), "%s", path);
+    free_w->inflight = false;
+    free_w->used = true;
 }
 
 esp_err_t espos_sk_put_handler_unregister(const char *path)
@@ -380,7 +401,7 @@ esp_err_t espos_sk_put_handler_unregister(const char *path)
         if (s.handlers[i].used && strcmp(s.handlers[i].path, path) == 0) {
             s.handlers[i].used = false;
             s.handlers[i].announced = false;
-            s.handlers[i].withdraw = true;
+            withdraw_locked(path);
             unlock();
             return ESP_OK;
         }
@@ -429,7 +450,7 @@ void espos_sk_inbound_set_connected(bool connected)
         s.dirty = s.n_subs > 0;
         for (size_t i = 0; s.handlers && i < ESPOS_SK_MAX_PUT_HANDLERS; i++) {
             s.handlers[i].announced = false;
-            s.handlers[i].withdraw_inflight = false;
+            s.withdraws[i].inflight = false;
         }
         /* pending PUTs cannot complete any more */
         for (size_t i = 0; i < MAX_PUTS; i++) {
@@ -467,22 +488,30 @@ static void mark_sent_locked(const char *pattern)
  * every connection without holding up what the device asked to receive. */
 static char *take_put_meta_locked(void)
 {
-    for (size_t i = 0; s.connected && s.handlers && i < ESPOS_SK_MAX_PUT_HANDLERS; i++) {
+    if (!s.connected || !s.handlers) {
+        return NULL;
+    }
+    /* Withdrawals first: a path unregistered and registered again while its
+     * false is in flight must end on true. */
+    for (size_t i = 0; i < ESPOS_SK_MAX_PUT_HANDLERS; i++) {
+        put_withdraw_t *w = &s.withdraws[i];
+        if (w->used && !w->inflight) {
+            char *out = espos_sk_supports_put_frame(w->path, false);
+            if (out) {
+                w->inflight = true;
+            }
+            return out; /* NULL: still owed, the next call tries again */
+        }
+    }
+    for (size_t i = 0; i < ESPOS_SK_MAX_PUT_HANDLERS; i++) {
         put_handler_t *h = &s.handlers[i];
-        bool owed = h->used ? !h->announced : h->withdraw && !h->withdraw_inflight;
-        if (!owed) {
-            continue;
+        if (h->used && !h->announced) {
+            char *out = espos_sk_supports_put_frame(h->path, true);
+            if (out) {
+                h->announced = true;
+            }
+            return out;
         }
-        char *out = espos_sk_supports_put_frame(h->path, h->used);
-        if (!out) {
-            return NULL; /* still owed: the next call tries again */
-        }
-        if (h->used) {
-            h->announced = true;
-        } else {
-            h->withdraw_inflight = true;
-        }
-        return out;
     }
     return NULL;
 }
@@ -501,10 +530,10 @@ char *espos_sk_inbound_take_frame(void)
     ensure_init();
     lock();
     /* Asked again on the same connection: the frame before went out. */
-    for (size_t i = 0; s.handlers && i < ESPOS_SK_MAX_PUT_HANDLERS; i++) {
-        if (s.handlers[i].withdraw_inflight) {
-            s.handlers[i].withdraw = false;
-            s.handlers[i].withdraw_inflight = false;
+    for (size_t i = 0; s.withdraws && i < ESPOS_SK_MAX_PUT_HANDLERS; i++) {
+        if (s.withdraws[i].inflight) {
+            s.withdraws[i].used = false;
+            s.withdraws[i].inflight = false;
         }
     }
     char *out = NULL;
