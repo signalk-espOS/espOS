@@ -40,7 +40,7 @@ typedef enum {
 #define ESPOS_WIFI_REASON_LOST_IP         1003
 #define ESPOS_WIFI_REASON_CONFIG_CHANGE   1004
 #define ESPOS_WIFI_REASON_DISABLED        1005
-/* An auth failure (espos_wifi_reason_is_auth) with a 64-hex-digit password,
+/* A refusal (espos_wifi_reason_is_auth) of a 64-hex-digit password,
  * which IDF takes as the key itself. WPA2-PSK accepts that; WPA3-SAE needs
  * the passphrase, and the station picks SAE on a WPA2/WPA3 network, so such
  * a key fails there however right it is (espOS #430). */
@@ -57,8 +57,8 @@ typedef enum {
 #define ESPOS_WIFI_PORTAL_HOLD_MAX_MS 600000u
 
 /* The access point refused the credentials: 202 (AUTH_FAIL), 15
- * (4WAY_HANDSHAKE_TIMEOUT), 204 (HANDSHAKE_TIMEOUT) or
- * ESPOS_WIFI_REASON_KEY_NOT_PASSPHRASE. Retrying does not fix
+ * (4WAY_HANDSHAKE_TIMEOUT) or ESPOS_WIFI_REASON_KEY_NOT_PASSPHRASE. Not 204
+ * (HANDSHAKE_TIMEOUT), which a weak signal causes as often. Retrying does not fix
  * these, so a round that failed on nothing else waits backoff_max_ms. */
 bool espos_wifi_reason_is_auth(int reason);
 /* A password of exactly 64 hex digits: the key, not a passphrase. */

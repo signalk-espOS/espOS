@@ -22,8 +22,9 @@
 
 bool espos_wifi_reason_is_auth(int reason)
 {
-    /* AUTH_FAIL, 4WAY_HANDSHAKE_TIMEOUT, HANDSHAKE_TIMEOUT (wifi_reason.c) */
-    return reason == 202 || reason == 15 || reason == 204 || reason == ESPOS_WIFI_REASON_KEY_NOT_PASSPHRASE;
+    /* AUTH_FAIL and 4WAY_HANDSHAKE_TIMEOUT (wifi_reason.c). Not 204
+     * (HANDSHAKE_TIMEOUT), which a weak signal causes as often. */
+    return reason == 202 || reason == 15 || reason == ESPOS_WIFI_REASON_KEY_NOT_PASSPHRASE;
 }
 
 bool espos_wifi_psk_is_key(const char *psk)
@@ -90,6 +91,18 @@ static void portal_up(espos_wifi_sm_t *sm)
     sm->portal_due_ms = 0;
 }
 
+/* The portal stopped, whoever stopped it: nobody is left to wait for, so a
+ * held attempt is due now. Callers re-arm for state_due_ms, and it goes on
+ * the next timer fire. */
+static void portal_gone(espos_wifi_sm_t *sm)
+{
+    sm->portal_idle_since_ms = 0;
+    if (sm->st.portal_hold) {
+        sm->st.backoff_until_ms = now(sm);
+        sm->state_due_ms = sm->st.backoff_until_ms ? sm->st.backoff_until_ms : 1;
+    }
+}
+
 static void portal_down(espos_wifi_sm_t *sm)
 {
     if (sm->st.portal_active) {
@@ -98,13 +111,7 @@ static void portal_down(espos_wifi_sm_t *sm)
         }
         sm->st.portal_active = false;
         sm->st.portal_clients = 0;
-        sm->portal_idle_since_ms = 0;
-        if (sm->st.portal_hold) {
-            /* Nobody is left to wait for: the attempt is due now. The callers
-             * re-arm for state_due_ms, so it goes on the next timer fire. */
-            sm->st.backoff_until_ms = now(sm);
-            sm->state_due_ms = sm->st.backoff_until_ms ? sm->st.backoff_until_ms : 1;
-        }
+        portal_gone(sm);
     }
     sm->portal_due_ms = 0;
 }
@@ -328,7 +335,9 @@ static void attempt_failed(espos_wifi_sm_t *sm, int reason, bool held)
     }
     sm->st.reason = reason;
     sm->connect_in_flight = false;
-    if (auth && sm->st.net_index >= 0 && sm->st.net_index < 8) {
+    /* Not for a drop from a connection, which the password got through: a
+     * rekey that times out there says nothing about it. */
+    if (auth && sm->st.state != ESPOS_WIFI_ST_CONNECTED && sm->st.net_index >= 0 && sm->st.net_index < 8) {
         sm->st.refused_mask |= (uint8_t)(1u << sm->st.net_index);
     }
     if (sm->st.state == ESPOS_WIFI_ST_CONNECTED) {
@@ -787,6 +796,7 @@ void espos_wifi_sm_event(espos_wifi_sm_t *sm, espos_wifi_event_t ev, const void 
         if (sm->st.portal_active) {
             sm->st.portal_active = false;
             sm->st.portal_clients = 0;
+            portal_gone(sm);
             sm->portal_due_ms = now(sm) + 10000;
             if (sm->portal_due_ms == 0) {
                 sm->portal_due_ms = 1;
@@ -805,6 +815,9 @@ void espos_wifi_sm_event(espos_wifi_sm_t *sm, espos_wifi_event_t ev, const void 
         if (sm->st.portal_active) {
             portal_down(sm);
             portal_policy(sm);
+            if (sm->st.portal_hold) {
+                rearm_state(sm); /* the bounce dropped every client: the held attempt is due */
+            }
             notify(sm);
         }
         return;

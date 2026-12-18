@@ -54,6 +54,9 @@ static struct {
      * the radio: `scanning` is set, and the drainer starts it once the radio
      * is free, instead of the web UI being told to come back (espOS #430). */
     bool scan_queued;
+    /* scan_running() wrote a scan off: the stall tick tells the page, which
+     * otherwise waits for a wifi_scan event that never comes. */
+    bool scan_lost;
     /* The port's short scan for the 5 GHz AP (wifi_band.c) runs: a scan
      * asked for meanwhile waits (scan_queued), since its results would go to
      * the band check instead. */
@@ -402,7 +405,17 @@ static void stall_timer_cb(TimerHandle_t t)
     if (s.drv->set_tx_power && espos_wifi_txp_tick(&s.txp)) {
         queue_action(ACT_TX_POWER, NULL);
     }
+    (void)scan_running(); /* writes off a scan whose result never came */
+    bool lost = s.scan_lost;
+    s.scan_lost = false;
     unlock();
+    if (lost) {
+        char *json = NULL;
+        if (espos_wifi_scan_json(&json) == ESP_OK) {
+            espos_httpd_sse_publish("wifi_scan", json);
+            free(json);
+        }
+    }
     drain();
 }
 
@@ -609,6 +622,8 @@ static void drain_all(void)
             bool go = s.sm_ready && s.scanning && !band_running();
             if (go) {
                 s.scan_ms = s.drv->sm_port->now_ms(NULL); /* its own result window from now */
+            } else if (s.scanning) {
+                s.scan_queued = true; /* a band scan got in first: its end, or the stall tick, asks again */
             }
             unlock();
             if (!go) {
@@ -943,6 +958,7 @@ static bool scan_running(void)
     if (s.scanning && s.drv->sm_port->now_ms(NULL) - s.scan_ms >= stale) {
         s.scanning = false; /* and stays so past a clock wrap */
         s.scan_queued = false;
+        s.scan_lost = true;
     }
     return s.scanning;
 }

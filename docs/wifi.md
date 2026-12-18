@@ -53,7 +53,7 @@ When a connection fails, the status says why, as `reason: {code, text}`:
 | 1005 | station disabled |
 | 1006 | 64-digit key refused: WPA3 needs the passphrase, not the key |
 
-A round in which every network refused its password (202, 15, 204 or 1006)
+A round in which every network refused its password (202, 15 or 1006)
 waits `backoff_max_s` at once instead of starting the backoff at 1 s: the
 next round would be refused the same way, and each round drags the setup
 network across channels (below). Saving the network again, with a new
@@ -61,7 +61,7 @@ password or the same one, starts the next attempt at once. The status lists
 the networks that refused their password as `refused`, and the WiFi page
 asks for a new one next to each.
 
-1006 is 202, 15 or 204 for a password of exactly 64 hex digits. IDF takes
+1006 is 202 or 15 for a password of exactly 64 hex digits. IDF takes
 such a password as the key itself (the PMK, as NetworkManager and
 `wpa_passphrase` store it). WPA2 accepts the key, but WPA3 (SAE) can only
 work from the passphrase, and on a WPA2/WPA3 network the station always
