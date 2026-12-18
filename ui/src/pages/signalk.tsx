@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useEffect, useState } from "preact/hooks";
 import { get, put, post, del, useStore, skStore, skServersStore, skWsStore, skTlsStore, fmtDuration, fmtBytes, errText, type SkServersDoc, type SkTls, type ConfigDoc, type PutResult } from "../api";
-import { Badge, Row, Msg } from "../app";
+import { Badge, ConfirmButton, Row, Msg } from "../app";
 
 const TOKEN_HELP: Record<string, string> = {
   no_server: "No server selected yet — waiting for discovery or a manual host.",
@@ -78,7 +78,7 @@ export function SignalKPage() {
               <Row k="Counters">{sk.token.counts.requests} requests · {sk.token.counts.approved} approved · {sk.token.counts.denied} denied · {sk.token.counts.unauthorized} unauthorized</Row>
               <div class="row" style="margin-top:.5rem">
                 <button disabled={!!busy || sk.token.busy || sk.server.source === "none"} onClick={() => act("request", () => post("/sk/request"), "Access requested.")}>Request access</button>
-                <button class="danger" disabled={!!busy || !sk.token.has_token} onClick={() => { if (confirm("Forget the stored token? The device will request access again.")) void act("forget", () => post("/sk/forget"), "Token forgotten."); }}>Forget token</button>
+                <ConfirmButton disabled={!!busy || !sk.token.has_token} ask="Forget it and ask again?" onConfirm={() => void act("forget", () => post("/sk/forget"), "Token forgotten.")}>Forget token</ConfirmButton>
               </div>
               <form class="row" onSubmit={(e) => { e.preventDefault(); if (token) void act("token", () => post("/sk/token", { token }), "Token submitted; verifying…").then(() => setToken("")); }}>
                 <input type="password" placeholder="Paste a token instead" style="min-width:16rem" value={token} onInput={(e) => setToken((e.target as HTMLInputElement).value)} />
@@ -132,19 +132,19 @@ export function SignalKPage() {
                   should find out what before trusting it.
                 </p>
                 <div class="row">
-                  <button class="danger" disabled={!!busy}
-                          onClick={() => { if (confirm("Trust the certificate the server is showing now? Do this only if you know why it changed.")) void act("trust", () => del("/sk/tls").then(loadTls), "Trusting the new certificate."); }}>
+                  <ConfirmButton disabled={!!busy} ask="Trust it? Only if you know why it changed"
+                                 onConfirm={() => void act("trust", () => del("/sk/tls").then(loadTls), "Trusting the new certificate.")}>
                     Trust the new certificate
-                  </button>
+                  </ConfirmButton>
                 </div>
               </>
             )}
             {st !== "cert_error" && tls.pinned && (
               <div class="row" style="margin-top:.5rem">
-                <button disabled={!!busy}
-                        onClick={() => { if (confirm("Forget the pinned certificate? The next connection pins whatever the server presents.")) void act("trust", () => del("/sk/tls").then(loadTls), "Pinned certificate forgotten."); }}>
+                <ConfirmButton class="" disabled={!!busy} ask="Forget it? The next one gets pinned"
+                               onConfirm={() => void act("trust", () => del("/sk/tls").then(loadTls), "Pinned certificate forgotten.")}>
                   Forget pinned certificate
-                </button>
+                </ConfirmButton>
               </div>
             )}
           </section>

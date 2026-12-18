@@ -3,7 +3,7 @@
 // Generic settings editor rendered from the JSON Schema (GET /config/schema).
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { get, put, post, useStore, configChangeStore, errText, fetchSystemInfo, randomKey, text, toDisplay, fromDisplay, type ConfigDoc, type ConfigFileMeta, type ConfigSchema, type JsonSchemaProp, type PutResult, type SystemInfo } from "../api";
-import { Msg, useAsync } from "../app";
+import { ConfirmButton, Msg, useAsync } from "../app";
 
 const SENTINEL = "********";
 
@@ -64,7 +64,6 @@ export function ConfigPage() {
     try { await post("/system/reboot"); setRestart(false); setOk("Rebooting…"); } catch (e) { setMsg(errText(e)); }
   }
   async function resetNs() {
-    if (!confirm(`Reset every setting in "${schema.data?.properties[ns]?.title ?? ns}" to its default?`)) return;
     const patch: Record<string, null> = {};
     for (const k of Object.keys(schema.data?.properties[ns]?.properties ?? {})) patch[k] = null;
     try { const r = await put<PutResult>("/config", { [ns]: patch }); setEdits((e) => { const o = { ...e }; delete o[ns]; return o; }); await load(); setOk(`Reset ${r.changed.length} setting(s).`); if (r.restart_required) setRestart(true); } catch (e) { setMsg(errText(e)); }
@@ -173,7 +172,7 @@ export function ConfigPage() {
             <button class="primary" disabled={!dirtyCount} onClick={save}>Save{dirtyCount ? ` (${dirtyCount})` : ""}</button>
             <button disabled={!dirtyCount} onClick={() => setEdits({})}>Discard</button>
             <span style="flex:1" />
-            <button class="danger" onClick={resetNs}>Reset section to defaults</button>
+            <ConfirmButton ask={`Reset all of "${schema.data?.properties[ns]?.title ?? ns}"?`} onConfirm={() => void resetNs()}>Reset section to defaults</ConfirmButton>
           </div>
         </section>
       )}

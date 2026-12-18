@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useEffect, useState } from "preact/hooks";
 import { get, post, del, fetchSystemInfo, skInBuild, skBuiltStore, useStore, wifiStore, skStore, skWsStore, fmtDuration, fmtBytes, errText, type SystemInfo, type Coredump, type AuthStatus } from "../api";
-import { Badge, Row, LinksRow, Msg, useAsync, navigate } from "../app";
+import { Badge, ConfirmButton, Row, LinksRow, Msg, useAsync, navigate } from "../app";
 
 export function StatusPage() {
   const wifi = useStore(wifiStore);
@@ -27,11 +27,9 @@ export function StatusPage() {
   const tokKind = sk?.token.state === "approved" ? "ok" : sk?.token.state === "denied" || sk?.token.state === "error" ? "bad" : "warn";
 
   async function reboot() {
-    if (!confirm("Reboot the device now?")) return;
     try { await post("/system/reboot"); setMsg("Rebooting… the page reconnects by itself."); } catch (e) { setMsg(errText(e)); }
   }
   async function factoryReset() {
-    if (!confirm("Erase ALL settings (WiFi, SignalK token, config) and reboot into the setup portal?")) return;
     try { await post("/system/factory-reset"); setMsg("Factory reset requested — the device reboots into the setup portal."); } catch (e) { setMsg(errText(e)); }
   }
 
@@ -89,8 +87,8 @@ export function StatusPage() {
               {i.config_storage_reset && <Msg text="Config storage was reset at boot — all values are defaults." kind="warn" />}
               {(i.ui ? i.ui === "placeholder" : i.ui_storage === false) && <Msg text="No web UI in the firmware or the storage partition; serving the placeholder page." kind="warn" />}
               <div class="row" style="margin-top:.75rem">
-                <button onClick={reboot}>Reboot</button>
-                <button class="danger" onClick={factoryReset}>Factory reset…</button>
+                <ConfirmButton class="" ask="Reboot now?" onConfirm={() => void reboot()}>Reboot</ConfirmButton>
+                <ConfirmButton ask="Erase WiFi, token and all settings?" onConfirm={() => void factoryReset()}>Factory reset…</ConfirmButton>
               </div>
             </>
           )}

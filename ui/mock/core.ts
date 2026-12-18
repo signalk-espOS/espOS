@@ -233,15 +233,16 @@ export function createMock(opts: MockOptions): Mock {
   interface WifiStatus {
     state: string; sta_enabled: boolean; hostname: string; reason: { code: number; text: string };
     connect_count: number; disconnect_count: number; attempt: number;
-    portal: { active: boolean; ssid: string; force: string; ip: string; clients: number };
+    portal: { active: boolean; ssid: string; force: string; ip: string; clients: number; hold: boolean };
+    refused: { ssid: string; key: boolean }[];
     ssid?: Scalar | undefined; network_index?: number; backoff_ms?: number;
     ip?: string; gateway?: string; netmask?: string; rssi?: number; channel?: number; bssid?: string;
   }
   const portalSsid = "espOS-" + profile.hostname.replace(/^espos-/, "");
   const wifi: WifiStatus = {
     state: "unconfigured", sta_enabled: true, hostname: profile.hostname, reason: { code: 0, text: "" },
-    connect_count: 0, disconnect_count: 0, attempt: 0,
-    portal: { active: true, ssid: portalSsid, force: "auto", ip: "192.168.4.1", clients: 0 },
+    connect_count: 0, disconnect_count: 0, attempt: 0, refused: [],
+    portal: { active: true, ssid: portalSsid, force: "auto", ip: "192.168.4.1", clients: 0, hold: false },
   };
   let wifiTimer: Timer | undefined;
   const wifiEmit = () => emit("wifi", wifiStatus());
@@ -719,7 +720,7 @@ export function createMock(opts: MockOptions): Mock {
     if (r === "/wifi/status" && m === "GET") return json(200, wifiStatus());
     if (r === "/wifi/scan" && m === "POST") {
       const bad = needJson(h); if (bad) return bad;
-      if (scan.scanning) return err(409, "busy", "scan in progress");
+      if (scan.scanning) return json(202, { status: "scanning" }); // as the device: one scan serves both
       scan = { ...scan, scanning: true };
       later(() => { scanAt = Date.now(); scan = { scanning: false, age_s: 0, results: scanResults }; emit("wifi_scan", scanDoc()); logAndMark("I", "espos_wifi", `scan done: ${scanResults.length} networks`); }, 1500);
       return json(202, { status: "scanning" });

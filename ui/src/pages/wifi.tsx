@@ -1,10 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Dirk Wahrheit
 // SPDX-License-Identifier: Apache-2.0
+import { Fragment } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { get, put, post, useStore, wifiStore, scanStore, errText, type ScanDoc, type ConfigDoc, type PutResult } from "../api";
-import { Badge, Row, Msg, hrefFor, navigate } from "../app";
+import { Badge, ConfirmButton, Row, Msg, hrefFor, navigate } from "../app";
 
 const SLOTS = [0, 1, 2, 3] as const;
+// 64 hex digits is the key itself, which WPA3 cannot use (espOS #430).
+const isKey = (psk: string) => /^[0-9a-fA-F]{64}$/.test(psk);
+const wpa3 = (auth: string | undefined) => auth === "wpa3" || auth === "wpa2/wpa3";
 
 export function WifiPage() {
   const wifi = useStore(wifiStore);
@@ -14,6 +18,7 @@ export function WifiPage() {
   const [ok, setOk] = useState("");
   const [scanning, setScanning] = useState(false);
   const [join, setJoin] = useState({ ssid: "", psk: "", slot: 0 });
+  const [fix, setFix] = useState<Record<number, string>>({});
 
   const load = () => get<ConfigDoc>("/config?ns=wifi").then((d) => setCfg(d["wifi"] ?? {}), (e: unknown) => setMsg(errText(e)));
   useEffect(() => { void load(); void get<ScanDoc>("/wifi/scan").then((d) => scanStore.set(d), () => undefined); }, []);
@@ -22,6 +27,7 @@ export function WifiPage() {
   async function doScan() {
     setScanning(true); setMsg("");
     try { await post("/wifi/scan"); } catch (e) { setScanning(false); setMsg(errText(e)); }
+    // A queued scan ("status": "queued") stays "Scanning…" until its result comes.
   }
   async function save(patch: Record<string, unknown>, done: string) {
     setMsg(""); setOk("");
@@ -39,6 +45,14 @@ export function WifiPage() {
   }
 
   const nets = SLOTS.map((i) => ({ i, ssid: (cfg?.[`ssid${i}`] as string) || "", psk: (cfg?.[`psk${i}`] as string) || "", bssid: (cfg?.[`bssid${i}`] as string) || "" }));
+  const refused = new Map((wifi?.refused ?? []).map((r) => [r.ssid, r.key]));
+  const authOf = (ssid: string) => scan?.results.find((r) => r.ssid === ssid)?.auth;
+  const KEY_HINT = "This is the 64-digit key, not the password. WPA3 networks need the password itself.";
+  const keyHint = (ssid: string, psk: string) => isKey(psk) && (wpa3(authOf(ssid)) || refused.has(ssid)) ? KEY_HINT : "";
+  function savePsk(i: number, ssid: string) {
+    const psk = fix[i] ?? "";
+    void save({ [`psk${i}`]: psk }, `New password for ${ssid} saved; connecting…`).then(() => setFix((f) => { const o = { ...f }; delete o[i]; return o; }));
+  }
   const kind = wifi?.state === "connected" ? "ok" : wifi?.state === "backoff" || (wifi?.reason.code ?? 0) ? "bad" : "warn";
 
   return (
@@ -54,7 +68,7 @@ export function WifiPage() {
               {wifi.ip && <Row k="IP">{wifi.ip} <span class="muted">/ {wifi.netmask} via {wifi.gateway}</span></Row>}
               <Row k="Hostname">{wifi.hostname}</Row>
               <Row k="Last reason">{wifi.reason.code ? <span class="mono">{wifi.reason.text} [{wifi.reason.code}]</span> : <span class="muted">–</span>}</Row>
-              {wifi.backoff_ms !== undefined && <Row k="Retry in">{Math.ceil(wifi.backoff_ms / 1000)} s <span class="muted">(attempt {wifi.attempt})</span></Row>}
+              {wifi.backoff_ms !== undefined && <Row k="Retry in">{wifi.portal.hold ? "paused while the setup network is in use" : <>{Math.ceil(wifi.backoff_ms / 1000)} s <span class="muted">(attempt {wifi.attempt})</span></>}</Row>}
               <Row k="Counters">{wifi.connect_count ?? 0} connects · {wifi.disconnect_count ?? 0} disconnects</Row>
               <Row k="Setup portal">{wifi.portal.active ? <><Badge kind="warn">on</Badge> {wifi.portal.ssid}{wifi.portal.ip ? ` · ${wifi.portal.ip}` : ""}{wifi.portal.clients ? ` · ${wifi.portal.clients} client(s)` : ""}</> : <span class="muted">off</span>}</Row>
               <div class="row" style="margin-top:.5rem">
@@ -72,6 +86,7 @@ export function WifiPage() {
               <datalist id="ssids">{scan?.results.map((r) => <option key={r.bssid} value={r.ssid} />)}</datalist>
               <input type="password" placeholder="Password (empty = open)" value={join.psk} onInput={(e) => setJoin({ ...join, psk: (e.target as HTMLInputElement).value })} />
             </div>
+            <Msg kind="warn" text={keyHint(join.ssid, join.psk)} />
             <div class="row">
               <label>slot <select value={join.slot} onChange={(e) => setJoin({ ...join, slot: Number((e.target as HTMLSelectElement).value) })}>{SLOTS.map((i) => <option key={i} value={i}>{i + 1}{nets[i]?.ssid ? ` (${nets[i].ssid})` : " (free)"}</option>)}</select></label>
               <button class="primary" type="submit">Save &amp; connect</button>
@@ -104,12 +119,26 @@ export function WifiPage() {
             <thead><tr><th>#</th><th>SSID</th><th>Password</th><th></th></tr></thead>
             <tbody>
               {nets.map((n) => (
-                <tr key={n.i} class={wifi?.network_index === n.i && wifi.state === "connected" ? "sel" : ""}>
-                  <td>{n.i + 1}</td>
-                  <td>{n.ssid || <span class="muted">–</span>}{n.bssid && <div class="mono small muted">{n.bssid}</div>}</td>
-                  <td>{n.ssid ? (n.psk ? "••••••••" : <span class="muted">open</span>) : ""}</td>
-                  <td>{n.ssid && <button class="danger" onClick={() => { if (confirm(`Forget ${n.ssid}?`)) void save({ [`ssid${n.i}`]: null, [`psk${n.i}`]: null, [`bssid${n.i}`]: null }, `Forgot ${n.ssid}.`); }}>Forget</button>}</td>
-                </tr>
+                <Fragment key={n.i}>
+                  <tr class={wifi?.network_index === n.i && wifi.state === "connected" ? "sel" : ""}>
+                    <td>{n.i + 1}</td>
+                    <td>{n.ssid || <span class="muted">–</span>}{n.bssid && <div class="mono small muted">{n.bssid}</div>}</td>
+                    <td>{n.ssid ? (n.psk ? "••••••••" : <span class="muted">open</span>) : ""}</td>
+                    <td>{n.ssid && <ConfirmButton ask={`Forget ${n.ssid}?`} onConfirm={() => void save({ [`ssid${n.i}`]: null, [`psk${n.i}`]: null, [`bssid${n.i}`]: null }, `Forgot ${n.ssid}.`)}>Forget</ConfirmButton>}</td>
+                  </tr>
+                  {n.ssid && refused.has(n.ssid) && (
+                    <tr>
+                      <td />
+                      <td colSpan={3}>
+                        <Msg kind="warn" text={refused.get(n.ssid) ? `${n.ssid} refused the saved key. ${KEY_HINT}` : `${n.ssid} refused the password. Enter the right one:`} />
+                        <form class="row" autocomplete="off" onSubmit={(e) => { e.preventDefault(); savePsk(n.i, n.ssid); }}>
+                          <input type="password" placeholder={`Password for ${n.ssid}`} value={fix[n.i] ?? ""} onInput={(e) => setFix({ ...fix, [n.i]: (e.target as HTMLInputElement).value })} />
+                          <button class="primary" type="submit" disabled={!fix[n.i]}>Save &amp; connect</button>
+                        </form>
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
               ))}
             </tbody>
           </table>

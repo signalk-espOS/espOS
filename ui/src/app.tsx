@@ -96,6 +96,28 @@ export function LinksRow({ links }: { links: FirmwareLinks | undefined }) {
     </Row>
   );
 }
+/** A button that asks before it acts, without window.confirm(): the sheet a
+ *  phone opens for a captive portal often shows no JS dialogs, and there
+ *  confirm() returns false at once, so the action silently never happens
+ *  (espOS #430). The first press turns the label into the question for a
+ *  few seconds; a second press within them runs the action. */
+export function ConfirmButton({ ask, onConfirm, children, class: cls = "danger", disabled, type = "button" }: {
+  ask: string; onConfirm: () => void; children: preact.ComponentChildren;
+  class?: string; disabled?: boolean; type?: "button" | "submit";
+}) {
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    if (!armed) return;
+    const t = setTimeout(() => setArmed(false), 5000);
+    return () => clearTimeout(t);
+  }, [armed]);
+  return (
+    <button type={type} class={armed ? `${cls} armed` : cls} disabled={disabled} aria-live="polite"
+      onClick={(e) => { e.preventDefault(); if (armed) { setArmed(false); onConfirm(); } else setArmed(true); }}>
+      {armed ? ask : children}
+    </button>
+  );
+}
 export function Msg({ text, kind = "bad" }: { text: string; kind?: "ok" | "bad" | "warn" }) {
   return text ? <div class={`msg ${kind}`}>{text}</div> : null;
 }
