@@ -101,8 +101,9 @@ export function LinksRow({ links }: { links: FirmwareLinks | undefined }) {
  *  confirm() returns false at once, so the action silently never happens
  *  (espOS #430). The first press turns the label into the question for a
  *  few seconds; a second press within them runs the action. */
-export function ConfirmButton({ ask, onConfirm, children, class: cls = "danger", disabled, type = "button" }: {
-  ask: string; onConfirm: () => void; children: preact.ComponentChildren;
+export function ConfirmButton({ ask, target, onConfirm, children, class: cls = "danger", disabled, type = "button" }: {
+  /** `target`: what the action acts on, when `ask` does not name it; a change disarms. */
+  ask: string; target?: string; onConfirm: () => void; children: preact.ComponentChildren;
   class?: string; disabled?: boolean; type?: "button" | "submit";
 }) {
   const [armed, setArmed] = useState(false);
@@ -111,9 +112,17 @@ export function ConfirmButton({ ask, onConfirm, children, class: cls = "danger",
     const t = setTimeout(() => setArmed(false), 5000);
     return () => clearTimeout(t);
   }, [armed]);
+  // Armed for one thing only: a press must not act on whatever replaced it.
+  useEffect(() => setArmed(false), [ask, target]);
   return (
     <button type={type} class={armed ? `${cls} armed` : cls} disabled={disabled} aria-live="polite"
-      onClick={(e) => { e.preventDefault(); if (armed) { setArmed(false); onConfirm(); } else setArmed(true); }}>
+      onClick={(e) => {
+        e.preventDefault();
+        // A submit button keeps the form's own checks (a URL field, for one).
+        const form = e.currentTarget.form;
+        if (type === "submit" && form && !form.reportValidity()) { setArmed(false); return; }
+        if (armed) { setArmed(false); onConfirm(); } else setArmed(true);
+      }}>
       {armed ? ask : children}
     </button>
   );

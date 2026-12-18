@@ -92,7 +92,7 @@ export function OtaPage() {
           <h3>From a URL</h3>
           <form class="row" onSubmit={(e) => e.preventDefault()}>
             <input type="url" placeholder="http(s)://…/espos.bin" style="min-width:20rem" value={url} onInput={(e) => setUrl((e.target as HTMLInputElement).value)} />
-            <ConfirmButton class="" type="submit" disabled={busy || !url} ask="Install it and reboot?" onConfirm={() => void act(() => post("/ota", { url }), "Installing…", true)}>Install</ConfirmButton>
+            <ConfirmButton class="" type="submit" disabled={busy || !url} ask="Install it and reboot?" target={url} onConfirm={() => void act(() => post("/ota", { url }), "Installing…", true)}>Install</ConfirmButton>
           </form>
         </section>
 

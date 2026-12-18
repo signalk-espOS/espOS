@@ -29,13 +29,14 @@ export function WifiPage() {
     try { await post("/wifi/scan"); } catch (e) { setScanning(false); setMsg(errText(e)); }
     // A queued scan ("status": "queued") stays "Scanning…" until its result comes.
   }
-  async function save(patch: Record<string, unknown>, done: string) {
+  async function save(patch: Record<string, unknown>, done: string): Promise<boolean> {
     setMsg(""); setOk("");
     try {
       const r = await put<PutResult>("/config", { wifi: patch });
       setOk(r.changed.length ? done : "No change.");
       await load();
-    } catch (e) { setMsg(errText(e)); }
+      return true;
+    } catch (e) { setMsg(errText(e)); return false; }
   }
   function submitJoin(e: Event) {
     e.preventDefault();
@@ -51,7 +52,10 @@ export function WifiPage() {
   const keyHint = (ssid: string, psk: string) => isKey(psk) && (wpa3(authOf(ssid)) || refused.has(ssid)) ? KEY_HINT : "";
   function savePsk(i: number, ssid: string) {
     const psk = fix[i] ?? "";
-    void save({ [`psk${i}`]: psk }, `New password for ${ssid} saved; connecting…`).then(() => setFix((f) => { const o = { ...f }; delete o[i]; return o; }));
+    // Cleared only once saved, and only if nothing newer was typed meanwhile.
+    void save({ [`psk${i}`]: psk }, `New password for ${ssid} saved; connecting…`).then((saved) => {
+      if (saved) setFix((f) => { if (f[i] !== psk) return f; const o = { ...f }; delete o[i]; return o; });
+    });
   }
   const kind = wifi?.state === "connected" ? "ok" : wifi?.state === "backoff" || (wifi?.reason.code ?? 0) ? "bad" : "warn";
 

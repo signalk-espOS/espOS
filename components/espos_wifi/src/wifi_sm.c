@@ -784,7 +784,9 @@ void espos_wifi_sm_event(espos_wifi_sm_t *sm, espos_wifi_event_t ev, const void 
             if (was > 0 && sm->st.portal_clients == 0) {
                 sm->portal_idle_since_ms = now(sm) ? now(sm) : 1;
             }
-            if (sm->started && sm->st.portal_hold && sm->st.state == ESPOS_WIFI_ST_BACKOFF) {
+            /* Not for a late count from a stopped portal: its stop made the
+             * attempt due, which a re-arm here would push back to the cap. */
+            if (sm->started && sm->st.portal_active && sm->st.portal_hold && sm->st.state == ESPOS_WIFI_ST_BACKOFF) {
                 arm_hold(sm); /* a client back moves the end out to the cap, the last one gone pulls it in */
             }
             notify(sm);

@@ -1272,7 +1272,7 @@ TEST_CASE("a refused 64-digit key says why", "[wifi_sm][430]")
     espos_wifi_sm_event(&SM, ESPOS_WIFI_EV_START, NULL);
     ev_disconnected(202);
     TEST_ASSERT_EQUAL(ESPOS_WIFI_REASON_KEY_NOT_PASSPHRASE, ST()->reason);
-    TEST_ASSERT_EQUAL_STRING("64-digit key refused: WPA3 needs the passphrase, not the key",
+    TEST_ASSERT_EQUAL_STRING("64-digit key refused: wrong, or WPA3, which needs the passphrase",
                              espos_wifi_reason_str(ST()->reason));
     TEST_ASSERT_EQUAL_HEX8(0x01, ST()->refused_mask);
     TEST_ASSERT_EQUAL_UINT32(45000, espos_wifi_sm_backoff_remaining_ms(&SM));

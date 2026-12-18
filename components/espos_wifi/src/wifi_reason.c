@@ -69,7 +69,7 @@ const char *espos_wifi_reason_str(int reason)
     case ESPOS_WIFI_REASON_LOST_IP: return "IP address lost";
     case ESPOS_WIFI_REASON_CONFIG_CHANGE: return "reconnecting after configuration change";
     case ESPOS_WIFI_REASON_DISABLED: return "station disabled";
-    case ESPOS_WIFI_REASON_KEY_NOT_PASSPHRASE: return "64-digit key refused: WPA3 needs the passphrase, not the key";
+    case ESPOS_WIFI_REASON_KEY_NOT_PASSPHRASE: return "64-digit key refused: wrong, or WPA3, which needs the passphrase";
     default: return "unknown reason"; /* the numeric code travels alongside */
     }
 }

@@ -51,7 +51,7 @@ When a connection fails, the status says why, as `reason: {code, text}`:
 | 1003 | IP address lost |
 | 1004 | reconnecting after configuration change |
 | 1005 | station disabled |
-| 1006 | 64-digit key refused: WPA3 needs the passphrase, not the key |
+| 1006 | 64-digit key refused: wrong, or WPA3, which needs the passphrase |
 
 A round in which every network refused its password (202, 15 or 1006)
 waits `backoff_max_s` at once instead of starting the backoff at 1 s: the
@@ -66,7 +66,8 @@ such a password as the key itself (the PMK, as NetworkManager and
 `wpa_passphrase` store it). WPA2 accepts the key, but WPA3 (SAE) can only
 work from the passphrase, and on a WPA2/WPA3 network the station always
 picks WPA3. IDF has no setting that makes it use WPA2 there, so the key
-fails however right it is. Enter the passphrase instead.
+fails however right it is. espOS cannot tell that from a key that is simply
+wrong, so 1006 names both; on a WPA2/WPA3 network, enter the passphrase.
 
 Codes from 1001 up are espOS's own, not WiFi codes. The full table is in
 `wifi_reason.c`. An unknown code reads `unknown reason` with the number next
