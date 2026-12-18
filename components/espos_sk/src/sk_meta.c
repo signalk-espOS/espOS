@@ -72,8 +72,10 @@ espos_sk_meta_seen_t espos_sk_meta_seen(const char *server_json, bool truncated,
          * (the meta goes out as a delta at every connect, ahead of this GET).
          * Counted as the server's, it would keep the declared units and
          * description off a switch path for good. On any other path it came
-         * from someone else, and their meta wins as always. */
-        if (own_put) {
+         * from someone else, and their meta wins as always. A false is
+         * nobody's setting: it is what a withdrawal leaves behind, possibly
+         * ours from before this device dropped the handler. */
+        if (own_put || cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(j, "supportsPut"))) {
             cJSON_DeleteItemFromObjectCaseSensitive(j, "supportsPut");
         }
         if (j->child) {

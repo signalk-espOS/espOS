@@ -57,6 +57,8 @@ TEST_CASE("meta: a reply that holds only our own supportsPut is no meta", "[sk_m
     /* On a path without a handler here, someone else put it there: the
      * server's meta, kept as any other. */
     TEST_ASSERT_EQUAL(ESPOS_SK_META_PRESENT, espos_sk_meta_seen("{\"supportsPut\":true}", false, NULL, false));
+    /* a false is what a withdrawal leaves, whoever sent it */
+    TEST_ASSERT_EQUAL(ESPOS_SK_META_NONE, espos_sk_meta_seen("{\"supportsPut\":false}", false, NULL, false));
 }
 
 TEST_CASE("meta: a refused token ends the round", "[sk_meta]")
