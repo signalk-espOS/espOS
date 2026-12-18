@@ -18,7 +18,7 @@ export function WifiPage() {
   const [ok, setOk] = useState("");
   const [scanning, setScanning] = useState(false);
   const [join, setJoin] = useState({ ssid: "", psk: "", slot: 0 });
-  // Drafts keyed by slot and SSID: a slot that now holds another network
+  // Drafts keyed by slot, SSID and BSSID pin: a slot that now holds another network
   // must not show, or save, the password typed for the one before.
   const [fix, setFix] = useState<Record<string, string>>({});
 
@@ -56,12 +56,12 @@ export function WifiPage() {
   const nets = SLOTS.map((i) => ({ i, ssid: (cfg?.[`ssid${i}`] as string) || "", psk: (cfg?.[`psk${i}`] as string) || "", bssid: (cfg?.[`bssid${i}`] as string) || "" }));
   const refusedSlots = new Map((wifi?.refused ?? []).map((r) => [r.slot, r.key]));
   const refusedSsids = new Set((wifi?.refused ?? []).map((r) => r.ssid));
-  const draftKey = (i: number, ssid: string) => `${i}:${ssid}`;
+  const draftKey = (i: number, ssid: string, bssid: string) => `${i}\u0000${ssid}\u0000${bssid}`;
   const authOf = (ssid: string) => scan?.results.find((r) => r.ssid === ssid)?.auth;
   const KEY_HINT = "This is the 64-digit key, not the password. WPA3 networks need the password itself.";
   const keyHint = (ssid: string, psk: string) => isKey(psk) && (wpa3(authOf(ssid)) || refusedSsids.has(ssid)) ? KEY_HINT : "";
   async function savePsk(i: number, ssid: string, bssid: string) {
-    const k = draftKey(i, ssid);
+    const k = draftKey(i, ssid, bssid);
     const psk = fix[k] ?? "";
     // The slot must still hold the network shown here: someone else may have
     // replaced it since this page loaded, and their network keeps its password.
@@ -157,8 +157,8 @@ export function WifiPage() {
                       <td colSpan={3}>
                         <Msg kind="warn" text={refusedSlots.get(n.i) ? `${n.ssid} refused the saved key. ${KEY_HINT}` : `${n.ssid} refused the password. Enter the right one:`} />
                         <form class="row" autocomplete="off" onSubmit={(e) => { e.preventDefault(); void savePsk(n.i, n.ssid, n.bssid); }}>
-                          <input type="password" autocomplete="new-password" placeholder={`Password for ${n.ssid}`} value={fix[draftKey(n.i, n.ssid)] ?? ""} onInput={(e) => setFix({ ...fix, [draftKey(n.i, n.ssid)]: (e.target as HTMLInputElement).value })} />
-                          <button class="primary" type="submit" disabled={!fix[draftKey(n.i, n.ssid)]}>Save &amp; connect</button>
+                          <input type="password" autocomplete="new-password" placeholder={`Password for ${n.ssid}`} value={fix[draftKey(n.i, n.ssid, n.bssid)] ?? ""} onInput={(e) => setFix({ ...fix, [draftKey(n.i, n.ssid, n.bssid)]: (e.target as HTMLInputElement).value })} />
+                          <button class="primary" type="submit" disabled={!fix[draftKey(n.i, n.ssid, n.bssid)]}>Save &amp; connect</button>
                         </form>
                       </td>
                     </tr>

@@ -876,16 +876,23 @@ static void wifi_verifying(bool on)
 #endif
 }
 
-/* Confirm-or-rollback policy for a PENDING_VERIFY image; called once a second. */
-static void tick_confirm(void)
+/* Also run before and after each command, not only on an idle tick: a slow
+ * manifest check would otherwise hold the setting back past the deadline. */
+static bool sync_wifi_verifying(void)
 {
     espos_ota_port_info_t info;
     espos_ota_port_info(&info);
-    if (!info.pending_verify || s.confirmed_this_boot) {
-        wifi_verifying(false);
+    bool on = info.pending_verify && !s.confirmed_this_boot;
+    wifi_verifying(on);
+    return on;
+}
+
+/* Confirm-or-rollback policy for a PENDING_VERIFY image; called once a second. */
+static void tick_confirm(void)
+{
+    if (!sync_wifi_verifying()) {
         return;
     }
-    wifi_verifying(true);
     uint32_t up = espos_ota_port_since_boot_s();
     bool connected = espos_net_is_up();
     bool no_station = false;
@@ -902,6 +909,7 @@ static void tick_confirm(void)
             if (s.layout == ESPOS_OTA_LAYOUT_APP) {
                 (void)offline_rollbacks_set(0);
             }
+            wifi_verifying(false);
             publish();
         }
         return;
@@ -1057,6 +1065,7 @@ static void ota_task(void *arg)
     load_config();
     read_key_fp(false);
     safeboot_init();
+    (void)sync_wifi_verifying();
     uint32_t boot_check_at = espos_ota_port_uptime_s() + BOOT_CHECK_DELAY_S;
     bool boot_check_done = false;
     while (1) {
@@ -1119,6 +1128,7 @@ static void ota_task(void *arg)
                 vTaskDelete(NULL);
                 return;
             }
+            (void)sync_wifi_verifying();
             continue;
         }
         if (s.cfg_dirty) {

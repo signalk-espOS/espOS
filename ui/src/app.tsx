@@ -118,7 +118,8 @@ export function ConfirmButton({ ask, target, onConfirm, children, class: cls = "
   useEffect(() => setArmedFor((prev) => (prev === what ? prev : null)), [what]);
   useEffect(() => {
     if (armedFor === null) return;
-    const t = setTimeout(() => setArmedFor(null), 5000);
+    // Clears only the arm it was set for, not one made since.
+    const t = setTimeout(() => setArmedFor((prev) => (prev === armedFor ? null : prev)), 5000);
     return () => clearTimeout(t);
   }, [armedFor]);
   return (

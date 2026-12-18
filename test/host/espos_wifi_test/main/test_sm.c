@@ -1467,10 +1467,19 @@ TEST_CASE("a new image waiting for the network gets no hold and no long backoff"
     /* Refused again: the usual backoff, not backoff_max, and no hold. */
     ev_disconnected(202);
     TEST_ASSERT_EQUAL(ESPOS_WIFI_ST_BACKOFF, ST()->state);
-    TEST_ASSERT_LESS_OR_EQUAL_UINT32(ESPOS_WIFI_VERIFY_BACKOFF_MAX_MS * 5 / 4, espos_wifi_sm_backoff_remaining_ms(&SM));
+    TEST_ASSERT_LESS_OR_EQUAL_UINT32(ESPOS_WIFI_VERIFY_BACKOFF_MAX_MS, espos_wifi_sm_backoff_remaining_ms(&SM));
     tick(espos_wifi_sm_backoff_remaining_ms(&SM));
     TEST_ASSERT_FALSE(ST()->portal_hold);
     TEST_ASSERT_EQUAL(ESPOS_WIFI_ST_CONNECTING, ST()->state);
+    /* Top jitter at the capped 10 s (span 5000): still within the limit. */
+    F.rnd = ESPOS_WIFI_VERIFY_BACKOFF_MAX_MS / 2;
+    for (int i = 0; i < 8; i++) {
+        ev_disconnected(202);
+        TEST_ASSERT_LESS_OR_EQUAL_UINT32(ESPOS_WIFI_VERIFY_BACKOFF_MAX_MS, espos_wifi_sm_backoff_remaining_ms(&SM));
+        tick(espos_wifi_sm_backoff_remaining_ms(&SM));
+        TEST_ASSERT_EQUAL(ESPOS_WIFI_ST_CONNECTING, ST()->state);
+    }
+    F.rnd = 0;
     /* Confirmed: the hold is back for the next backoff. */
     espos_wifi_sm_set_verifying(&SM, false);
     ev_disconnected(202);

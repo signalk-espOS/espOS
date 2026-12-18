@@ -390,6 +390,9 @@ static void attempt_failed(espos_wifi_sm_t *sm, int reason, bool held)
         cap = ESPOS_WIFI_VERIFY_BACKOFF_MAX_MS;
     }
     uint32_t delay = espos_wifi_backoff_ms(step, cap, sm->port->random(sm->port_ctx));
+    if (sm->verifying && delay > ESPOS_WIFI_VERIFY_BACKOFF_MAX_MS) {
+        delay = ESPOS_WIFI_VERIFY_BACKOFF_MAX_MS; /* jitter must not pass the documented limit */
+    }
     if (!held && sm->st.round < 30) {
         sm->st.round++;
     }

@@ -55,6 +55,10 @@ static struct {
      * is free, instead of the web UI being told to come back (espOS #430). */
     bool scan_queued;
     bool scan_dispatched; /* its ACT_SCAN is queued for the drainer */
+    /* Counts web scans: a busy return from the unlocked driver call may
+     * requeue only the scan it was made for, not one written off or
+     * finished meanwhile, nor a newer one. */
+    uint32_t scan_gen;
     /* The config slot each of sm.cfg.nets came from (load_cfg). */
     uint8_t net_slot[ESPOS_WIFI_MAX_NETWORKS];
     /* scan_running() wrote a scan off: the stall tick tells the page, which
@@ -634,6 +638,7 @@ static void drain_all(void)
             s.scan_dispatched = false;
             bool go = mine && s.sm_ready && s.scanning && !band_running();
             uint32_t queued_since = s.scan_ms;
+            uint32_t gen = s.scan_gen;
             if (go) {
                 s.scan_queued = false;
                 s.scan_ms = s.drv->sm_port->now_ms(NULL); /* its own result window from now */
@@ -646,7 +651,8 @@ static void drain_all(void)
             }
             esp_err_t e = s.drv->scan_start();
             lock();
-            if (e == ESP_ERR_INVALID_STATE) {
+            bool same = s.scanning && s.scan_gen == gen;
+            if (e == ESP_ERR_INVALID_STATE && same) {
                 /* Busy again: the next status change retries. The wait still
                  * counts from the request, so a driver that stays busy cannot
                  * keep the page waiting past the stale limit. */
@@ -654,7 +660,7 @@ static void drain_all(void)
                 s.scan_ms = queued_since;
             }
             unlock();
-            if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) {
+            if (e != ESP_OK && e != ESP_ERR_INVALID_STATE && same) {
                 ESP_LOGW(TAG, "queued scan: %s", esp_err_to_name(e));
                 espos_wifi_scan_failed();
             }
@@ -1037,6 +1043,7 @@ esp_err_t espos_wifi_scan_start(void)
     s.scanning = true;
     s.scan_failed = false;
     s.scan_ms = s.drv->sm_port->now_ms(NULL);
+    uint32_t gen = ++s.scan_gen;
     if (band_running() || s.sm.connect_in_flight) {
         s.scan_queued = true; /* started by the drainer once the radio is free */
         unlock();
@@ -1048,13 +1055,17 @@ esp_err_t espos_wifi_scan_start(void)
         /* The driver is busy for a reason the machine does not show (its
          * association, or a scan it runs for one): wait for the next change. */
         lock();
-        s.scan_queued = s.scanning;
+        if (s.scanning && s.scan_gen == gen) {
+            s.scan_queued = true;
+        }
         unlock();
         return ESP_OK;
     }
     if (err != ESP_OK) {
         lock();
-        s.scanning = false;
+        if (s.scan_gen == gen) {
+            s.scanning = false;
+        }
         unlock();
     }
     return err;
