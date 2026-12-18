@@ -860,17 +860,19 @@ static void do_install(const char *url)
 }
 
 /* A new image has only its deadline to reach the network, so WiFi must not
- * hold its attempts for the setup portal meanwhile. */
-static void wifi_portal_hold(bool allowed)
+ * put off its attempts meanwhile (espos_wifi_set_verifying()). */
+#if ESPOS_OTA_HAVE_WIFI
+static int s_wifi_verifying = -1;
+#endif
+static void wifi_verifying(bool on)
 {
 #if ESPOS_OTA_HAVE_WIFI
-    static int last = -1;
-    if (last != (int)allowed) {
-        last = (int)allowed;
-        espos_wifi_set_portal_hold(allowed);
+    if (s_wifi_verifying != (int)on) {
+        s_wifi_verifying = (int)on;
+        espos_wifi_set_verifying(on);
     }
 #else
-    (void)allowed;
+    (void)on;
 #endif
 }
 
@@ -880,10 +882,10 @@ static void tick_confirm(void)
     espos_ota_port_info_t info;
     espos_ota_port_info(&info);
     if (!info.pending_verify || s.confirmed_this_boot) {
-        wifi_portal_hold(true);
+        wifi_verifying(false);
         return;
     }
-    wifi_portal_hold(false);
+    wifi_verifying(true);
     uint32_t up = espos_ota_port_since_boot_s();
     bool connected = espos_net_is_up();
     bool no_station = false;
@@ -1221,6 +1223,7 @@ void espos_ota_stop(void)
             vTaskDelay(pdMS_TO_TICKS(10));
         }
     }
+    wifi_verifying(false); /* nothing confirms or rolls back any more */
 }
 
 static esp_err_t send_cmd(int cmd, const char *url)

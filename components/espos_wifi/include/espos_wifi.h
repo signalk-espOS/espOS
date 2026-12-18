@@ -157,11 +157,12 @@ esp_err_t espos_wifi_status_json(char **out_json);
 esp_err_t espos_wifi_scan_start(void);
 /** True while a scan asked for is waiting for the radio. */
 bool espos_wifi_scan_queued(void);
-/** Allow (the default) or forbid holding station attempts while someone uses
- * the setup portal. espos_ota forbids it while a new image waits to reach the
- * network, so the hold cannot run out its verification deadline. Callable
+/** Set while a new firmware image waits to reach the network (espos_ota does,
+ * until it confirms the image or stops): the station then neither holds its
+ * attempts for the setup portal nor waits backoff_max after a refused
+ * password, so neither can run out the verification deadline. Callable
  * before espos_wifi_start(). */
-void espos_wifi_set_portal_hold(bool allowed);
+void espos_wifi_set_verifying(bool verifying);
 typedef struct {
     char ssid[33];
     uint8_t bssid[6];

@@ -149,7 +149,7 @@ export function WifiPage() {
                       <td colSpan={3}>
                         <Msg kind="warn" text={refusedSlots.get(n.i) ? `${n.ssid} refused the saved key. ${KEY_HINT}` : `${n.ssid} refused the password. Enter the right one:`} />
                         <form class="row" autocomplete="off" onSubmit={(e) => { e.preventDefault(); savePsk(n.i, n.ssid, n.bssid); }}>
-                          <input type="password" placeholder={`Password for ${n.ssid}`} value={fix[draftKey(n.i, n.ssid)] ?? ""} onInput={(e) => setFix({ ...fix, [draftKey(n.i, n.ssid)]: (e.target as HTMLInputElement).value })} />
+                          <input type="password" autocomplete="new-password" placeholder={`Password for ${n.ssid}`} value={fix[draftKey(n.i, n.ssid)] ?? ""} onInput={(e) => setFix({ ...fix, [draftKey(n.i, n.ssid)]: (e.target as HTMLInputElement).value })} />
                           <button class="primary" type="submit" disabled={!fix[draftKey(n.i, n.ssid)]}>Save &amp; connect</button>
                         </form>
                       </td>

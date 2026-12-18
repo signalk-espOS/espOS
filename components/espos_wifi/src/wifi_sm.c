@@ -379,11 +379,17 @@ static void attempt_failed(espos_wifi_sm_t *sm, int reason, bool held)
     uint32_t step = sm->st.round;
     if (held) {
         step = 0;
-    } else if (!sm->round_not_auth) {
+    } else if (!sm->round_not_auth && !sm->verifying) {
+        /* Not while a new image waits for the network: its deadline may be
+         * shorter than backoff_max_ms, and the password may start to work. */
         step = 31; /* doubles past any backoff_max_ms: the cap */
     }
     sm->round_not_auth = false;
-    uint32_t delay = espos_wifi_backoff_ms(step, sm->cfg.backoff_max_ms, sm->port->random(sm->port_ctx));
+    uint32_t cap = sm->cfg.backoff_max_ms;
+    if (sm->verifying && cap > ESPOS_WIFI_VERIFY_BACKOFF_MAX_MS) {
+        cap = ESPOS_WIFI_VERIFY_BACKOFF_MAX_MS;
+    }
+    uint32_t delay = espos_wifi_backoff_ms(step, cap, sm->port->random(sm->port_ctx));
     if (!held && sm->st.round < 30) {
         sm->st.round++;
     }
@@ -425,7 +431,7 @@ static void go_idle(espos_wifi_sm_t *sm, espos_wifi_state_t s, int reason)
 /* Is someone using the setup portal, or was until moments ago? */
 static bool portal_in_use(const espos_wifi_sm_t *sm, uint32_t t)
 {
-    if (!sm->st.portal_active || sm->hold_blocked) {
+    if (!sm->st.portal_active || sm->verifying) {
         return false;
     }
     if (sm->st.portal_clients > 0) {
@@ -476,12 +482,17 @@ static void backoff_over(espos_wifi_sm_t *sm)
     start_attempt(sm); /* ends the hold */
 }
 
-void espos_wifi_sm_set_hold_allowed(espos_wifi_sm_t *sm, bool allowed)
+void espos_wifi_sm_set_verifying(espos_wifi_sm_t *sm, bool verifying)
 {
-    sm->hold_blocked = !allowed;
-    if (allowed || !sm->st.portal_hold) {
+    bool was = sm->verifying;
+    sm->verifying = verifying;
+    if (!verifying || was || !sm->started || sm->st.state != ESPOS_WIFI_ST_BACKOFF) {
         return;
     }
+    /* Neither a hold nor a long wait may eat into the deadline: the next
+     * attempt now. The hold ends first, or a portal client arriving before
+     * the timer fires would re-arm it (arm_hold). */
+    end_hold(sm);
     sm->st.backoff_until_ms = now(sm);
     sm->state_due_ms = sm->st.backoff_until_ms ? sm->st.backoff_until_ms : 1;
     rearm_state(sm);

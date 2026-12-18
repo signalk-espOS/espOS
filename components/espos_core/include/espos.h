@@ -121,7 +121,7 @@ const char *espos_board(void);
 /* History, so that a binding pinned to an older value can tell what moved:
  *   15 espos_wifi_sm_status_t gained portal_hold + refused_mask,
  *      espos_wifi_sm_t gained round_not_auth, portal_idle_since_ms,
- *      portal_hold_since_ms and hold_blocked, and espos_wifi_status_t gained refused_ssid,
+ *      portal_hold_since_ms and verifying, and espos_wifi_status_t gained refused_ssid,
  *      refused_key, refused_slot and refused_count (all appended, sizeof; the first also moves the
  *      members of espos_wifi_sm_t after `st`), so that the station waits
  *      while someone uses the setup portal and says which password was

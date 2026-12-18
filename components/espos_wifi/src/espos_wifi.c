@@ -61,7 +61,7 @@ static struct {
      * otherwise waits for a wifi_scan event that never comes. */
     bool scan_lost;
     bool scan_failed; /* the last accepted scan never produced a result */
-    bool hold_blocked; /* espos_wifi_set_portal_hold(false); kept across stop/start */
+    bool verifying; /* espos_wifi_set_verifying(); kept across stop/start */
     /* The port's short scan for the 5 GHz AP (wifi_band.c) runs: a scan
      * asked for meanwhile waits (scan_queued), since its results would go to
      * the band check instead. */
@@ -664,13 +664,24 @@ static void drain_all(void)
             esp_err_t e = s.drv->deinit ? s.drv->deinit() : ESP_OK;
             lock();
             s.band_scanning = false; /* a scan the stop cut short reports nothing */
+            /* A web scan the stop cut short, or one still queued, is reported
+             * failed, so the page asking for it stops waiting. */
+            bool cut = s.scanning;
             s.scanning = false;
+            s.scan_failed = s.scan_failed || cut;
             s.scan_queued = false;
             s.scan_dispatched = false;
             s.stop_err = e;
             s.stop_done = s.stop_seq;
             s.stopping = false;
             unlock();
+            if (cut) {
+                char *json = NULL;
+                if (espos_wifi_scan_json(&json) == ESP_OK) {
+                    espos_httpd_sse_publish("wifi_scan", json);
+                    free(json);
+                }
+            }
             xSemaphoreGive(s.stopped);
             break;
         }
@@ -1065,6 +1076,10 @@ bool espos_wifi_scan_queued(void)
 void espos_wifi_scan_failed(void)
 {
     lock();
+    if (s.scanning && s.scan_queued) {
+        unlock();
+        return; /* the late end of one written off: the queued one is not started yet */
+    }
     s.scanning = false;
     s.scan_failed = true;
     s.scan_queued = false;
@@ -1077,16 +1092,16 @@ void espos_wifi_scan_failed(void)
     }
 }
 
-void espos_wifi_set_portal_hold(bool allowed)
+void espos_wifi_set_verifying(bool verifying)
 {
-    s.hold_blocked = !allowed;
+    s.verifying = verifying;
     if (!s.lock) {
         return; /* applied when the machine is created */
     }
     lock();
-    bool change = s.sm_ready && s.sm.hold_blocked == allowed;
+    bool change = s.sm_ready && s.sm.verifying != verifying;
     if (change) {
-        espos_wifi_sm_set_hold_allowed(&s.sm, allowed);
+        espos_wifi_sm_set_verifying(&s.sm, verifying);
     }
     unlock();
     if (change) {
@@ -1097,6 +1112,12 @@ void espos_wifi_set_portal_hold(bool allowed)
 void espos_wifi_scan_done(const espos_wifi_scan_entry_t *entries, size_t n)
 {
     lock();
+    if (s.scanning && s.scan_queued) {
+        /* The late result of a scan written off. The queued one has not
+         * reached the radio, so this is not its survey: it keeps waiting. */
+        unlock();
+        return;
+    }
     if (n > SCAN_MAX) {
         n = SCAN_MAX;
     }
@@ -1353,7 +1374,7 @@ esp_err_t espos_wifi_start(void)
     }
     lock();
     espos_wifi_sm_init(&s.sm, &port, NULL, &cfg);
-    s.sm.hold_blocked = s.hold_blocked;
+    s.sm.verifying = s.verifying;
     espos_wifi_stall_reset(&s.stall.tracker);
     s.stall.ms = stall_ms;
     s.stall.suppressed = held_off;

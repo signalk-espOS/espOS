@@ -53,8 +53,11 @@ typedef enum {
  * last client left, at a config write, or after ESPOS_WIFI_PORTAL_HOLD_MAX_MS,
  * when one attempt goes ahead anyway: a phone that stays on the portal without
  * anyone using it must not keep the device off its network for good. */
-#define ESPOS_WIFI_PORTAL_IDLE_MS     60000u
-#define ESPOS_WIFI_PORTAL_HOLD_MAX_MS 600000u
+#define ESPOS_WIFI_PORTAL_IDLE_MS 60000u
+/* The longest backoff while a new image waits for the network (`verifying`):
+ * well inside any verification deadline, however long backoff_max_ms is. */
+#define ESPOS_WIFI_VERIFY_BACKOFF_MAX_MS 10000u
+#define ESPOS_WIFI_PORTAL_HOLD_MAX_MS    600000u
 
 /* The access point refused the credentials: 202 (AUTH_FAIL), 15
  * (4WAY_HANDSHAKE_TIMEOUT) or ESPOS_WIFI_REASON_KEY_NOT_PASSPHRASE. Not 204
@@ -208,17 +211,18 @@ typedef struct espos_wifi_sm {
     bool round_not_auth;
     uint32_t portal_idle_since_ms; /* when the last portal client left (0 = none since the portal came up) */
     uint32_t portal_hold_since_ms; /* when the running portal hold began (0 = none) */
-    /* No portal hold for now: a new firmware image must reach the network
-     * before its verification deadline (espos_wifi_set_portal_hold()). */
-    bool hold_blocked;
+    /* A new firmware image must reach the network before its verification
+     * deadline (espos_wifi_set_verifying()): no portal hold, and a round the
+     * password failed waits the usual backoff, not backoff_max_ms. */
+    bool verifying;
 } espos_wifi_sm_t;
 
 void espos_wifi_sm_init(espos_wifi_sm_t *sm, const espos_wifi_port_t *port, void *port_ctx,
                         const espos_wifi_cfg_t *cfg);
 void espos_wifi_sm_event(espos_wifi_sm_t *sm, espos_wifi_event_t ev, const void *arg);
-/* Allow or forbid holding station attempts for the setup portal. Forbidding
- * it ends a running hold: the next attempt starts at once. */
-void espos_wifi_sm_set_hold_allowed(espos_wifi_sm_t *sm, bool allowed);
+/* See `verifying`. Turning it on during a backoff starts the next attempt
+ * at once, ending any portal hold. */
+void espos_wifi_sm_set_verifying(espos_wifi_sm_t *sm, bool verifying);
 const espos_wifi_sm_status_t *espos_wifi_sm_status(const espos_wifi_sm_t *sm);
 /* Remaining backoff in ms (0 if not in BACKOFF). */
 uint32_t espos_wifi_sm_backoff_remaining_ms(const espos_wifi_sm_t *sm);
