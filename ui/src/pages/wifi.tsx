@@ -24,7 +24,13 @@ export function WifiPage() {
 
   const load = () => get<ConfigDoc>("/config?ns=wifi").then((d) => setCfg(d["wifi"] ?? {}), (e: unknown) => setMsg(errText(e)));
   useEffect(() => { void load(); void get<ScanDoc>("/wifi/scan").then((d) => scanStore.set(d), () => undefined); }, []);
-  useEffect(() => { if (scan && !scan.scanning) setScanning(false); }, [scan]);
+  useEffect(() => {
+    if (!scan || scan.scanning) return;
+    if (scanning && scan.failed) setMsg("The scan did not finish. Try again.");
+    setScanning(false);
+    // Only a new scan document ends the wait, not a change of `scanning`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scan]);
 
   async function doScan() {
     setScanning(true); setMsg("");
@@ -58,7 +64,9 @@ export function WifiPage() {
     const k = draftKey(i, ssid);
     const psk = fix[k] ?? "";
     // Cleared only once saved, and only if nothing newer was typed meanwhile.
-    void save({ [`psk${i}`]: psk }, `New password for ${ssid} saved; connecting…`).then((saved) => {
+    // The SSID goes with it: if the slot was replaced meanwhile, the save
+    // still names the network this password is for.
+    void save({ [`ssid${i}`]: ssid, [`psk${i}`]: psk }, `New password for ${ssid} saved; connecting…`).then((saved) => {
       if (saved) setFix((f) => { if (f[k] !== psk) return f; const o = { ...f }; delete o[k]; return o; });
     });
   }

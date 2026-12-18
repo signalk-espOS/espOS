@@ -1717,6 +1717,7 @@ class WifiTests(unittest.TestCase):
         self.assertTrue(done, "the queued scan never ran after the band check")
         _, _, _, sc = req("GET", "/api/v1/wifi/scan")
         self.assertFalse(sc["queued"])
+        self.assertFalse(sc["failed"])
         self.assertEqual(sorted(r["ssid"] for r in sc["results"]), ["Boat", "Marina-Guest"])
         self.assertEqual(sc["age_s"], 0)
         st, _, _, js = req("POST", "/api/v1/wifi/scan", None)

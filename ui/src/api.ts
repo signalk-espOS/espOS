@@ -126,7 +126,7 @@ export interface WifiStatus {
   };
 }
 export interface ScanResult { ssid: string; bssid: string; rssi: number; channel: number; auth: string }
-export interface ScanDoc { scanning: boolean; queued?: boolean; age_s: number | null; results: ScanResult[] }
+export interface ScanDoc { scanning: boolean; queued?: boolean; failed?: boolean; age_s: number | null; results: ScanResult[] }
 export interface SkServer { host: string; port: number; self: string; name: string; roles?: string; swname?: string; swvers?: string; scheme?: "http" | "https"; seen_s?: number; selected?: boolean }
 /** GET /sk/tls — what certificate is trusted, and what the server last showed.
  * `pinned` is null before anything is anchored; `presented` before the first

@@ -287,7 +287,7 @@ export function createMock(opts: MockOptions): Mock {
       }, 1200);
     }, 1500);
   }
-  let scan: { scanning: boolean; queued: boolean; age_s: number | null; results: typeof scanResults } = { scanning: false, queued: false, age_s: null, results: [] };
+  let scan: { scanning: boolean; queued: boolean; failed: boolean; age_s: number | null; results: typeof scanResults } = { scanning: false, queued: false, failed: false, age_s: null, results: [] };
   let scanAt = 0;
   const scanDoc = () => ({ ...scan, age_s: scanAt ? Math.round((Date.now() - scanAt) / 1000) : null });
 
@@ -723,8 +723,8 @@ export function createMock(opts: MockOptions): Mock {
       if (scan.scanning) return json(202, { status: scan.queued ? "queued" : "scanning" }); // as the device: one scan serves both
       // As the device: a scan waits while a connect attempt holds the radio.
       const queued = wifi.state === "connecting";
-      scan = { ...scan, scanning: true, queued };
-      later(() => { scanAt = Date.now(); scan = { scanning: false, queued: false, age_s: 0, results: scanResults }; emit("wifi_scan", scanDoc()); logAndMark("I", "espos_wifi", `scan done: ${scanResults.length} networks`); }, 1500);
+      scan = { ...scan, scanning: true, queued, failed: false };
+      later(() => { scanAt = Date.now(); scan = { scanning: false, queued: false, failed: false, age_s: 0, results: scanResults }; emit("wifi_scan", scanDoc()); logAndMark("I", "espos_wifi", `scan done: ${scanResults.length} networks`); }, 1500);
       return json(202, { status: queued ? "queued" : "scanning" });
     }
     if (r === "/wifi/scan" && m === "GET") return json(200, scanDoc());

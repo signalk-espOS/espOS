@@ -60,6 +60,7 @@ static struct {
     /* scan_running() wrote a scan off: the stall tick tells the page, which
      * otherwise waits for a wifi_scan event that never comes. */
     bool scan_lost;
+    bool scan_failed; /* the last accepted scan never produced a result */
     /* The port's short scan for the 5 GHz AP (wifi_band.c) runs: a scan
      * asked for meanwhile waits (scan_queued), since its results would go to
      * the band check instead. */
@@ -642,12 +643,19 @@ static void drain_all(void)
             if (e == ESP_ERR_INVALID_STATE) {
                 s.scan_queued = true; /* busy again: the next status change retries */
             } else if (e != ESP_OK) {
+                /* Reported as failed, not as an empty result: the cached
+                 * results and their age stay what the last scan found. */
                 s.scanning = false;
+                s.scan_failed = true;
             }
             unlock();
             if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) {
                 ESP_LOGW(TAG, "queued scan: %s", esp_err_to_name(e));
-                espos_wifi_scan_done(NULL, 0); /* the page stops waiting */
+                char *json = NULL;
+                if (espos_wifi_scan_json(&json) == ESP_OK) { /* the page stops waiting */
+                    espos_httpd_sse_publish("wifi_scan", json);
+                    free(json);
+                }
             }
             break;
         }
@@ -975,6 +983,7 @@ static bool scan_running(void)
         s.scan_queued = false;
         s.scan_dispatched = false;
         s.scan_lost = true;
+        s.scan_failed = true;
     }
     return s.scanning;
 }
@@ -1005,6 +1014,7 @@ esp_err_t espos_wifi_scan_start(void)
         return ESP_OK;
     }
     s.scanning = true;
+    s.scan_failed = false;
     s.scan_ms = s.drv->sm_port->now_ms(NULL);
     if (band_running() || s.sm.connect_in_flight) {
         s.scan_queued = true; /* started by the drainer once the radio is free */
@@ -1051,6 +1061,7 @@ void espos_wifi_scan_done(const espos_wifi_scan_entry_t *entries, size_t n)
     }
     s.scan_count = n;
     s.scanning = false;
+    s.scan_failed = false;
     s.scan_queued = false;
     s.scan_dispatched = false;
     s.scan_done_ms = s.drv->sm_port->now_ms(NULL);
@@ -1096,6 +1107,7 @@ esp_err_t espos_wifi_scan_json(char **out_json)
     lock();
     cJSON_AddBoolToObject(root, "scanning", scan_running());
     cJSON_AddBoolToObject(root, "queued", s.scanning && s.scan_queued);
+    cJSON_AddBoolToObject(root, "failed", s.scan_failed);
     if (s.scan_done_ms) {
         cJSON_AddNumberToObject(root, "age_s", (s.drv->sm_port->now_ms(NULL) - s.scan_done_ms) / 1000);
     } else {
