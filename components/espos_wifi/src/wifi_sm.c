@@ -425,7 +425,7 @@ static void go_idle(espos_wifi_sm_t *sm, espos_wifi_state_t s, int reason)
 /* Is someone using the setup portal, or was until moments ago? */
 static bool portal_in_use(const espos_wifi_sm_t *sm, uint32_t t)
 {
-    if (!sm->st.portal_active) {
+    if (!sm->st.portal_active || sm->hold_blocked) {
         return false;
     }
     if (sm->st.portal_clients > 0) {
@@ -474,6 +474,18 @@ static void backoff_over(espos_wifi_sm_t *sm)
         }
     }
     start_attempt(sm); /* ends the hold */
+}
+
+void espos_wifi_sm_set_hold_allowed(espos_wifi_sm_t *sm, bool allowed)
+{
+    sm->hold_blocked = !allowed;
+    if (allowed || !sm->st.portal_hold) {
+        return;
+    }
+    sm->st.backoff_until_ms = now(sm);
+    sm->state_due_ms = sm->st.backoff_until_ms ? sm->st.backoff_until_ms : 1;
+    rearm_state(sm);
+    notify(sm);
 }
 
 /* ------------------------------------------------------------------ init */

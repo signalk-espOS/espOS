@@ -113,6 +113,9 @@ export function ConfirmButton({ ask, target, onConfirm, children, class: cls = "
   const [armedFor, setArmedFor] = useState<string | null>(null);
   const armed = armedFor === what;
   const setArmed = (on: boolean) => setArmedFor(on ? what : null);
+  // And dropped on the change, so coming back to the old thing does not
+  // find it armed still.
+  useEffect(() => setArmedFor(null), [what]);
   useEffect(() => {
     if (armedFor === null) return;
     const t = setTimeout(() => setArmedFor(null), 5000);

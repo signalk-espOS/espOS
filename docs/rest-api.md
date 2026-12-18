@@ -729,8 +729,9 @@ then. Requires the JSON content type.
 ```
 `age_s` is `null` before the first scan. `failed` is true when the last
 scan asked for never produced a result (the driver refused it once the radio
-was free, or it was written off); `results` and `age_s` are then still the
-previous scan's. `auth` ∈ `open wep wpa wpa2
+was free, reported it failed, or it was written off); `results` and `age_s`
+are then still the previous scan's, and a successful scan that found nothing
+is `"failed": false` with empty `results`. `auth` ∈ `open wep wpa wpa2
 wpa/wpa2 wpa2-enterprise wpa3 wpa2/wpa3 wapi owe other`. Results are cached;
 a `wifi_scan` SSE event carries the same document when a scan finishes.
 

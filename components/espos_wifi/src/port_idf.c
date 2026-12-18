@@ -1131,7 +1131,7 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         if (e && e->status != 0) {
             ESP_LOGW(TAG, "scan failed (status %" PRIu32 ")", (uint32_t)e->status);
             esp_wifi_clear_ap_list();
-            espos_wifi_scan_done(NULL, 0);
+            espos_wifi_scan_failed();
             break;
         }
         uint16_t n = 0;

@@ -1448,3 +1448,30 @@ TEST_CASE("bouncing the portal ends the hold", "[wifi_sm][430]")
     TEST_ASSERT_EQUAL(ESPOS_WIFI_ST_CONNECTING, ST()->state);
     TEST_ASSERT_EQUAL(connects + 1, F.connects);
 }
+
+TEST_CASE("forbidding the hold ends it and keeps it off", "[wifi_sm][430]")
+{
+    start_failing_until_portal(202);
+    int connects = F.connects;
+    ev_clients(1);
+    tick(espos_wifi_sm_backoff_remaining_ms(&SM));
+    TEST_ASSERT_TRUE(ST()->portal_hold);
+    /* A new image waits to reach the network: the attempt goes at once. */
+    espos_wifi_sm_set_hold_allowed(&SM, false);
+    tick(1);
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_ST_CONNECTING, ST()->state);
+    TEST_ASSERT_FALSE(ST()->portal_hold);
+    TEST_ASSERT_EQUAL(connects + 1, F.connects);
+    /* It fails again with the client still there: no new hold. */
+    ev_disconnected(202);
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_ST_BACKOFF, ST()->state);
+    tick(espos_wifi_sm_backoff_remaining_ms(&SM));
+    TEST_ASSERT_FALSE(ST()->portal_hold);
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_ST_CONNECTING, ST()->state);
+    /* Allowed again: the next backoff holds as before. */
+    espos_wifi_sm_set_hold_allowed(&SM, true);
+    ev_disconnected(202);
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_ST_BACKOFF, ST()->state);
+    tick(espos_wifi_sm_backoff_remaining_ms(&SM));
+    TEST_ASSERT_TRUE(ST()->portal_hold);
+}

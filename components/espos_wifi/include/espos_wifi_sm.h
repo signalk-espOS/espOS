@@ -208,11 +208,17 @@ typedef struct espos_wifi_sm {
     bool round_not_auth;
     uint32_t portal_idle_since_ms; /* when the last portal client left (0 = none since the portal came up) */
     uint32_t portal_hold_since_ms; /* when the running portal hold began (0 = none) */
+    /* No portal hold for now: a new firmware image must reach the network
+     * before its verification deadline (espos_wifi_set_portal_hold()). */
+    bool hold_blocked;
 } espos_wifi_sm_t;
 
 void espos_wifi_sm_init(espos_wifi_sm_t *sm, const espos_wifi_port_t *port, void *port_ctx,
                         const espos_wifi_cfg_t *cfg);
 void espos_wifi_sm_event(espos_wifi_sm_t *sm, espos_wifi_event_t ev, const void *arg);
+/* Allow or forbid holding station attempts for the setup portal. Forbidding
+ * it ends a running hold: the next attempt starts at once. */
+void espos_wifi_sm_set_hold_allowed(espos_wifi_sm_t *sm, bool allowed);
 const espos_wifi_sm_status_t *espos_wifi_sm_status(const espos_wifi_sm_t *sm);
 /* Remaining backoff in ms (0 if not in BACKOFF). */
 uint32_t espos_wifi_sm_backoff_remaining_ms(const espos_wifi_sm_t *sm);

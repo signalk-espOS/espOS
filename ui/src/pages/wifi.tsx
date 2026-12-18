@@ -60,13 +60,13 @@ export function WifiPage() {
   const authOf = (ssid: string) => scan?.results.find((r) => r.ssid === ssid)?.auth;
   const KEY_HINT = "This is the 64-digit key, not the password. WPA3 networks need the password itself.";
   const keyHint = (ssid: string, psk: string) => isKey(psk) && (wpa3(authOf(ssid)) || refusedSsids.has(ssid)) ? KEY_HINT : "";
-  function savePsk(i: number, ssid: string) {
+  function savePsk(i: number, ssid: string, bssid: string) {
     const k = draftKey(i, ssid);
     const psk = fix[k] ?? "";
     // Cleared only once saved, and only if nothing newer was typed meanwhile.
-    // The SSID goes with it: if the slot was replaced meanwhile, the save
-    // still names the network this password is for.
-    void save({ [`ssid${i}`]: ssid, [`psk${i}`]: psk }, `New password for ${ssid} saved; connecting…`).then((saved) => {
+    // The whole network goes with it, BSSID pin included: if the slot was
+    // replaced meanwhile, the save still names the network shown here.
+    void save({ [`ssid${i}`]: ssid, [`psk${i}`]: psk, [`bssid${i}`]: bssid || null }, `New password for ${ssid} saved; connecting…`).then((saved) => {
       if (saved) setFix((f) => { if (f[k] !== psk) return f; const o = { ...f }; delete o[k]; return o; });
     });
   }
@@ -148,7 +148,7 @@ export function WifiPage() {
                       <td />
                       <td colSpan={3}>
                         <Msg kind="warn" text={refusedSlots.get(n.i) ? `${n.ssid} refused the saved key. ${KEY_HINT}` : `${n.ssid} refused the password. Enter the right one:`} />
-                        <form class="row" autocomplete="off" onSubmit={(e) => { e.preventDefault(); savePsk(n.i, n.ssid); }}>
+                        <form class="row" autocomplete="off" onSubmit={(e) => { e.preventDefault(); savePsk(n.i, n.ssid, n.bssid); }}>
                           <input type="password" placeholder={`Password for ${n.ssid}`} value={fix[draftKey(n.i, n.ssid)] ?? ""} onInput={(e) => setFix({ ...fix, [draftKey(n.i, n.ssid)]: (e.target as HTMLInputElement).value })} />
                           <button class="primary" type="submit" disabled={!fix[draftKey(n.i, n.ssid)]}>Save &amp; connect</button>
                         </form>

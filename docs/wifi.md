@@ -411,6 +411,12 @@ its backoff runs out with someone on the setup network, it stays in
   phone left on the setup network cannot keep the device off its network
   for good.
 
+There is no hold while a newly installed firmware image waits to reach the
+network: its verification deadline ([ota.md](ota.md)) counts from boot, and
+a hold could run it out and roll back an image that works. espos_ota
+forbids the hold through `espos_wifi_set_portal_hold()` until the image is
+confirmed, and that ends a hold already running.
+
 An attempt already running when a client joins is not cut short. A scan
 asked for while the station's own scan has the radio waits for it
 (`POST /wifi/scan` answers `202 {"status": "queued"}`) and runs as soon as
