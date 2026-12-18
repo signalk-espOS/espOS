@@ -60,15 +60,23 @@ export function WifiPage() {
   const authOf = (ssid: string) => scan?.results.find((r) => r.ssid === ssid)?.auth;
   const KEY_HINT = "This is the 64-digit key, not the password. WPA3 networks need the password itself.";
   const keyHint = (ssid: string, psk: string) => isKey(psk) && (wpa3(authOf(ssid)) || refusedSsids.has(ssid)) ? KEY_HINT : "";
-  function savePsk(i: number, ssid: string, bssid: string) {
+  async function savePsk(i: number, ssid: string, bssid: string) {
     const k = draftKey(i, ssid);
     const psk = fix[k] ?? "";
-    // Cleared only once saved, and only if nothing newer was typed meanwhile.
-    // The whole network goes with it, BSSID pin included: if the slot was
-    // replaced meanwhile, the save still names the network shown here.
-    void save({ [`ssid${i}`]: ssid, [`psk${i}`]: psk, [`bssid${i}`]: bssid || null }, `New password for ${ssid} saved; connecting…`).then((saved) => {
-      if (saved) setFix((f) => { if (f[k] !== psk) return f; const o = { ...f }; delete o[k]; return o; });
-    });
+    // The slot must still hold the network shown here: someone else may have
+    // replaced it since this page loaded, and their network keeps its password.
+    try {
+      const now = (await get<ConfigDoc>("/config?ns=wifi"))["wifi"] ?? {};
+      if ((now[`ssid${i}`] ?? "") !== ssid || ((now[`bssid${i}`] as string) || "") !== bssid) {
+        setCfg(now);
+        setMsg(`Slot ${i + 1} has changed since this page loaded; nothing was saved.`);
+        return;
+      }
+    } catch (e) { setMsg(errText(e)); return; }
+    // The whole network goes with it, BSSID pin included. The draft is
+    // cleared only once saved, and only if nothing newer was typed meanwhile.
+    const saved = await save({ [`ssid${i}`]: ssid, [`psk${i}`]: psk, [`bssid${i}`]: bssid || null }, `New password for ${ssid} saved; connecting…`);
+    if (saved) setFix((f) => { if (f[k] !== psk) return f; const o = { ...f }; delete o[k]; return o; });
   }
   const kind = wifi?.state === "connected" ? "ok" : wifi?.state === "backoff" || (wifi?.reason.code ?? 0) ? "bad" : "warn";
 
@@ -148,7 +156,7 @@ export function WifiPage() {
                       <td />
                       <td colSpan={3}>
                         <Msg kind="warn" text={refusedSlots.get(n.i) ? `${n.ssid} refused the saved key. ${KEY_HINT}` : `${n.ssid} refused the password. Enter the right one:`} />
-                        <form class="row" autocomplete="off" onSubmit={(e) => { e.preventDefault(); savePsk(n.i, n.ssid, n.bssid); }}>
+                        <form class="row" autocomplete="off" onSubmit={(e) => { e.preventDefault(); void savePsk(n.i, n.ssid, n.bssid); }}>
                           <input type="password" autocomplete="new-password" placeholder={`Password for ${n.ssid}`} value={fix[draftKey(n.i, n.ssid)] ?? ""} onInput={(e) => setFix({ ...fix, [draftKey(n.i, n.ssid)]: (e.target as HTMLInputElement).value })} />
                           <button class="primary" type="submit" disabled={!fix[draftKey(n.i, n.ssid)]}>Save &amp; connect</button>
                         </form>
