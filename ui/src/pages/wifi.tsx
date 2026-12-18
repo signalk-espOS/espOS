@@ -18,7 +18,9 @@ export function WifiPage() {
   const [ok, setOk] = useState("");
   const [scanning, setScanning] = useState(false);
   const [join, setJoin] = useState({ ssid: "", psk: "", slot: 0 });
-  const [fix, setFix] = useState<Record<number, string>>({});
+  // Drafts keyed by slot and SSID: a slot that now holds another network
+  // must not show, or save, the password typed for the one before.
+  const [fix, setFix] = useState<Record<string, string>>({});
 
   const load = () => get<ConfigDoc>("/config?ns=wifi").then((d) => setCfg(d["wifi"] ?? {}), (e: unknown) => setMsg(errText(e)));
   useEffect(() => { void load(); void get<ScanDoc>("/wifi/scan").then((d) => scanStore.set(d), () => undefined); }, []);
@@ -46,15 +48,18 @@ export function WifiPage() {
   }
 
   const nets = SLOTS.map((i) => ({ i, ssid: (cfg?.[`ssid${i}`] as string) || "", psk: (cfg?.[`psk${i}`] as string) || "", bssid: (cfg?.[`bssid${i}`] as string) || "" }));
-  const refused = new Map((wifi?.refused ?? []).map((r) => [r.ssid, r.key]));
+  const refusedSlots = new Map((wifi?.refused ?? []).map((r) => [r.slot, r.key]));
+  const refusedSsids = new Set((wifi?.refused ?? []).map((r) => r.ssid));
+  const draftKey = (i: number, ssid: string) => `${i}:${ssid}`;
   const authOf = (ssid: string) => scan?.results.find((r) => r.ssid === ssid)?.auth;
   const KEY_HINT = "This is the 64-digit key, not the password. WPA3 networks need the password itself.";
-  const keyHint = (ssid: string, psk: string) => isKey(psk) && (wpa3(authOf(ssid)) || refused.has(ssid)) ? KEY_HINT : "";
+  const keyHint = (ssid: string, psk: string) => isKey(psk) && (wpa3(authOf(ssid)) || refusedSsids.has(ssid)) ? KEY_HINT : "";
   function savePsk(i: number, ssid: string) {
-    const psk = fix[i] ?? "";
+    const k = draftKey(i, ssid);
+    const psk = fix[k] ?? "";
     // Cleared only once saved, and only if nothing newer was typed meanwhile.
     void save({ [`psk${i}`]: psk }, `New password for ${ssid} saved; connecting…`).then((saved) => {
-      if (saved) setFix((f) => { if (f[i] !== psk) return f; const o = { ...f }; delete o[i]; return o; });
+      if (saved) setFix((f) => { if (f[k] !== psk) return f; const o = { ...f }; delete o[k]; return o; });
     });
   }
   const kind = wifi?.state === "connected" ? "ok" : wifi?.state === "backoff" || (wifi?.reason.code ?? 0) ? "bad" : "warn";
@@ -130,14 +135,14 @@ export function WifiPage() {
                     <td>{n.ssid ? (n.psk ? "••••••••" : <span class="muted">open</span>) : ""}</td>
                     <td>{n.ssid && <ConfirmButton ask={`Forget ${n.ssid}?`} onConfirm={() => void save({ [`ssid${n.i}`]: null, [`psk${n.i}`]: null, [`bssid${n.i}`]: null }, `Forgot ${n.ssid}.`)}>Forget</ConfirmButton>}</td>
                   </tr>
-                  {n.ssid && refused.has(n.ssid) && (
+                  {n.ssid && refusedSlots.has(n.i) && (
                     <tr>
                       <td />
                       <td colSpan={3}>
-                        <Msg kind="warn" text={refused.get(n.ssid) ? `${n.ssid} refused the saved key. ${KEY_HINT}` : `${n.ssid} refused the password. Enter the right one:`} />
+                        <Msg kind="warn" text={refusedSlots.get(n.i) ? `${n.ssid} refused the saved key. ${KEY_HINT}` : `${n.ssid} refused the password. Enter the right one:`} />
                         <form class="row" autocomplete="off" onSubmit={(e) => { e.preventDefault(); savePsk(n.i, n.ssid); }}>
-                          <input type="password" placeholder={`Password for ${n.ssid}`} value={fix[n.i] ?? ""} onInput={(e) => setFix({ ...fix, [n.i]: (e.target as HTMLInputElement).value })} />
-                          <button class="primary" type="submit" disabled={!fix[n.i]}>Save &amp; connect</button>
+                          <input type="password" placeholder={`Password for ${n.ssid}`} value={fix[draftKey(n.i, n.ssid)] ?? ""} onInput={(e) => setFix({ ...fix, [draftKey(n.i, n.ssid)]: (e.target as HTMLInputElement).value })} />
+                          <button class="primary" type="submit" disabled={!fix[draftKey(n.i, n.ssid)]}>Save &amp; connect</button>
                         </form>
                       </td>
                     </tr>

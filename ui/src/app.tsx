@@ -106,14 +106,18 @@ export function ConfirmButton({ ask, target, onConfirm, children, class: cls = "
   ask: string; target?: string; onConfirm: () => void; children: preact.ComponentChildren;
   class?: string; disabled?: boolean; type?: "button" | "submit";
 }) {
-  const [armed, setArmed] = useState(false);
+  // Armed for one thing only, named by ask and target: once either changes
+  // the button reads as disarmed in that very render, so a press cannot act
+  // on whatever replaced the thing it was armed for.
+  const what = `${ask}\u0000${target ?? ""}`;
+  const [armedFor, setArmedFor] = useState<string | null>(null);
+  const armed = armedFor === what;
+  const setArmed = (on: boolean) => setArmedFor(on ? what : null);
   useEffect(() => {
-    if (!armed) return;
-    const t = setTimeout(() => setArmed(false), 5000);
+    if (armedFor === null) return;
+    const t = setTimeout(() => setArmedFor(null), 5000);
     return () => clearTimeout(t);
-  }, [armed]);
-  // Armed for one thing only: a press must not act on whatever replaced it.
-  useEffect(() => setArmed(false), [ask, target]);
+  }, [armedFor]);
   return (
     <button type={type} class={armed ? `${cls} armed` : cls} disabled={disabled} aria-live="polite"
       onClick={(e) => {

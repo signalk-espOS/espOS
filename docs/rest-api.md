@@ -700,8 +700,8 @@ unix-millisecond value or `tz` is too long.
 The status document described in [wifi.md](wifi.md): `state` ∈
 `disabled unconfigured connecting obtaining_ip connected backoff`,
 `reason: {code, text}`, link/IP details, `backoff_ms` while backing off,
-counters, `refused: [{ssid, key}]` (the networks whose password was refused, `key`
-when it is a 64-digit key),
+counters, `refused: [{ssid, slot, key}]` (the networks whose password was refused,
+`slot` the `ssidN` they are saved in, `key` when it is a 64-digit key),
 `portal: {active, ssid, force, hold, ip?, clients?}`.
 
 `portal.force` ∈ `auto up down` is what `espos_wifi_portal_open()` last asked

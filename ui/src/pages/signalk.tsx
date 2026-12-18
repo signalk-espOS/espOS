@@ -132,7 +132,7 @@ export function SignalKPage() {
                   should find out what before trusting it.
                 </p>
                 <div class="row">
-                  <ConfirmButton disabled={!!busy} ask="Trust it? Only if you know why it changed"
+                  <ConfirmButton disabled={!!busy} ask="Trust it? Only if you know why it changed" target={tls.presented?.fingerprint ?? ""}
                                  onConfirm={() => void act("trust", () => del("/sk/tls").then(loadTls), "Trusting the new certificate.")}>
                     Trust the new certificate
                   </ConfirmButton>
@@ -141,7 +141,7 @@ export function SignalKPage() {
             )}
             {st !== "cert_error" && tls.pinned && (
               <div class="row" style="margin-top:.5rem">
-                <ConfirmButton class="" disabled={!!busy} ask="Forget it? The next one gets pinned"
+                <ConfirmButton class="" disabled={!!busy} ask="Forget it? The next one gets pinned" target={tls.pinned.fingerprint}
                                onConfirm={() => void act("trust", () => del("/sk/tls").then(loadTls), "Pinned certificate forgotten.")}>
                   Forget pinned certificate
                 </ConfirmButton>

@@ -607,9 +607,10 @@ void espos_wifi_sm_event(espos_wifi_sm_t *sm, espos_wifi_event_t ev, const void 
         /* A slot whose network changed has not been refused yet; a refused
          * one that moved to another index is tried afresh too. */
         for (size_t i = 0; i < ESPOS_WIFI_MAX_NETWORKS && i < 8; i++) {
-            bool same = i < ncfg->net_count && i < sm->cfg.net_count &&
-                        strcmp(ncfg->nets[i].ssid, sm->cfg.nets[i].ssid) == 0 &&
-                        strcmp(ncfg->nets[i].psk, sm->cfg.nets[i].psk) == 0;
+            const espos_wifi_net_t *a = &ncfg->nets[i], *b = &sm->cfg.nets[i];
+            bool same = i < ncfg->net_count && i < sm->cfg.net_count && strcmp(a->ssid, b->ssid) == 0 &&
+                        strcmp(a->psk, b->psk) == 0 && a->has_bssid == b->has_bssid &&
+                        (!a->has_bssid || memcmp(a->bssid, b->bssid, 6) == 0);
             if (!same) {
                 sm->st.refused_mask &= (uint8_t)~(1u << i);
             }

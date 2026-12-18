@@ -79,7 +79,7 @@ export function OtaPage() {
               {ota.available.notes && <Row k="Notes">{ota.available.notes}</Row>}
               <Row k="Image"><span class="mono small">{ota.available.url}</span>{ota.available.size ? <span class="muted"> · {fmtBytes(ota.available.size)}</span> : null}</Row>
               <div class="row" style="margin-top:.5rem">
-                <ConfirmButton class="primary" disabled={busy} ask={`Install ${ota.available.version} and reboot?`} onConfirm={() => void act(() => post("/ota", {}), "Installing…", true)}>Install {ota.available.version}</ConfirmButton>
+                <ConfirmButton class="primary" disabled={busy} ask={`Install ${ota.available.version} and reboot?`} target={ota.available.url} onConfirm={() => void act(() => post("/ota", {}), "Installing…", true)}>Install {ota.available.version}</ConfirmButton>
                 <button disabled={busy} onClick={() => act(() => post("/ota/check"), "Checking…", true)}>Check again</button>
               </div>
             </>

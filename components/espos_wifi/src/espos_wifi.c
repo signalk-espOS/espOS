@@ -54,6 +54,9 @@ static struct {
      * the radio: `scanning` is set, and the drainer starts it once the radio
      * is free, instead of the web UI being told to come back (espOS #430). */
     bool scan_queued;
+    bool scan_dispatched; /* its ACT_SCAN is queued for the drainer */
+    /* The config slot each of sm.cfg.nets came from (load_cfg). */
+    uint8_t net_slot[ESPOS_WIFI_MAX_NETWORKS];
     /* scan_running() wrote a scan off: the stall tick tells the page, which
      * otherwise waits for a wifi_scan event that never comes. */
     bool scan_lost;
@@ -166,7 +169,9 @@ static bool parse_bssid(const char *str, uint8_t out[6])
     return true;
 }
 
-static void load_cfg(espos_wifi_cfg_t *c)
+/* `slot[i]`: the config slot (ssidN) nets[i] came from; empty and invalid
+ * slots are skipped, so the index alone does not name one. */
+static void load_cfg(espos_wifi_cfg_t *c, uint8_t slot[ESPOS_WIFI_MAX_NETWORKS])
 {
     memset(c, 0, sizeof(*c));
     static const char *const ssid_keys[] = { ESPOS_CFG_WIFI_SSID0, ESPOS_CFG_WIFI_SSID1, ESPOS_CFG_WIFI_SSID2, ESPOS_CFG_WIFI_SSID3 };
@@ -186,6 +191,7 @@ static void load_cfg(espos_wifi_cfg_t *c)
             ESP_LOGW(TAG, "%s: password shorter than 8 characters is not valid WPA; slot skipped", ssid_keys[i]);
             continue;
         }
+        slot[c->net_count] = (uint8_t)i;
         espos_wifi_net_t *n = &c->nets[c->net_count++];
         strcpy(n->ssid, ssid);
         strcpy(n->psk, psk);
@@ -362,8 +368,8 @@ static void queue_stall_report_locked(void)
  * drainer runs it after the actions queued so far, a disconnect included. */
 static void queue_scan_locked(void)
 {
-    if (s.scan_queued && s.sm_ready && !s.sm.connect_in_flight && !band_running()) {
-        s.scan_queued = false;
+    if (s.scan_queued && !s.scan_dispatched && s.sm_ready && !s.sm.connect_in_flight && !band_running()) {
+        s.scan_dispatched = true; /* still queued, as the API reports, until it starts */
         queue_action(ACT_SCAN, NULL);
     }
 }
@@ -619,12 +625,14 @@ static void drain_all(void)
         }
         case ACT_SCAN: {
             lock();
+            s.scan_dispatched = false;
             bool go = s.sm_ready && s.scanning && !band_running();
             if (go) {
+                s.scan_queued = false;
                 s.scan_ms = s.drv->sm_port->now_ms(NULL); /* its own result window from now */
-            } else if (s.scanning) {
-                s.scan_queued = true; /* a band scan got in first: its end, or the stall tick, asks again */
             }
+            /* Not go with `scanning` set: a band scan got in first, and the
+             * scan stays queued for its end or the stall tick. */
             unlock();
             if (!go) {
                 break;
@@ -649,6 +657,7 @@ static void drain_all(void)
             s.band_scanning = false; /* a scan the stop cut short reports nothing */
             s.scanning = false;
             s.scan_queued = false;
+            s.scan_dispatched = false;
             s.stop_err = e;
             s.stop_done = s.stop_seq;
             s.stopping = false;
@@ -726,10 +735,12 @@ static void cfg_debounce_cb(TimerHandle_t t)
     strcpy(old_psk, s.portal_psk);
     unlock();
     espos_wifi_cfg_t c;
-    load_cfg(&c);
+    uint8_t slot[ESPOS_WIFI_MAX_NETWORKS] = { 0 };
+    load_cfg(&c, slot);
     uint32_t stall_ms = load_stall_ms();
     int tx_power_dbm = load_tx_power_dbm();
     lock();
+    memcpy(s.net_slot, slot, sizeof(s.net_slot));
     s.stall.ms = stall_ms;
     /* Applied at once, through the drainer like every other driver call. */
     if (s.drv->set_tx_power && s.sm_ready && espos_wifi_txp_request(&s.txp, tx_power_dbm)) {
@@ -782,6 +793,7 @@ static void snapshot_locked(espos_wifi_status_t *out)
     for (size_t i = 0; i < s.sm.cfg.net_count && i < 8; i++) {
         if (out->sm.refused_mask & (1u << i)) {
             out->refused_key[out->refused_count] = espos_wifi_psk_is_key(s.sm.cfg.nets[i].psk);
+            out->refused_slot[out->refused_count] = s.net_slot[i];
             strcpy(out->refused_ssid[out->refused_count++], s.sm.cfg.nets[i].ssid);
         }
     }
@@ -895,6 +907,7 @@ static char *status_to_json(const espos_wifi_status_t *st)
             break;
         }
         cJSON_AddStringToObject(r, "ssid", st->refused_ssid[i]);
+        cJSON_AddNumberToObject(r, "slot", st->refused_slot[i]); /* ssidN: two slots may share an SSID */
         /* The page cannot tell: GET /config masks the password. */
         cJSON_AddBoolToObject(r, "key", st->refused_key[i]);
         cJSON_AddItemToArray(refused, r);
@@ -952,12 +965,15 @@ esp_err_t espos_wifi_status_json(char **out_json)
  * UI, nor to the band check, which waits for it. */
 static bool scan_running(void)
 {
-    /* A queued scan waits for an attempt, which a connect timeout bounds. */
-    uint32_t stale = s.scan_queued ? (uint32_t)s.sm.cfg.connect_timeout_ms + ESPOS_WIFI_SCAN_STALE_MS
+    /* A queued scan waits for a round of attempts (no gap between them),
+     * each bounded by the connect timeout. */
+    uint32_t nets = s.sm.cfg.net_count ? (uint32_t)s.sm.cfg.net_count : 1u;
+    uint32_t stale = s.scan_queued ? nets * s.sm.cfg.connect_timeout_ms + ESPOS_WIFI_SCAN_STALE_MS
                                    : ESPOS_WIFI_SCAN_STALE_MS;
     if (s.scanning && s.drv->sm_port->now_ms(NULL) - s.scan_ms >= stale) {
         s.scanning = false; /* and stays so past a clock wrap */
         s.scan_queued = false;
+        s.scan_dispatched = false;
         s.scan_lost = true;
     }
     return s.scanning;
@@ -1036,6 +1052,7 @@ void espos_wifi_scan_done(const espos_wifi_scan_entry_t *entries, size_t n)
     s.scan_count = n;
     s.scanning = false;
     s.scan_queued = false;
+    s.scan_dispatched = false;
     s.scan_done_ms = s.drv->sm_port->now_ms(NULL);
     unlock();
     char *json = NULL;
@@ -1236,7 +1253,7 @@ esp_err_t espos_wifi_start(void)
      * so it is logged inside and never fails the start. */
     (void)espos_wifi_hosted_watchdog_start();
     espos_wifi_cfg_t cfg;
-    load_cfg(&cfg);
+    load_cfg(&cfg, s.net_slot); /* before the machine exists: nothing reads it yet */
     if (s.drv->set_ps) {
         char ps[8] = "none";
         espos_config_get_str(ESPOS_CFG_NS_WIFI, ESPOS_CFG_WIFI_PS_MODE, ps, sizeof(ps), NULL);

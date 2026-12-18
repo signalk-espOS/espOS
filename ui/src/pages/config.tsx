@@ -172,7 +172,7 @@ export function ConfigPage() {
             <button class="primary" disabled={!dirtyCount} onClick={save}>Save{dirtyCount ? ` (${dirtyCount})` : ""}</button>
             <button disabled={!dirtyCount} onClick={() => setEdits({})}>Discard</button>
             <span style="flex:1" />
-            <ConfirmButton ask={`Reset all of "${schema.data?.properties[ns]?.title ?? ns}"?`} onConfirm={() => void resetNs()}>Reset section to defaults</ConfirmButton>
+            <ConfirmButton ask={`Reset all of "${schema.data?.properties[ns]?.title ?? ns}"?`} target={ns} onConfirm={() => void resetNs()}>Reset section to defaults</ConfirmButton>
           </div>
         </section>
       )}

@@ -56,8 +56,8 @@ When a connection fails, the status says why, as `reason: {code, text}`:
 A round in which every network refused its password (202, 15 or 1006)
 waits `backoff_max_s` at once instead of starting the backoff at 1 s: the
 next round would be refused the same way, and each round drags the setup
-network across channels (below). Saving the network again, with a new
-password or the same one, starts the next attempt at once. The status lists
+network across channels (below). Saving a change to the networks, a new
+password for one say, starts the next attempt at once. The status lists
 the networks that refused their password as `refused`, and the WiFi page
 asks for a new one next to each.
 
@@ -484,7 +484,7 @@ with: use that, or the image overwrites the partitions after it.
   "ip": "192.168.1.23", "netmask": "255.255.255.0", "gateway": "192.168.1.1", "connected_s": 26,
   "reason": {"code": 0, "text": ""},
   "attempt": 0, "round": 0, "connect_count": 1, "disconnect_count": 0,
-  "refused": [{"ssid": "Marina", "key": false}],
+  "refused": [{"ssid": "Marina", "slot": 1, "key": false}],
   "portal": {"active": false, "ssid": "espOS-1a2b", "force": "auto", "hold": false}
 }
 ```
@@ -498,7 +498,7 @@ Some fields only appear in some states:
 * `portal.ip` and `portal.clients` only while the setup network is up.
 
 `refused` lists the saved networks whose last attempt was refused on the
-password, with `key: true` when that password is a 64-digit key (1006); a connection to one, or a config change to it,
+password, with the config slot they are in (`ssidN`), and `key: true` when that password is a 64-digit key (1006); a connection to one, or a config change to it,
 takes it off. `portal.hold` is true while the station waits for the setup
 network's user ([above](#while-someone-uses-the-setup-network)).
 
