@@ -118,6 +118,12 @@ typedef struct {
     char hostname[33];
     char portal_ssid[33];
     char portal_ip[16];
+    /* The networks whose last attempt was refused on its credentials
+     * (sm.refused_mask), by SSID: the index alone does not name a slot of
+     * the config, which skips empty ones. */
+    char refused_ssid[ESPOS_WIFI_MAX_NETWORKS][33];
+    bool refused_key[ESPOS_WIFI_MAX_NETWORKS]; /* its password is a 64-digit key (espos_wifi_psk_is_key) */
+    uint8_t refused_count;
 } espos_wifi_status_t;
 
 esp_err_t espos_wifi_get_status(espos_wifi_status_t *out);
@@ -143,8 +149,13 @@ esp_err_t espos_wifi_refresh_rssi(void);
 esp_err_t espos_wifi_status_json(char **out_json);
 
 /* Scan API: start is asynchronous; results are cached and a "wifi_scan"
- * SSE event fires when they are ready. */
+ * SSE event fires when they are ready. While the radio is busy (an
+ * association in flight, or the 5 GHz check's scan) the scan is queued and
+ * starts once it is free: ESP_OK either way, espos_wifi_scan_queued() tells
+ * which. */
 esp_err_t espos_wifi_scan_start(void);
+/** True while a scan asked for is waiting for the radio. */
+bool espos_wifi_scan_queued(void);
 typedef struct {
     char ssid[33];
     uint8_t bssid[6];
@@ -152,7 +163,7 @@ typedef struct {
     uint8_t channel;
     uint8_t authmode;          /* wifi_auth_mode_t value */
 } espos_wifi_scan_entry_t;
-/** JSON: {"scanning":bool,"age_s":n,"results":[{"ssid","bssid","rssi","channel","auth"}]} */
+/** JSON: {"scanning":bool,"queued":bool,"age_s":n,"results":[{"ssid","bssid","rssi","channel","auth"}]} */
 esp_err_t espos_wifi_scan_json(char **out_json);
 
 /** Deprecated: espos_net_short_id() (same value; removed in 0.9). The id is

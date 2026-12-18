@@ -700,7 +700,9 @@ unix-millisecond value or `tz` is too long.
 The status document described in [wifi.md](wifi.md): `state` ∈
 `disabled unconfigured connecting obtaining_ip connected backoff`,
 `reason: {code, text}`, link/IP details, `backoff_ms` while backing off,
-counters, `portal: {active, ssid, force, ip?, clients?}`.
+counters, `refused: [{ssid, key}]` (the networks whose password was refused, `key`
+when it is a 64-digit key),
+`portal: {active, ssid, force, hold, ip?, clients?}`.
 
 `portal.force` ∈ `auto up down` is what `espos_wifi_portal_open()` last asked
 for, so `active: false` with `force: "down"` is an application holding the
@@ -711,17 +713,18 @@ means the policy decides.
 
 ### `POST /wifi/scan` — M2 · protected
 
-Starts an asynchronous scan. `202 {"status": "scanning"}`; `409 busy` if
-the driver cannot scan right now, or while the station checks whether its
-5 GHz access point is back ([wifi.md](wifi.md#two-bands)), which takes
-about a tenth of a second, or a few seconds when it scans all of
-5 GHz (a check that never reports back stops blocking after 16 s): retry
-after a moment. Requires the JSON content type.
+Starts an asynchronous scan. `202 {"status": "scanning"}`, or `202
+{"status": "queued"}` while the radio is busy: with a connection attempt
+(whose own scan of every channel takes most of it), or with the station's
+check whether its 5 GHz access point is back
+([wifi.md](wifi.md#two-bands)). A queued scan starts as soon as the radio is
+free, and `GET /wifi/scan` shows `"scanning": true, "queued": true` until
+then. Requires the JSON content type.
 
 ### `GET /wifi/scan` — M2 · protected
 
 ```json
-{"scanning": false, "age_s": 3,
+{"scanning": false, "queued": false, "age_s": 3,
  "results": [{"ssid": "Boat", "bssid": "aa:bb:cc:dd:ee:ff", "rssi": -52, "channel": 6, "auth": "wpa2/wpa3"}]}
 ```
 `age_s` is `null` before the first scan. `auth` ∈ `open wep wpa wpa2

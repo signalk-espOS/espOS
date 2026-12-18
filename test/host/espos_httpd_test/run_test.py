@@ -1654,6 +1654,8 @@ class WifiTests(unittest.TestCase):
         self.assertFalse(js["portal"]["active"])      # portal goes down once connected
         self.assertEqual(js["portal"]["force"], "auto")  # by the policy, not by a request
         self.assertEqual(js["reason"]["code"], 0)
+        self.assertEqual(js["refused"], [])            # nothing refused its password
+        self.assertFalse(js["portal"]["hold"])
         # secrets stay secret
         _, _, _, cfg = req("GET", "/api/v1/config?ns=wifi")
         self.assertEqual(cfg["wifi"]["psk0"], SENTINEL)
@@ -1683,10 +1685,11 @@ class WifiTests(unittest.TestCase):
             r.close()
         time.sleep(0.5)
 
-    def test_03b2_scan_busy_while_band_check_scans(self):
+    def test_03b2_scan_queued_while_band_check_scans(self):
         # The station is connected (test_03). While the check for the 5 GHz
         # access point scans, a scan of the web UI's would get its results,
-        # so it is refused as busy, and accepted again once the check ends.
+        # so it waits, and runs once the check ends (espOS #430: the page
+        # used to get 409 and had to guess when to try again).
         _, _, _, js = req("GET", "/api/v1/wifi/status")
         self.assertEqual(js["state"], "connected")
         _, _, _, before = req("GET", "/__harness/wifi/band_scan")
@@ -1701,26 +1704,38 @@ class WifiTests(unittest.TestCase):
         self.assertGreater(now["started"], before["started"], "the band scan never started")
         try:
             st, _, _, js = req("POST", "/api/v1/wifi/scan", None)
-            self.assertEqual(st, 409, js)
-            self.assertEqual(js["error"], "busy")
+            self.assertEqual(st, 202, js)
+            self.assertEqual(js["status"], "queued")
+            _, _, _, sc = req("GET", "/api/v1/wifi/scan")
+            self.assertTrue(sc["scanning"])
+            self.assertTrue(sc["queued"])
+            st, _, _, js = req("POST", "/api/v1/wifi/scan", None)  # asking again changes nothing
+            self.assertEqual((st, js["status"]), (202, "queued"))
         finally:
             req("POST", "/__harness/wifi/band_scan?end", {})
-        st, _, _, _ = req("POST", "/api/v1/wifi/scan", None)
-        self.assertEqual(st, 202)
+        done = wait_for(lambda: not req("GET", "/api/v1/wifi/scan")[3]["scanning"], timeout=3, step=0.05)
+        self.assertTrue(done, "the queued scan never ran after the band check")
+        _, _, _, sc = req("GET", "/api/v1/wifi/scan")
+        self.assertFalse(sc["queued"])
+        self.assertEqual(sorted(r["ssid"] for r in sc["results"]), ["Boat", "Marina-Guest"])
+        self.assertEqual(sc["age_s"], 0)
+        st, _, _, js = req("POST", "/api/v1/wifi/scan", None)
+        self.assertEqual((st, js["status"]), (202, "scanning"))
 
         # A band scan that never reports back (the link went mid-scan) stops
-        # blocking after ESPOS_WIFI_BAND_SCAN_STALE_MS, or the setup portal
-        # could never list networks again.
+        # holding the queued scan after ESPOS_WIFI_BAND_SCAN_STALE_MS, or the
+        # setup portal could never list networks again.
         _, _, _, before = req("GET", "/__harness/wifi/band_scan")
         req("POST", "/__harness/wifi/band_scan", {})
         started = wait_for(lambda: req("GET", "/__harness/wifi/band_scan")[3]["started"] > before["started"],
                            timeout=2, step=0.05)
         self.assertTrue(started, "the band scan never started")
         try:
-            st, _, _, _ = req("POST", "/api/v1/wifi/scan", None)
-            self.assertEqual(st, 409)
-            st = wait_for(lambda: req("POST", "/api/v1/wifi/scan", None)[0] == 202, timeout=19, step=0.25)
-            self.assertTrue(st, "a band scan that never reported back still blocks scans")
+            st, _, _, js = req("POST", "/api/v1/wifi/scan", None)
+            self.assertEqual((st, js["status"]), (202, "queued"))
+            # The stall tick (10 s) lets it go once the band scan is written off.
+            done = wait_for(lambda: not req("GET", "/api/v1/wifi/scan")[3]["scanning"], timeout=29, step=0.25)
+            self.assertTrue(done, "a band scan that never reported back still holds the queued scan")
         finally:
             req("POST", "/__harness/wifi/band_scan?end", {})
 
@@ -2518,15 +2533,32 @@ class WifiFailureTests(unittest.TestCase):
         self.assertIsNotNone(js)
         self.assertEqual(js["reason"]["code"], 202)
         self.assertEqual(js["reason"]["text"], "wrong password")
-        self.assertGreater(js["backoff_ms"], 0)
-        self.assertLessEqual(js["backoff_ms"], 1300 * (2 ** (js["round"] - 1)))   # 1 s·2^(round-1) ±25 %
-        self.assertGreaterEqual(js["round"], 1)
-        self.assertEqual(js["attempt"], 2 * js["round"])   # both networks tried every round
+        # Every network refused its password: the round waits backoff_max_s
+        # (60 s ±25 %) at once instead of 1 s (espOS #430).
+        self.assertGreater(js["backoff_ms"], 40000)
+        self.assertLessEqual(js["backoff_ms"], 75000)
+        self.assertEqual(js["round"], 1)
+        self.assertEqual(js["attempt"], 2)                 # both networks tried
         self.assertEqual(js["network_index"], 0)
-        # a second round follows automatically
-        js2 = wait_for(lambda: (lambda r: r[3] if r[3]["round"] >= 2 else None)(req("GET", "/api/v1/wifi/status")), timeout=6)
-        self.assertIsNotNone(js2)
-        self.assertGreaterEqual(js2["attempt"], 3)
+        self.assertEqual(sorted(r["ssid"] for r in js["refused"]), ["Boat", "Other"])
+        self.assertFalse(any(r["key"] for r in js["refused"]))
+        self.assertFalse(js["portal"]["hold"])
+        # A new password starts the next attempt at once, and that network is
+        # no longer reported as refused until it is tried again.
+        st, _, _, _ = req("PUT", "/api/v1/config", {"wifi": {"psk0": "anotherpw"}})
+        self.assertEqual(st, 200)
+        js2 = wait_for(lambda: (lambda r: r[3] if r[3]["attempt"] >= 1 and r[3]["round"] == 0 else None)(req("GET", "/api/v1/wifi/status")), timeout=3, step=0.05)
+        self.assertIsNotNone(js2, "a config write did not start an attempt at once")
+        js3 = wait_for(lambda: (lambda r: r[3] if r[3]["state"] == "backoff" else None)(req("GET", "/api/v1/wifi/status")), timeout=6)
+        self.assertIsNotNone(js3)
+        self.assertEqual(sorted(r["ssid"] for r in js3["refused"]), ["Boat", "Other"])   # the sim refuses every password
+        # A 64-digit key is reported as one: WPA3 cannot use it.
+        st, _, _, _ = req("PUT", "/api/v1/config", {"wifi": {"psk1": "0123456789abcdef" * 4}})
+        self.assertEqual(st, 200)
+        js4 = wait_for(lambda: (lambda r: r[3] if r[3]["state"] == "backoff" and any(x["key"] for x in r[3]["refused"]) else None)(req("GET", "/api/v1/wifi/status")), timeout=6)
+        self.assertIsNotNone(js4, "a refused 64-digit key was not reported as one")
+        self.assertEqual({r["ssid"]: r["key"] for r in js4["refused"]}, {"Boat": False, "Other": True})
+        self.assertEqual(js4["reason"]["code"], 1006)                  # Other is tried last
 
 
 def sk_status():

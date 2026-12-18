@@ -51,6 +51,22 @@ When a connection fails, the status says why, as `reason: {code, text}`:
 | 1003 | IP address lost |
 | 1004 | reconnecting after configuration change |
 | 1005 | station disabled |
+| 1006 | 64-digit key refused: WPA3 needs the passphrase, not the key |
+
+A round in which every network refused its password (202, 15, 204 or 1006)
+waits `backoff_max_s` at once instead of starting the backoff at 1 s: the
+next round would be refused the same way, and each round drags the setup
+network across channels (below). Saving the network again, with a new
+password or the same one, starts the next attempt at once. The status lists
+the networks that refused their password as `refused`, and the WiFi page
+asks for a new one next to each.
+
+1006 is 202, 15 or 204 for a password of exactly 64 hex digits. IDF takes
+such a password as the key itself (the PMK, as NetworkManager and
+`wpa_passphrase` store it). WPA2 accepts the key, but WPA3 (SAE) can only
+work from the passphrase, and on a WPA2/WPA3 network the station always
+picks WPA3. IDF has no setting that makes it use WPA2 there, so the key
+fails however right it is. Enter the passphrase instead.
 
 Codes from 1001 up are espOS's own, not WiFi codes. The full table is in
 `wifi_reason.c`. An unknown code reads `unknown reason` with the number next
@@ -176,7 +192,8 @@ refuses the station, a scan of all channels decides, as after any drop. An
 access point the station would refuse anyway (open or WEP, for a network with
 a password) is not moved to. If the move ends on 2.4 GHz again, the wait
 doubles, up to eight times the setting. A network pinned with `bssidN` is
-never moved. A scan from the web UI during the check answers 409 busy.
+never moved. A scan from the web UI during the check waits for it
+(`202 {"status": "queued"}`).
 
 Each association logs its band and how the access point was chosen: after a
 scan of all channels, the last known access point, or a pin. The driver's own
@@ -376,6 +393,29 @@ page, which scans for networks and saves `wifi.ssid0/psk0` through the normal
 API. Once the device connects, the setup network goes away and the phone
 drops it; that is expected.
 
+### While someone uses the setup network
+
+In AP+STA the setup network has to sit on the station's channel. An attempt
+that scans every channel and then tries a 2.4 GHz and a 5 GHz access point of
+the same network moves the setup network with it, several times a second,
+and a phone that cannot follow (a 2.4 GHz-only one cannot follow it to 5 GHz)
+drops off. So the station waits while the setup network has a client. When
+its backoff runs out with someone on the setup network, it stays in
+`backoff`, `portal.hold` turns true, and the next attempt waits until:
+
+* the last client has been gone for 60 s,
+* a config write changes the networks (that starts an attempt at once),
+* the setup network goes down, or
+* 10 minutes have passed, when one attempt goes ahead anyway, so that a
+  phone left on the setup network cannot keep the device off its network
+  for good.
+
+An attempt already running when a client joins is not cut short. A scan
+asked for while the station's own scan has the radio waits for it
+(`POST /wifi/scan` answers `202 {"status": "queued"}`) and runs as soon as
+the attempt ends, which with someone on the setup network means before the
+next one.
+
 Two log lines show how far a phone got:
 
 ```
@@ -443,7 +483,8 @@ with: use that, or the image overwrites the partitions after it.
   "ip": "192.168.1.23", "netmask": "255.255.255.0", "gateway": "192.168.1.1", "connected_s": 26,
   "reason": {"code": 0, "text": ""},
   "attempt": 0, "round": 0, "connect_count": 1, "disconnect_count": 0,
-  "portal": {"active": false, "ssid": "espOS-1a2b", "force": "auto"}
+  "refused": [{"ssid": "Marina", "key": false}],
+  "portal": {"active": false, "ssid": "espOS-1a2b", "force": "auto", "hold": false}
 }
 ```
 
@@ -451,8 +492,14 @@ Some fields only appear in some states:
 
 * `ssid`, `bssid`, `channel` and `rssi` from `obtaining_ip` on;
 * `ip`, `netmask`, `gateway` and `connected_s` only in `connected`;
-* `backoff_ms` only in `backoff`;
+* `backoff_ms` only in `backoff`; while `portal.hold` is true it counts to
+  the latest the next attempt goes, and a client leaving brings it closer;
 * `portal.ip` and `portal.clients` only while the setup network is up.
+
+`refused` lists the saved networks whose last attempt was refused on the
+password, with `key: true` when that password is a 64-digit key (1006); a connection to one, or a config change to it,
+takes it off. `portal.hold` is true while the station waits for the setup
+network's user ([above](#while-someone-uses-the-setup-network)).
 
 `portal.force` is always there, because it says what was asked for, which
 matters even when the answer is no setup network. `hostname` is

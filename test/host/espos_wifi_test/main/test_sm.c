@@ -1152,3 +1152,259 @@ TEST_CASE("removing every network mid-attempt does not strand a forced portal", 
     TEST_ASSERT_EQUAL(ESPOS_WIFI_ST_UNCONFIGURED, ST()->state);
     TEST_ASSERT_TRUE_MESSAGE(ST()->portal_active, "the deferral outlived the attempt");
 }
+
+/* ------------------------------------------- espOS #430: portal hold, auth */
+
+static void ev_clients(int n) { espos_wifi_sm_event(&SM, ESPOS_WIFI_EV_PORTAL_CLIENT, &n); }
+
+/* Started, failed with `reason` until the portal came up (portal_after 5 s). */
+static void start_failing_until_portal(int reason)
+{
+    espos_wifi_cfg_t c = cfg_with("MOIN", NULL);
+    c.portal_after_ms = 5000;
+    reset(&c);
+    espos_wifi_sm_event(&SM, ESPOS_WIFI_EV_START, NULL);
+    for (int i = 0; i < 200 && !ST()->portal_active; i++) {
+        if (ST()->state == ESPOS_WIFI_ST_CONNECTING) {
+            ev_disconnected(reason);
+        }
+        tick(250);
+    }
+    TEST_ASSERT_TRUE(ST()->portal_active);
+    if (ST()->state == ESPOS_WIFI_ST_CONNECTING) {
+        ev_disconnected(reason);
+    }
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_ST_BACKOFF, ST()->state);
+}
+
+TEST_CASE("a round refused on the password waits backoff_max at once", "[wifi_sm][430]")
+{
+    espos_wifi_cfg_t c = cfg_with("MOIN", NULL);
+    reset(&c);
+    espos_wifi_sm_event(&SM, ESPOS_WIFI_EV_START, NULL);
+    ev_disconnected(202);
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_ST_BACKOFF, ST()->state);
+    TEST_ASSERT_EQUAL_UINT32(45000, espos_wifi_sm_backoff_remaining_ms(&SM)); /* 60 s · 0.75 */
+    tick(45000);
+    TEST_ASSERT_EQUAL(2, F.connects);
+    ev_disconnected(15);
+    TEST_ASSERT_EQUAL_UINT32(45000, espos_wifi_sm_backoff_remaining_ms(&SM));
+    tick(45000);
+    ev_disconnected(204);
+    TEST_ASSERT_EQUAL_UINT32(45000, espos_wifi_sm_backoff_remaining_ms(&SM));
+    /* A failure of another kind is backed off as before. */
+    tick(45000);
+    ev_disconnected(201);
+    TEST_ASSERT_TRUE(espos_wifi_sm_backoff_remaining_ms(&SM) < 45000);
+}
+
+TEST_CASE("a round with any other failure keeps the usual backoff", "[wifi_sm][430]")
+{
+    espos_wifi_cfg_t c = cfg_with("MOIN", "Marina");
+    reset(&c);
+    espos_wifi_sm_event(&SM, ESPOS_WIFI_EV_START, NULL);
+    ev_disconnected(202);                                   /* MOIN refuses */
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_ST_CONNECTING, ST()->state);
+    ev_disconnected(201);                                   /* Marina is not in range */
+    TEST_ASSERT_EQUAL_UINT32(750, espos_wifi_sm_backoff_remaining_ms(&SM));
+    /* The next round is judged on its own. */
+    tick(750);
+    ev_disconnected(202);
+    ev_disconnected(202);
+    TEST_ASSERT_EQUAL_UINT32(45000, espos_wifi_sm_backoff_remaining_ms(&SM));
+}
+
+TEST_CASE("a config write after a refused password tries at once", "[wifi_sm][430]")
+{
+    espos_wifi_cfg_t c = cfg_with("MOIN", NULL);
+    reset(&c);
+    espos_wifi_sm_event(&SM, ESPOS_WIFI_EV_START, NULL);
+    ev_disconnected(202);
+    TEST_ASSERT_EQUAL(1, F.connects);
+    strcpy(c.nets[0].psk, "the right one");
+    espos_wifi_sm_event(&SM, ESPOS_WIFI_EV_CONFIG, &c);
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_ST_CONNECTING, ST()->state);
+    TEST_ASSERT_EQUAL(2, F.connects);
+}
+
+TEST_CASE("refused networks are reported until they connect or change", "[wifi_sm][430]")
+{
+    espos_wifi_cfg_t c = cfg_with("MOIN", "Marina");
+    reset(&c);
+    espos_wifi_sm_event(&SM, ESPOS_WIFI_EV_START, NULL);
+    ev_disconnected(202);
+    TEST_ASSERT_EQUAL_HEX8(0x01, ST()->refused_mask);
+    ev_disconnected(201);                                   /* not a refusal */
+    TEST_ASSERT_EQUAL_HEX8(0x01, ST()->refused_mask);
+    /* A change to another slot leaves MOIN's mark alone. */
+    espos_wifi_cfg_t c2 = c;
+    strcpy(c2.nets[1].psk, "new");
+    espos_wifi_sm_event(&SM, ESPOS_WIFI_EV_CONFIG, &c2);
+    TEST_ASSERT_EQUAL_HEX8(0x01, ST()->refused_mask);
+    ev_disconnected(202);                                   /* MOIN again */
+    ev_disconnected(15);                                    /* Marina now refuses too */
+    TEST_ASSERT_EQUAL_HEX8(0x03, ST()->refused_mask);
+    /* A new password for MOIN takes its mark off. */
+    espos_wifi_cfg_t c3 = c2;
+    strcpy(c3.nets[0].psk, "fixed");
+    espos_wifi_sm_event(&SM, ESPOS_WIFI_EV_CONFIG, &c3);
+    TEST_ASSERT_EQUAL_HEX8(0x02, ST()->refused_mask);
+    /* Marina connecting takes hers off. */
+    ev_disconnected(201);
+    TEST_ASSERT_EQUAL(1, ST()->net_index);
+    ev_connected("Marina");
+    ev_got_ip();
+    TEST_ASSERT_EQUAL_HEX8(0x00, ST()->refused_mask);
+}
+
+TEST_CASE("a refused 64-digit key says why", "[wifi_sm][430]")
+{
+    TEST_ASSERT_TRUE(espos_wifi_psk_is_key("0123456789abcdef0123456789ABCDEF0123456789abcdef0123456789abcdef"));
+    TEST_ASSERT_FALSE(espos_wifi_psk_is_key("0123456789abcdef0123456789ABCDEF0123456789abcdef0123456789abcdeg"));
+    TEST_ASSERT_FALSE(espos_wifi_psk_is_key("0123456789abcdef0123456789ABCDEF0123456789abcdef0123456789abcde"));
+    TEST_ASSERT_FALSE(espos_wifi_psk_is_key(""));
+    TEST_ASSERT_FALSE(espos_wifi_psk_is_key(NULL));
+
+    espos_wifi_cfg_t c = cfg_with("MOIN", NULL);
+    strcpy(c.nets[0].psk, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+    reset(&c);
+    espos_wifi_sm_event(&SM, ESPOS_WIFI_EV_START, NULL);
+    ev_disconnected(202);
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_REASON_KEY_NOT_PASSPHRASE, ST()->reason);
+    TEST_ASSERT_EQUAL_STRING("64-digit key refused: WPA3 needs the passphrase, not the key",
+                             espos_wifi_reason_str(ST()->reason));
+    TEST_ASSERT_EQUAL_HEX8(0x01, ST()->refused_mask);
+    TEST_ASSERT_EQUAL_UINT32(45000, espos_wifi_sm_backoff_remaining_ms(&SM));
+    /* Any other failure keeps its own reason. */
+    tick(45000);
+    ev_disconnected(201);
+    TEST_ASSERT_EQUAL(201, ST()->reason);
+}
+
+TEST_CASE("no attempt while someone is on the portal", "[wifi_sm][430]")
+{
+    start_failing_until_portal(202);
+    int connects = F.connects;
+    ev_clients(1);
+    tick(espos_wifi_sm_backoff_remaining_ms(&SM));          /* the backoff runs out */
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_ST_BACKOFF, ST()->state);
+    TEST_ASSERT_TRUE(ST()->portal_hold);
+    TEST_ASSERT_EQUAL(connects, F.connects);
+    /* Minutes on the portal: still nothing. */
+    for (int i = 0; i < 8; i++) {
+        tick(60000);
+    }
+    TEST_ASSERT_EQUAL(connects, F.connects);
+    /* The phone leaves: one more idle minute, then the attempt. */
+    ev_clients(0);
+    TEST_ASSERT_TRUE(ST()->portal_hold);
+    TEST_ASSERT_EQUAL_UINT32(ESPOS_WIFI_PORTAL_IDLE_MS, espos_wifi_sm_backoff_remaining_ms(&SM));
+    tick(ESPOS_WIFI_PORTAL_IDLE_MS - 1);
+    TEST_ASSERT_EQUAL(connects, F.connects);
+    tick(1);
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_ST_CONNECTING, ST()->state);
+    TEST_ASSERT_FALSE(ST()->portal_hold);
+    TEST_ASSERT_EQUAL(connects + 1, F.connects);
+}
+
+TEST_CASE("a client back within the idle minute keeps the hold", "[wifi_sm][430]")
+{
+    start_failing_until_portal(201);
+    int connects = F.connects;
+    ev_clients(1);
+    tick(espos_wifi_sm_backoff_remaining_ms(&SM));
+    TEST_ASSERT_TRUE(ST()->portal_hold);
+    ev_clients(0);
+    tick(30000);
+    ev_clients(1);                                          /* the phone came back */
+    tick(ESPOS_WIFI_PORTAL_IDLE_MS);
+    TEST_ASSERT_EQUAL(connects, F.connects);
+    TEST_ASSERT_TRUE(ST()->portal_hold);
+}
+
+TEST_CASE("a client that just left holds the next attempt for the idle minute", "[wifi_sm][430]")
+{
+    start_failing_until_portal(201);
+    int connects = F.connects;
+    ev_clients(1);
+    ev_clients(0);                                          /* left before the backoff ran out */
+    tick(espos_wifi_sm_backoff_remaining_ms(&SM));
+    TEST_ASSERT_TRUE(ST()->portal_hold);
+    TEST_ASSERT_EQUAL(connects, F.connects);
+    tick(ESPOS_WIFI_PORTAL_IDLE_MS);
+    TEST_ASSERT_EQUAL(connects + 1, F.connects);
+}
+
+TEST_CASE("a portal nobody joined does not hold the station", "[wifi_sm][430]")
+{
+    start_failing_until_portal(201);
+    int connects = F.connects;
+    tick(espos_wifi_sm_backoff_remaining_ms(&SM));
+    TEST_ASSERT_FALSE(ST()->portal_hold);
+    TEST_ASSERT_EQUAL(connects + 1, F.connects);
+}
+
+TEST_CASE("a phone left on the portal holds the station 10 minutes at most", "[wifi_sm][430]")
+{
+    start_failing_until_portal(202);
+    int connects = F.connects;
+    ev_clients(1);
+    tick(espos_wifi_sm_backoff_remaining_ms(&SM));
+    uint32_t hold_start = F.now;
+    TEST_ASSERT_TRUE(ST()->portal_hold);
+    while (F.connects == connects && F.now - hold_start < 2 * ESPOS_WIFI_PORTAL_HOLD_MAX_MS) {
+        tick(1000);
+    }
+    TEST_ASSERT_EQUAL(connects + 1, F.connects);
+    TEST_ASSERT_UINT32_WITHIN(1000, ESPOS_WIFI_PORTAL_HOLD_MAX_MS, F.now - hold_start);
+    /* Refused again: the next backoff is held anew. */
+    ev_disconnected(202);
+    tick(espos_wifi_sm_backoff_remaining_ms(&SM));
+    TEST_ASSERT_TRUE(ST()->portal_hold);
+    TEST_ASSERT_EQUAL(connects + 1, F.connects);
+}
+
+TEST_CASE("a config write ends the hold at once", "[wifi_sm][430]")
+{
+    start_failing_until_portal(202);
+    int connects = F.connects;
+    ev_clients(1);
+    tick(espos_wifi_sm_backoff_remaining_ms(&SM));
+    TEST_ASSERT_TRUE(ST()->portal_hold);
+    espos_wifi_cfg_t c = SM.cfg;
+    strcpy(c.nets[0].psk, "the right one");
+    espos_wifi_sm_event(&SM, ESPOS_WIFI_EV_CONFIG, &c);
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_ST_CONNECTING, ST()->state);
+    TEST_ASSERT_FALSE(ST()->portal_hold);
+    TEST_ASSERT_EQUAL(connects + 1, F.connects);
+}
+
+TEST_CASE("the portal going down ends the hold", "[wifi_sm][430]")
+{
+    start_failing_until_portal(202);
+    int connects = F.connects;
+    ev_clients(1);
+    tick(espos_wifi_sm_backoff_remaining_ms(&SM));
+    TEST_ASSERT_TRUE(ST()->portal_hold);
+    bool up = true;
+    espos_wifi_sm_event(&SM, ESPOS_WIFI_EV_OTHER_NET, &up); /* Ethernet takes the portal down */
+    TEST_ASSERT_FALSE(ST()->portal_active);
+    tick(1);
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_ST_CONNECTING, ST()->state);
+    TEST_ASSERT_FALSE(ST()->portal_hold);
+    TEST_ASSERT_EQUAL(connects + 1, F.connects);
+}
+
+TEST_CASE("a client joining mid-attempt does not cut it short", "[wifi_sm][430]")
+{
+    start_failing_until_portal(201);
+    tick(espos_wifi_sm_backoff_remaining_ms(&SM));
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_ST_CONNECTING, ST()->state);
+    int disconnects = F.disconnects;
+    ev_clients(1);
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_ST_CONNECTING, ST()->state);
+    TEST_ASSERT_EQUAL(disconnects, F.disconnects);
+    ev_disconnected(201);
+    tick(espos_wifi_sm_backoff_remaining_ms(&SM));
+    TEST_ASSERT_TRUE(ST()->portal_hold);
+}
