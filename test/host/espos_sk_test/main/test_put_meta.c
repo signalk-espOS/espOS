@@ -326,3 +326,30 @@ TEST_CASE("a meta GET can tell its own path's handler changed, and only that one
     drain();
     stream_down();
 }
+
+/* A slot taken over by another path loses the old path's history, so a GET
+ * that began before then rechecks whatever its path. */
+TEST_CASE("a handler slot taken over by another path counts as touched for every path", "[inbound][putmeta]")
+{
+    char path[32];
+    stream_down();
+    /* fill the table so the next register must take over a used slot */
+    for (int i = 0; i < ESPOS_SK_MAX_PUT_HANDLERS - 1; i++) {
+        snprintf(path, sizeof(path), "pm13.f%d", i);
+        TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register(path, on_put, NULL));
+    }
+    uint32_t g = espos_sk_inbound_put_gen();
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm13.a", on_put, NULL));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm13.a"));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm13.b", on_put, NULL));
+    TEST_ASSERT_TRUE(espos_sk_inbound_put_touched("pm13.a", g));
+    TEST_ASSERT_FALSE(espos_sk_inbound_put_touched("pm13.a", espos_sk_inbound_put_gen()));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm13.b"));
+    for (int i = 0; i < ESPOS_SK_MAX_PUT_HANDLERS - 1; i++) {
+        snprintf(path, sizeof(path), "pm13.f%d", i);
+        TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister(path));
+    }
+    stream_up();
+    drain();
+    stream_down();
+}

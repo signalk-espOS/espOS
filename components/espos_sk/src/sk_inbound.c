@@ -121,6 +121,9 @@ static struct {
     put_handler_t *handlers;   /* ESPOS_SK_MAX_PUT_HANDLERS, allocated on first register */
     put_withdraw_t *withdraws; /* ESPOS_SK_MAX_PUT_HANDLERS, allocated with handlers */
     uint32_t put_gen;          /* bumped on every register and unregister */
+    /* The newest gen a slot held when another path took it over: that path's
+     * history is gone, so a GET begun before it counts every path touched. */
+    uint32_t put_evicted_gen;
     uint32_t puts_in, puts_rejected;
     char *raw[MAX_RAW];        /* outbound frames waiting for the stream task */
     size_t raw_head, raw_n;
@@ -368,6 +371,10 @@ esp_err_t espos_sk_put_handler_register(const char *path, espos_sk_put_handler_t
             told = true;
         }
     }
+    if (free_slot->gen && strcmp(free_slot->path, path) != 0 &&
+        (int32_t)(free_slot->gen - s.put_evicted_gen) > 0) {
+        s.put_evicted_gen = free_slot->gen;
+    }
     memset(free_slot, 0, sizeof(*free_slot));
     free_slot->told = told;
     free_slot->gen = ++s.put_gen;
@@ -444,7 +451,7 @@ bool espos_sk_inbound_put_touched(const char *path, uint32_t since)
     }
     ensure_init();
     lock();
-    bool touched = false;
+    bool touched = s.put_evicted_gen && (int32_t)(s.put_evicted_gen - since) > 0;
     for (size_t i = 0; s.handlers && i < ESPOS_SK_MAX_PUT_HANDLERS && !touched; i++) {
         touched = strcmp(s.handlers[i].path, path) == 0 && (int32_t)(s.handlers[i].gen - since) > 0;
     }
