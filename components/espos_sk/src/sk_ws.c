@@ -421,7 +421,14 @@ void espos_sk_ws_meta_round(void)
             continue;
         }
         espos_sk_meta_seen_t seen;
-        int st = espos_sk_http_get_meta(&srv, token, path, replaced, espos_sk_inbound_owns_put_meta(path), &seen);
+        bool own_put = espos_sk_inbound_owns_put_meta(path);
+        int st = espos_sk_http_get_meta(&srv, token, path, replaced, own_put, &seen);
+        if (st == 200 && seen == ESPOS_SK_META_PRESENT && !own_put && espos_sk_inbound_owns_put_meta(path)) {
+            /* A handler registered during the GET, and its supportsPut may
+             * be what the reply held: taken for the server's, it would keep
+             * the declared meta off the path until the next connection. */
+            st = espos_sk_http_get_meta(&srv, token, path, replaced, true, &seen);
+        }
         free(replaced);
         if (st == ESPOS_SK_HTTP_HELD) {
             free(meta);
