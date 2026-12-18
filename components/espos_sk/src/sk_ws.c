@@ -1135,7 +1135,11 @@ static void ws_task(void *arg)
             ESP_LOGD(TAG, "tx %.160s", frame);
             int w = esp_transport_ws_send_raw(ws, WS_TRANSPORT_OPCODES_TEXT | WS_TRANSPORT_OPCODES_FIN, frame, (int)strlen(frame), 3000);
             free(frame);
-            if (w < 0) {
+            /* 0 is a socket that stayed unwritable for the whole timeout
+             * (esp_transport_ws_send_raw returns the poll's 0): the frame did
+             * not go. Counted as sent, a supportsPut withdrawal would be lost
+             * for good. Every frame here has a payload, so 0 is never a send. */
+            if (w <= 0) {
                 ESP_LOGW(TAG, "send failed; reconnecting");
                 lock();
                 s.st.send_errors++;
@@ -1168,7 +1172,7 @@ static void ws_task(void *arg)
         unlock();
         if (msg) {
             int w = esp_transport_ws_send_raw(ws, WS_TRANSPORT_OPCODES_TEXT | WS_TRANSPORT_OPCODES_FIN, msg, (int)strlen(msg), 3000);
-            if (w < 0) {
+            if (w <= 0) { /* 0: unwritable for the whole timeout, as above */
                 ESP_LOGW(TAG, "send failed; reconnecting");
                 lock();
                 espos_sk_delta_requeue(s.delta, msg);
