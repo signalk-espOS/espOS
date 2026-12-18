@@ -760,7 +760,7 @@ espos_sk_probe_t espos_sk_http_probe_https(const char *host, uint16_t port, uint
 /* -------------------------------------------------------------- meta */
 
 int espos_sk_http_get_meta(const espos_sk_server_t *srv, const char *token, const char *path, const char *ours,
-                           espos_sk_meta_seen_t *seen)
+                           bool own_put, espos_sk_meta_seen_t *seen)
 {
     char url[192];
     *seen = ESPOS_SK_META_NONE;
@@ -773,7 +773,7 @@ int espos_sk_http_get_meta(const espos_sk_server_t *srv, const char *token, cons
     /* A cut-off or unparsable reply is a server that has meta, more than the
      * device can read -- not one that has none. An empty body has none. */
     if (status == 200 && resp && resp[0]) {
-        *seen = espos_sk_meta_seen(resp, truncated, ours);
+        *seen = espos_sk_meta_seen(resp, truncated, ours, own_put);
     }
     free(resp);
     return status;

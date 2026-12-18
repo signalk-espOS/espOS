@@ -294,3 +294,20 @@ TEST_CASE("a handler that takes a full table's slot keeps the old path's withdra
     TEST_ASSERT_EQUAL(1, frames_with(META_FALSE("pm7.new")));
     stream_down();
 }
+
+TEST_CASE("supportsPut is the device's own while it has a handler or owes a withdrawal", "[inbound][putmeta]")
+{
+    stream_up();
+    TEST_ASSERT_FALSE(espos_sk_inbound_owns_put_meta("pm11.state"));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm11.state", on_put, NULL));
+    TEST_ASSERT_TRUE(espos_sk_inbound_owns_put_meta("pm11.state"));
+    drain();
+    espos_sk_inbound_set_connected(false);
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm11.state"));
+    TEST_ASSERT_TRUE(espos_sk_inbound_owns_put_meta("pm11.state"));
+    stream_up();
+    drain();
+    TEST_ASSERT_FALSE(espos_sk_inbound_owns_put_meta("pm11.state"));
+    TEST_ASSERT_FALSE(espos_sk_inbound_owns_put_meta(NULL));
+    stream_down();
+}

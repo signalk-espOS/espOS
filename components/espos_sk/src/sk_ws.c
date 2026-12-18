@@ -421,7 +421,7 @@ void espos_sk_ws_meta_round(void)
             continue;
         }
         espos_sk_meta_seen_t seen;
-        int st = espos_sk_http_get_meta(&srv, token, path, replaced, &seen);
+        int st = espos_sk_http_get_meta(&srv, token, path, replaced, espos_sk_inbound_owns_put_meta(path), &seen);
         free(replaced);
         if (st == ESPOS_SK_HTTP_HELD) {
             free(meta);

@@ -246,7 +246,7 @@ typedef enum {
 /* ours, when not NULL, is a text the device sent and has since replaced:
  * meta that still holds it is reported as ESPOS_SK_META_OURS. */
 int espos_sk_http_get_meta(const espos_sk_server_t *srv, const char *token, const char *path, const char *ours,
-                           espos_sk_meta_seen_t *seen);
+                           bool own_put, espos_sk_meta_seen_t *seen);
 int espos_sk_http_put_meta(const espos_sk_server_t *srv, const char *token, const char *path, const char *meta_json);
 
 /* One meta leg's outcome for the reconciliation round (sk_meta.c, pure). */
@@ -261,9 +261,13 @@ espos_sk_meta_step_t espos_sk_meta_after_get(int status, espos_sk_meta_seen_t se
 espos_sk_meta_step_t espos_sk_meta_after_put(int status);
 /* True when the server's meta still carries every field of ours unchanged. */
 bool espos_sk_meta_holds(const char *server_json, const char *ours_json);
-/* What a 200 meta reply holds. supportsPut is left out: this device sends it
- * itself for its PUT handler paths, so it is no sign of the server's own meta. */
-espos_sk_meta_seen_t espos_sk_meta_seen(const char *server_json, bool truncated, const char *ours_json);
+/* What a 200 meta reply holds. With own_put (a path this device takes PUTs
+ * on) supportsPut is left out: the device sends it itself, so it is no sign of
+ * the server's own meta. */
+espos_sk_meta_seen_t espos_sk_meta_seen(const char *server_json, bool truncated, const char *ours_json, bool own_put);
+/* True while this device has a PUT handler for path, or still owes the
+ * server a withdrawal of one: the supportsPut on that path is its own. */
+bool espos_sk_inbound_owns_put_meta(const char *path);
 
 /* The declared-meta table and its reconciliation bookkeeping (sk_meta.c,
  * pure: sk_ws.c holds one under its lock, the host tests drive it). */

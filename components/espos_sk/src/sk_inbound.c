@@ -422,6 +422,22 @@ esp_err_t espos_sk_put_handler_unregister(const char *path)
     return ESP_ERR_NOT_FOUND;
 }
 
+bool espos_sk_inbound_owns_put_meta(const char *path)
+{
+    if (!path) {
+        return false;
+    }
+    ensure_init();
+    lock();
+    bool owns = false;
+    for (size_t i = 0; s.handlers && i < ESPOS_SK_MAX_PUT_HANDLERS && !owns; i++) {
+        owns = (s.handlers[i].used && strcmp(s.handlers[i].path, path) == 0) ||
+               (s.withdraws[i].used && strcmp(s.withdraws[i].path, path) == 0);
+    }
+    unlock();
+    return owns;
+}
+
 esp_err_t espos_sk_put_respond(const char *request_id, const char *state, int status_code, const char *message)
 {
     if (!request_id || !*request_id || !state) {
