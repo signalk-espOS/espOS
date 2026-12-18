@@ -334,7 +334,8 @@ esp_err_t espos_sk_put_respond(const char *request_id, const char *state, int st
  * millisecond before esp_deep_sleep_start() is otherwise still sitting in
  * the batch buffer when the radio goes down.
  *
- * Returns ESP_OK when nothing is left to send, ESP_ERR_TIMEOUT when the
+ * Returns ESP_OK when nothing is left to send (a supportsPut withdrawal owed
+ * by espos_sk_put_handler_unregister() included), ESP_ERR_TIMEOUT when the
  * deadline passed with data still pending, ESP_ERR_INVALID_STATE when the
  * stream is not connected (nothing can drain, so the caller should not
  * wait). Blocks the calling task; never call it from the stream task or a

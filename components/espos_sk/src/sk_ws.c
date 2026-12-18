@@ -421,16 +421,35 @@ void espos_sk_ws_meta_round(void)
             continue;
         }
         espos_sk_meta_seen_t seen;
-        uint32_t put_gen = espos_sk_inbound_put_gen();
-        bool own_put = espos_sk_inbound_owns_put_meta(path);
-        int st = espos_sk_http_get_meta(&srv, token, path, replaced, own_put, &seen);
-        if (st == 200 && seen == ESPOS_SK_META_PRESENT && !own_put &&
-            (espos_sk_inbound_owns_put_meta(path) || espos_sk_inbound_put_touched(path, put_gen))) {
-            /* A handler for this path came (and maybe went) during the GET,
-             * and its supportsPut may be what the reply held: taken for the
-             * server's, it would keep the declared meta off the path until
-             * the next connection. */
-            st = espos_sk_http_get_meta(&srv, token, path, replaced, true, &seen);
+        int st;
+        bool unsure = false;
+        for (int tries = 0;; tries++) {
+            unsure = false;
+            uint32_t put_gen = espos_sk_inbound_put_gen();
+            bool own_put = espos_sk_inbound_owns_put_meta(path);
+            st = espos_sk_http_get_meta(&srv, token, path, replaced, own_put, &seen);
+            if (st != 200 || seen != ESPOS_SK_META_PRESENT || own_put) {
+                break;
+            }
+            espos_sk_put_touch_t touched = espos_sk_inbound_put_touched(path, put_gen);
+            if (espos_sk_inbound_owns_put_meta(path) || touched == ESPOS_SK_PUT_CHANGED) {
+                /* A handler for this path came (and maybe went) during the
+                 * GET, and its supportsPut may be what the reply held: taken
+                 * for the server's, it would keep the declared meta off the
+                 * path until the next connection. */
+                st = espos_sk_http_get_meta(&srv, token, path, replaced, true, &seen);
+                break;
+            }
+            /* Another path took over a handler slot, and with it the history
+             * that could tell whether this path had a handler during the GET.
+             * Ask again with a fresh snapshot rather than claim a supportsPut
+             * that may be another device's; still unsure, leave the path for
+             * the next round rather than keep a flag that may be ours. */
+            unsure = touched == ESPOS_SK_PUT_UNKNOWN;
+            if (unsure && tries < 2) {
+                continue;
+            }
+            break;
         }
         free(replaced);
         if (st == ESPOS_SK_HTTP_HELD) {
@@ -439,7 +458,10 @@ void espos_sk_ws_meta_round(void)
             break;
         }
         espos_sk_meta_step_t step = espos_sk_meta_after_get(st, seen);
-        if (step == ESPOS_SK_META_DONE) {
+        if (step == ESPOS_SK_META_DONE && unsure) {
+            ESP_LOGI(TAG, "meta %s: PUT handlers changed during every GET, next round", path);
+            step = ESPOS_SK_META_LATER;
+        } else if (step == ESPOS_SK_META_DONE) {
             ESP_LOGI(TAG, "meta %s: server has its own%s, keeping it", path,
                      seen == ESPOS_SK_META_UNREADABLE ? " (too large or not JSON to read)" : "");
         } else if (step == ESPOS_SK_META_PUT) {
@@ -1428,7 +1450,9 @@ esp_err_t espos_sk_flush(uint32_t timeout_ms)
         if (!st.connected) {
             return ESP_ERR_INVALID_STATE;
         }
-        if (st.pending == 0 && st.buffered == 0) {
+        /* A supportsPut withdrawal lives in RAM only: one still owed when
+         * the device sleeps is lost, and the path stays writable to clients. */
+        if (st.pending == 0 && st.buffered == 0 && !espos_sk_inbound_put_meta_owed()) {
             return ESP_OK;
         }
         if ((int32_t)(now_ms() - deadline) >= 0) {

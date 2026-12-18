@@ -472,6 +472,13 @@ meta delta `{"supportsPut":true}`, and an unregistered one gets `false`. The
 server merges the delta into the path's meta, so units, zones and names stay
 as they are.
 
+A withdrawal is kept in RAM until it has gone out, across reconnects but not
+across a reboot or deep sleep, and `espos_sk_flush()` waits for it. The
+`false` carries no owner: if something else on the server, a plugin say,
+takes over the path's PUTs while this device still owes the withdrawal, the
+`false` arriving afterwards hides that plugin's control until it announces
+again. Unregister a path only when nothing else is meant to serve it.
+
 ### Flushing before sleep
 
 ```c
@@ -481,8 +488,9 @@ espos_sk_flush(2000);      /* send what is buffered, then deep-sleep */
 Values are batched (`sk.batch_ms`), so a value published a millisecond
 before `esp_deep_sleep_start()` is still waiting when the radio goes off.
 `espos_sk_flush()` closes the batch and waits. It returns `ESP_OK` when
-nothing is left, `ESP_ERR_TIMEOUT` when the deadline passed, and
-`ESP_ERR_INVALID_STATE` when the stream is down and nothing can be sent.
+nothing is left, `supportsPut` withdrawals included, `ESP_ERR_TIMEOUT` when
+the deadline passed, and `ESP_ERR_INVALID_STATE` when the stream is down and
+nothing can be sent.
 Never call it from the stream task or a subscription callback.
 
 The message being written at that moment counts as pending until the write

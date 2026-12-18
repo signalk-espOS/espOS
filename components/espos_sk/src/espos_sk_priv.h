@@ -269,9 +269,18 @@ espos_sk_meta_seen_t espos_sk_meta_seen(const char *server_json, bool truncated,
  * server a withdrawal of one: the supportsPut on that path is its own. */
 bool espos_sk_inbound_owns_put_meta(const char *path);
 /* A generation that moves with every PUT handler registered or unregistered,
- * and whether path's handler changed after the generation `since`. */
+ * and what is known of path's handler after the generation `since`: CHANGED
+ * when its slot moved, UNKNOWN when a slot was taken over by another path and
+ * took that history with it. */
+typedef enum {
+    ESPOS_SK_PUT_UNCHANGED,
+    ESPOS_SK_PUT_CHANGED,
+    ESPOS_SK_PUT_UNKNOWN,
+} espos_sk_put_touch_t;
 uint32_t espos_sk_inbound_put_gen(void);
-bool espos_sk_inbound_put_touched(const char *path, uint32_t since);
+espos_sk_put_touch_t espos_sk_inbound_put_touched(const char *path, uint32_t since);
+/* True while a supportsPut withdrawal is owed to the server or being sent. */
+bool espos_sk_inbound_put_meta_owed(void);
 
 /* The declared-meta table and its reconciliation bookkeeping (sk_meta.c,
  * pure: sk_ws.c holds one under its lock, the host tests drive it). */

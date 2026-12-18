@@ -143,6 +143,25 @@ TEST_CASE("an unregistered path is withdrawn once", "[inbound][putmeta]")
     stream_down();
 }
 
+/* espos_sk_flush() waits on this before a sleep: a withdrawal lives in RAM
+ * only, so it counts until the take after the one that sent it. */
+TEST_CASE("a withdrawal counts as owed until its send went through", "[inbound][putmeta]")
+{
+    stream_up();
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm14.state", on_put, NULL));
+    drain();
+    TEST_ASSERT_FALSE(espos_sk_inbound_put_meta_owed());
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm14.state"));
+    TEST_ASSERT_TRUE(espos_sk_inbound_put_meta_owed());
+    char *f = espos_sk_inbound_take_frame();
+    TEST_ASSERT_NOT_NULL(f);
+    free(f);
+    TEST_ASSERT_TRUE(espos_sk_inbound_put_meta_owed()); /* being written */
+    TEST_ASSERT_NULL(espos_sk_inbound_take_frame());
+    TEST_ASSERT_FALSE(espos_sk_inbound_put_meta_owed());
+    stream_down();
+}
+
 /* The server keeps the meta while the device is away, so a handler that goes
  * while offline still owes it a false. */
 TEST_CASE("unregistering while disconnected withdraws on the next connection", "[inbound][putmeta]")
@@ -315,21 +334,22 @@ TEST_CASE("supportsPut is the device's own while it has a handler or owes a with
 TEST_CASE("a meta GET can tell its own path's handler changed, and only that one", "[inbound][putmeta]")
 {
     uint32_t g = espos_sk_inbound_put_gen();
-    TEST_ASSERT_FALSE(espos_sk_inbound_put_touched("pm12.a", g));
+    TEST_ASSERT_EQUAL(ESPOS_SK_PUT_UNCHANGED, espos_sk_inbound_put_touched("pm12.a", g));
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm12.b", on_put, NULL));
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm12.b"));
-    TEST_ASSERT_FALSE(espos_sk_inbound_put_touched("pm12.a", g));
-    TEST_ASSERT_TRUE(espos_sk_inbound_put_touched("pm12.b", g));
-    TEST_ASSERT_FALSE(espos_sk_inbound_put_touched("pm12.b", espos_sk_inbound_put_gen()));
-    TEST_ASSERT_FALSE(espos_sk_inbound_put_touched(NULL, g));
+    TEST_ASSERT_EQUAL(ESPOS_SK_PUT_UNCHANGED, espos_sk_inbound_put_touched("pm12.a", g));
+    TEST_ASSERT_EQUAL(ESPOS_SK_PUT_CHANGED, espos_sk_inbound_put_touched("pm12.b", g));
+    TEST_ASSERT_EQUAL(ESPOS_SK_PUT_UNCHANGED, espos_sk_inbound_put_touched("pm12.b", espos_sk_inbound_put_gen()));
+    TEST_ASSERT_EQUAL(ESPOS_SK_PUT_UNCHANGED, espos_sk_inbound_put_touched(NULL, g));
     stream_up();
     drain();
     stream_down();
 }
 
 /* A slot taken over by another path loses the old path's history, so a GET
- * that began before then rechecks whatever its path. */
-TEST_CASE("a handler slot taken over by another path counts as touched for every path", "[inbound][putmeta]")
+ * that began before then cannot tell what happened to its path: unknown, not
+ * changed, so the caller asks again instead of claiming the flag. */
+TEST_CASE("a handler slot taken over by another path leaves every path unknown", "[inbound][putmeta]")
 {
     char path[32];
     stream_down();
@@ -342,8 +362,10 @@ TEST_CASE("a handler slot taken over by another path counts as touched for every
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm13.a", on_put, NULL));
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm13.a"));
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm13.b", on_put, NULL));
-    TEST_ASSERT_TRUE(espos_sk_inbound_put_touched("pm13.a", g));
-    TEST_ASSERT_FALSE(espos_sk_inbound_put_touched("pm13.a", espos_sk_inbound_put_gen()));
+    TEST_ASSERT_EQUAL(ESPOS_SK_PUT_UNKNOWN, espos_sk_inbound_put_touched("pm13.a", g));
+    TEST_ASSERT_EQUAL(ESPOS_SK_PUT_UNKNOWN, espos_sk_inbound_put_touched("pm13.x", g));
+    TEST_ASSERT_EQUAL(ESPOS_SK_PUT_CHANGED, espos_sk_inbound_put_touched("pm13.b", g));
+    TEST_ASSERT_EQUAL(ESPOS_SK_PUT_UNCHANGED, espos_sk_inbound_put_touched("pm13.a", espos_sk_inbound_put_gen()));
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm13.b"));
     for (int i = 0; i < ESPOS_SK_MAX_PUT_HANDLERS - 1; i++) {
         snprintf(path, sizeof(path), "pm13.f%d", i);

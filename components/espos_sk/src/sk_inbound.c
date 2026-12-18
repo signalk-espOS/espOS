@@ -444,19 +444,37 @@ uint32_t espos_sk_inbound_put_gen(void)
     return gen;
 }
 
-bool espos_sk_inbound_put_touched(const char *path, uint32_t since)
+espos_sk_put_touch_t espos_sk_inbound_put_touched(const char *path, uint32_t since)
 {
     if (!path) {
-        return false;
+        return ESPOS_SK_PUT_UNCHANGED;
     }
     ensure_init();
     lock();
-    bool touched = s.put_evicted_gen && (int32_t)(s.put_evicted_gen - since) > 0;
-    for (size_t i = 0; s.handlers && i < ESPOS_SK_MAX_PUT_HANDLERS && !touched; i++) {
-        touched = strcmp(s.handlers[i].path, path) == 0 && (int32_t)(s.handlers[i].gen - since) > 0;
+    espos_sk_put_touch_t touched = ESPOS_SK_PUT_UNCHANGED;
+    for (size_t i = 0; s.handlers && i < ESPOS_SK_MAX_PUT_HANDLERS; i++) {
+        if (strcmp(s.handlers[i].path, path) == 0 && (int32_t)(s.handlers[i].gen - since) > 0) {
+            touched = ESPOS_SK_PUT_CHANGED;
+            break;
+        }
+    }
+    if (touched == ESPOS_SK_PUT_UNCHANGED && s.put_evicted_gen && (int32_t)(s.put_evicted_gen - since) > 0) {
+        touched = ESPOS_SK_PUT_UNKNOWN;
     }
     unlock();
     return touched;
+}
+
+bool espos_sk_inbound_put_meta_owed(void)
+{
+    ensure_init();
+    lock();
+    bool owed = false;
+    for (size_t i = 0; s.withdraws && i < ESPOS_SK_MAX_PUT_HANDLERS && !owed; i++) {
+        owed = s.withdraws[i].used;
+    }
+    unlock();
+    return owed;
 }
 
 bool espos_sk_inbound_owns_put_meta(const char *path)
