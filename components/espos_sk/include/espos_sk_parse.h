@@ -90,6 +90,17 @@ void espos_sk_frame_free(espos_sk_frame_t *info);
  */
 char *espos_sk_put_response_frame(const char *request_id, const char *state, int status_code, const char *message);
 
+/**
+ * Build the meta delta that tells the server whether this device takes PUTs
+ * on `path`: {"supportsPut":true} or false, and nothing else. signalk-server
+ * merges a meta delta into what it holds, so the path's other metadata
+ * stays. Its own registerPutHandler sends the same delta for a plugin, and
+ * clients offer a control only where they see it.
+ *
+ * Returns a malloc'ed string the caller frees, or NULL.
+ */
+char *espos_sk_supports_put_frame(const char *path, bool supports);
+
 /** Path pattern match: exact, or "prefix.*" / "prefix*" / "*". */
 bool espos_sk_path_matches(const char *pattern, const char *path);
 

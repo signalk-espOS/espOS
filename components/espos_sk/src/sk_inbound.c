@@ -66,7 +66,31 @@ typedef struct {
     espos_sk_put_handler_t cb;
     void *arg;
     bool used;
+    /* supportsPut:true has gone out on the live connection. Clients offer a
+     * control only where the meta says so, and signalk-server sets it only
+     * for its plugins' handlers, so a device has to say it itself. */
+    bool announced;
+    /* Announced to some server since it was registered. Only such a path is
+     * withdrawn: one no server heard of needs no false, and leaving it out
+     * keeps the withdrawal table for paths a client may show as controls. */
+    bool told;
+    /* s.put_gen when this slot last changed hands for path; kept when the
+     * handler goes, so a meta GET can tell its path was touched meanwhile. */
+    uint32_t gen;
 } put_handler_t;
+
+/* A path unregistered while the server may still hold supportsPut:true for
+ * it, from this connection or an earlier one; kept apart from the handlers so
+ * a new handler never costs an old path its supportsPut:false. Lost, a
+ * withdrawal leaves clients a control the device answers 405. */
+typedef struct {
+    char path[ESPOS_SK_PATH_MAX];
+    bool used;
+    /* The false is with the stream task. The task takes the next frame only
+     * after a send went through, and a failed send disconnects first, so the
+     * next take ends the withdrawal and a disconnect puts it back. */
+    bool inflight;
+} put_withdraw_t;
 
 /* Tables are heap-allocated on first use: ~8 KiB of static .bss here was
  * enough to push the ESP32-P4 main task stack out of internal RAM into
@@ -95,6 +119,11 @@ static struct {
     bool server_ids;           /* this connection's hello lists subscriptionIds */
     put_t puts[MAX_PUTS];
     put_handler_t *handlers;   /* ESPOS_SK_MAX_PUT_HANDLERS, allocated on first register */
+    put_withdraw_t *withdraws; /* ESPOS_SK_MAX_PUT_HANDLERS, allocated with handlers */
+    uint32_t put_gen;          /* bumped on every register and unregister */
+    /* The newest gen a slot held when another path took it over: that path's
+     * history is gone, so a GET begun before it counts every path touched. */
+    uint32_t put_evicted_gen;
     uint32_t puts_in, puts_rejected;
     char *raw[MAX_RAW];        /* outbound frames waiting for the stream task */
     size_t raw_head, raw_n;
@@ -300,11 +329,16 @@ esp_err_t espos_sk_put_handler_register(const char *path, espos_sk_put_handler_t
     ensure_init();
     lock();
     if (!s.handlers) {
-        s.handlers = calloc(ESPOS_SK_MAX_PUT_HANDLERS, sizeof(put_handler_t));
-        if (!s.handlers) {
+        put_handler_t *h = calloc(ESPOS_SK_MAX_PUT_HANDLERS, sizeof(put_handler_t));
+        put_withdraw_t *w = calloc(ESPOS_SK_MAX_PUT_HANDLERS, sizeof(put_withdraw_t));
+        if (!h || !w) {
+            free(h);
+            free(w);
             unlock();
             return ESP_ERR_NO_MEM;
         }
+        s.handlers = h;
+        s.withdraws = w;
     }
     put_handler_t *free_slot = NULL;
     for (size_t i = 0; i < ESPOS_SK_MAX_PUT_HANDLERS; i++) {
@@ -325,7 +359,25 @@ esp_err_t espos_sk_put_handler_register(const char *path, espos_sk_put_handler_t
         unlock();
         return ESP_ERR_NO_MEM;
     }
+    bool told = false;
+    for (size_t i = 0; i < ESPOS_SK_MAX_PUT_HANDLERS; i++) {
+        put_withdraw_t *w = &s.withdraws[i];
+        if (w->used && !w->inflight && strcmp(w->path, path) == 0) {
+            /* Taken back before the withdrawal went out: the server is told
+             * true once more, never false in between. One already in flight
+             * stays, and the true follows it. The server still holds the old
+             * true, so removed again, the path is withdrawn again. */
+            w->used = false;
+            told = true;
+        }
+    }
+    if (free_slot->gen && strcmp(free_slot->path, path) != 0 &&
+        (int32_t)(free_slot->gen - s.put_evicted_gen) > 0) {
+        s.put_evicted_gen = free_slot->gen;
+    }
     memset(free_slot, 0, sizeof(*free_slot));
+    free_slot->told = told;
+    free_slot->gen = ++s.put_gen;
     snprintf(free_slot->path, sizeof(free_slot->path), "%s", path);
     free_slot->cb = cb;
     free_slot->arg = arg;
@@ -333,6 +385,31 @@ esp_err_t espos_sk_put_handler_register(const char *path, espos_sk_put_handler_t
     unlock();
     ESP_LOGI(TAG, "PUT handler for %s", path);
     return ESP_OK;
+}
+
+static void withdraw_locked(const char *path)
+{
+    put_withdraw_t *free_w = NULL;
+    for (size_t i = 0; i < ESPOS_SK_MAX_PUT_HANDLERS; i++) {
+        put_withdraw_t *w = &s.withdraws[i];
+        if (w->used && !w->inflight && strcmp(w->path, path) == 0) {
+            return; /* already owed */
+        }
+        if (!w->used && !free_w) {
+            free_w = w;
+        }
+    }
+    if (!free_w) {
+        /* Not expected: only announced paths are withdrawn, and withdrawals
+         * go out before any announcement, so they stay within the handler
+         * count. Should it happen, the server keeps this path's stale flag
+         * until it restarts. */
+        ESP_LOGW(TAG, "no room to withdraw supportsPut for %s", path);
+        return;
+    }
+    snprintf(free_w->path, sizeof(free_w->path), "%s", path);
+    free_w->inflight = false;
+    free_w->used = true;
 }
 
 esp_err_t espos_sk_put_handler_unregister(const char *path)
@@ -345,12 +422,75 @@ esp_err_t espos_sk_put_handler_unregister(const char *path)
     for (size_t i = 0; s.handlers && i < ESPOS_SK_MAX_PUT_HANDLERS; i++) {
         if (s.handlers[i].used && strcmp(s.handlers[i].path, path) == 0) {
             s.handlers[i].used = false;
+            s.handlers[i].announced = false;
+            s.handlers[i].gen = ++s.put_gen;
+            if (s.handlers[i].told) {
+                withdraw_locked(path);
+            }
             unlock();
             return ESP_OK;
         }
     }
     unlock();
     return ESP_ERR_NOT_FOUND;
+}
+
+uint32_t espos_sk_inbound_put_gen(void)
+{
+    ensure_init();
+    lock();
+    uint32_t gen = s.put_gen;
+    unlock();
+    return gen;
+}
+
+espos_sk_put_touch_t espos_sk_inbound_put_touched(const char *path, uint32_t since)
+{
+    if (!path) {
+        return ESPOS_SK_PUT_UNCHANGED;
+    }
+    ensure_init();
+    lock();
+    espos_sk_put_touch_t touched = ESPOS_SK_PUT_UNCHANGED;
+    for (size_t i = 0; s.handlers && i < ESPOS_SK_MAX_PUT_HANDLERS; i++) {
+        if (strcmp(s.handlers[i].path, path) == 0 && (int32_t)(s.handlers[i].gen - since) > 0) {
+            touched = ESPOS_SK_PUT_CHANGED;
+            break;
+        }
+    }
+    if (touched == ESPOS_SK_PUT_UNCHANGED && s.put_evicted_gen && (int32_t)(s.put_evicted_gen - since) > 0) {
+        touched = ESPOS_SK_PUT_UNKNOWN;
+    }
+    unlock();
+    return touched;
+}
+
+bool espos_sk_inbound_put_meta_owed(void)
+{
+    ensure_init();
+    lock();
+    bool owed = false;
+    for (size_t i = 0; s.withdraws && i < ESPOS_SK_MAX_PUT_HANDLERS && !owed; i++) {
+        owed = s.withdraws[i].used;
+    }
+    unlock();
+    return owed;
+}
+
+bool espos_sk_inbound_owns_put_meta(const char *path)
+{
+    if (!path) {
+        return false;
+    }
+    ensure_init();
+    lock();
+    bool owns = false;
+    for (size_t i = 0; s.handlers && i < ESPOS_SK_MAX_PUT_HANDLERS && !owns; i++) {
+        owns = (s.handlers[i].used && strcmp(s.handlers[i].path, path) == 0) ||
+               (s.withdraws[i].used && strcmp(s.withdraws[i].path, path) == 0);
+    }
+    unlock();
+    return owns;
 }
 
 esp_err_t espos_sk_put_respond(const char *request_id, const char *state, int status_code, const char *message)
@@ -391,6 +531,10 @@ void espos_sk_inbound_set_connected(bool connected)
         s.n_unsub = 0;
         s.resync = false;
         s.dirty = s.n_subs > 0;
+        for (size_t i = 0; s.handlers && i < ESPOS_SK_MAX_PUT_HANDLERS; i++) {
+            s.handlers[i].announced = false;
+            s.withdraws[i].inflight = false;
+        }
         /* pending PUTs cannot complete any more */
         for (size_t i = 0; i < MAX_PUTS; i++) {
             if (s.puts[i].used) {
@@ -422,6 +566,40 @@ static void mark_sent_locked(const char *pattern)
     }
 }
 
+/* The next supportsPut meta delta owed to the server, one path per call.
+ * After the subscriptions, so a handler registered at boot is announced on
+ * every connection without holding up what the device asked to receive. */
+static char *take_put_meta_locked(void)
+{
+    if (!s.connected || !s.handlers) {
+        return NULL;
+    }
+    /* Withdrawals first: a path unregistered and registered again while its
+     * false is in flight must end on true. */
+    for (size_t i = 0; i < ESPOS_SK_MAX_PUT_HANDLERS; i++) {
+        put_withdraw_t *w = &s.withdraws[i];
+        if (w->used && !w->inflight) {
+            char *out = espos_sk_supports_put_frame(w->path, false);
+            if (out) {
+                w->inflight = true;
+            }
+            return out; /* NULL: still owed, the next call tries again */
+        }
+    }
+    for (size_t i = 0; i < ESPOS_SK_MAX_PUT_HANDLERS; i++) {
+        put_handler_t *h = &s.handlers[i];
+        if (h->used && !h->announced) {
+            char *out = espos_sk_supports_put_frame(h->path, true);
+            if (out) {
+                h->announced = true;
+                h->told = true;
+            }
+            return out;
+        }
+    }
+    return NULL;
+}
+
 /* Build the subscribe and unsubscribe frames for what changed, one frame per
  * call. Returns a malloc'ed frame or NULL. Call repeatedly until NULL.
  *
@@ -435,6 +613,13 @@ char *espos_sk_inbound_take_frame(void)
 {
     ensure_init();
     lock();
+    /* Asked again on the same connection: the frame before went out. */
+    for (size_t i = 0; s.withdraws && i < ESPOS_SK_MAX_PUT_HANDLERS; i++) {
+        if (s.withdraws[i].inflight) {
+            s.withdraws[i].used = false;
+            s.withdraws[i].inflight = false;
+        }
+    }
     char *out = NULL;
     if (s.raw_n) {
         out = s.raw[s.raw_head];
@@ -520,6 +705,9 @@ char *espos_sk_inbound_take_frame(void)
                  pattern, pattern, (unsigned)period, (unsigned)period);
         mark_sent_locked(pattern);
         break; /* still dirty: the next call sends the next pattern */
+    }
+    if (!out) {
+        out = take_put_meta_locked();
     }
     unlock();
     return out;

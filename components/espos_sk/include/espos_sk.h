@@ -299,6 +299,10 @@ esp_err_t espos_sk_send_raw(const char *json);
  * A path with no handler is answered COMPLETED 405, which is what
  * signalk-server itself replies for an unhandled path (src/put.ts) and what
  * a client expects.
+ *
+ * A registered path is announced with meta {"supportsPut":true} on every
+ * connection, and an unregistered one with false: clients offer a control
+ * only where that flag is set, and the server sets it only for plugins.
  */
 typedef esp_err_t (*espos_sk_put_handler_t)(const char *path, const char *value_json, void *arg);
 
@@ -330,7 +334,8 @@ esp_err_t espos_sk_put_respond(const char *request_id, const char *state, int st
  * millisecond before esp_deep_sleep_start() is otherwise still sitting in
  * the batch buffer when the radio goes down.
  *
- * Returns ESP_OK when nothing is left to send, ESP_ERR_TIMEOUT when the
+ * Returns ESP_OK when nothing is left to send (a supportsPut withdrawal owed
+ * by espos_sk_put_handler_unregister() included), ESP_ERR_TIMEOUT when the
  * deadline passed with data still pending, ESP_ERR_INVALID_STATE when the
  * stream is not connected (nothing can drain, so the caller should not
  * wait). Blocks the calling task; never call it from the stream task or a

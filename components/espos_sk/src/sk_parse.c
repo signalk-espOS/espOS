@@ -226,6 +226,29 @@ void espos_sk_frame_free(espos_sk_frame_t *info)
     info->_priv = NULL;
 }
 
+char *espos_sk_supports_put_frame(const char *path, bool supports)
+{
+    if (!path || !*path) {
+        return NULL;
+    }
+    /* Escaped through cJSON like the message above: a path is the
+     * application's string, and one stray quote would cost the whole frame. */
+    cJSON *p = cJSON_CreateString(path);
+    char *esc = p ? cJSON_PrintUnformatted(p) : NULL;
+    cJSON_Delete(p);
+    if (!esc) {
+        return NULL;
+    }
+    size_t n = strlen(esc) + 96;
+    char *frame = malloc(n);
+    if (frame) {
+        snprintf(frame, n, "{\"context\":\"vessels.self\",\"updates\":[{\"meta\":[{\"path\":%s,\"value\":{\"supportsPut\":%s}}]}]}",
+                 esc, supports ? "true" : "false");
+    }
+    free(esc);
+    return frame;
+}
+
 char *espos_sk_put_response_frame(const char *request_id, const char *state, int status_code, const char *message)
 {
     if (!request_id || !*request_id || !state) {

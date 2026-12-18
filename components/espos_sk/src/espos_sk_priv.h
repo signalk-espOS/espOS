@@ -246,7 +246,7 @@ typedef enum {
 /* ours, when not NULL, is a text the device sent and has since replaced:
  * meta that still holds it is reported as ESPOS_SK_META_OURS. */
 int espos_sk_http_get_meta(const espos_sk_server_t *srv, const char *token, const char *path, const char *ours,
-                           espos_sk_meta_seen_t *seen);
+                           bool own_put, espos_sk_meta_seen_t *seen);
 int espos_sk_http_put_meta(const espos_sk_server_t *srv, const char *token, const char *path, const char *meta_json);
 
 /* One meta leg's outcome for the reconciliation round (sk_meta.c, pure). */
@@ -261,6 +261,26 @@ espos_sk_meta_step_t espos_sk_meta_after_get(int status, espos_sk_meta_seen_t se
 espos_sk_meta_step_t espos_sk_meta_after_put(int status);
 /* True when the server's meta still carries every field of ours unchanged. */
 bool espos_sk_meta_holds(const char *server_json, const char *ours_json);
+/* What a 200 meta reply holds. With own_put (a path this device takes PUTs
+ * on) supportsPut is left out: the device sends it itself, so it is no sign of
+ * the server's own meta. */
+espos_sk_meta_seen_t espos_sk_meta_seen(const char *server_json, bool truncated, const char *ours_json, bool own_put);
+/* True while this device has a PUT handler for path, or still owes the
+ * server a withdrawal of one: the supportsPut on that path is its own. */
+bool espos_sk_inbound_owns_put_meta(const char *path);
+/* A generation that moves with every PUT handler registered or unregistered,
+ * and what is known of path's handler after the generation `since`: CHANGED
+ * when its slot moved, UNKNOWN when a slot was taken over by another path and
+ * took that history with it. */
+typedef enum {
+    ESPOS_SK_PUT_UNCHANGED,
+    ESPOS_SK_PUT_CHANGED,
+    ESPOS_SK_PUT_UNKNOWN,
+} espos_sk_put_touch_t;
+uint32_t espos_sk_inbound_put_gen(void);
+espos_sk_put_touch_t espos_sk_inbound_put_touched(const char *path, uint32_t since);
+/* True while a supportsPut withdrawal is owed to the server or being sent. */
+bool espos_sk_inbound_put_meta_owed(void);
 
 /* The declared-meta table and its reconciliation bookkeeping (sk_meta.c,
  * pure: sk_ws.c holds one under its lock, the host tests drive it). */
