@@ -311,3 +311,18 @@ TEST_CASE("supportsPut is the device's own while it has a handler or owes a with
     TEST_ASSERT_FALSE(espos_sk_inbound_owns_put_meta(NULL));
     stream_down();
 }
+
+TEST_CASE("a meta GET can tell its own path's handler changed, and only that one", "[inbound][putmeta]")
+{
+    uint32_t g = espos_sk_inbound_put_gen();
+    TEST_ASSERT_FALSE(espos_sk_inbound_put_touched("pm12.a", g));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm12.b", on_put, NULL));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm12.b"));
+    TEST_ASSERT_FALSE(espos_sk_inbound_put_touched("pm12.a", g));
+    TEST_ASSERT_TRUE(espos_sk_inbound_put_touched("pm12.b", g));
+    TEST_ASSERT_FALSE(espos_sk_inbound_put_touched("pm12.b", espos_sk_inbound_put_gen()));
+    TEST_ASSERT_FALSE(espos_sk_inbound_put_touched(NULL, g));
+    stream_up();
+    drain();
+    stream_down();
+}

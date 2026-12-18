@@ -268,6 +268,10 @@ espos_sk_meta_seen_t espos_sk_meta_seen(const char *server_json, bool truncated,
 /* True while this device has a PUT handler for path, or still owes the
  * server a withdrawal of one: the supportsPut on that path is its own. */
 bool espos_sk_inbound_owns_put_meta(const char *path);
+/* A generation that moves with every PUT handler registered or unregistered,
+ * and whether path's handler changed after the generation `since`. */
+uint32_t espos_sk_inbound_put_gen(void);
+bool espos_sk_inbound_put_touched(const char *path, uint32_t since);
 
 /* The declared-meta table and its reconciliation bookkeeping (sk_meta.c,
  * pure: sk_ws.c holds one under its lock, the host tests drive it). */

@@ -74,6 +74,9 @@ typedef struct {
      * withdrawn: one no server heard of needs no false, and leaving it out
      * keeps the withdrawal table for paths a client may show as controls. */
     bool told;
+    /* s.put_gen when this slot last changed hands for path; kept when the
+     * handler goes, so a meta GET can tell its path was touched meanwhile. */
+    uint32_t gen;
 } put_handler_t;
 
 /* A path unregistered while the server may still hold supportsPut:true for
@@ -117,6 +120,7 @@ static struct {
     put_t puts[MAX_PUTS];
     put_handler_t *handlers;   /* ESPOS_SK_MAX_PUT_HANDLERS, allocated on first register */
     put_withdraw_t *withdraws; /* ESPOS_SK_MAX_PUT_HANDLERS, allocated with handlers */
+    uint32_t put_gen;          /* bumped on every register and unregister */
     uint32_t puts_in, puts_rejected;
     char *raw[MAX_RAW];        /* outbound frames waiting for the stream task */
     size_t raw_head, raw_n;
@@ -366,6 +370,7 @@ esp_err_t espos_sk_put_handler_register(const char *path, espos_sk_put_handler_t
     }
     memset(free_slot, 0, sizeof(*free_slot));
     free_slot->told = told;
+    free_slot->gen = ++s.put_gen;
     snprintf(free_slot->path, sizeof(free_slot->path), "%s", path);
     free_slot->cb = cb;
     free_slot->arg = arg;
@@ -411,6 +416,7 @@ esp_err_t espos_sk_put_handler_unregister(const char *path)
         if (s.handlers[i].used && strcmp(s.handlers[i].path, path) == 0) {
             s.handlers[i].used = false;
             s.handlers[i].announced = false;
+            s.handlers[i].gen = ++s.put_gen;
             if (s.handlers[i].told) {
                 withdraw_locked(path);
             }
@@ -420,6 +426,30 @@ esp_err_t espos_sk_put_handler_unregister(const char *path)
     }
     unlock();
     return ESP_ERR_NOT_FOUND;
+}
+
+uint32_t espos_sk_inbound_put_gen(void)
+{
+    ensure_init();
+    lock();
+    uint32_t gen = s.put_gen;
+    unlock();
+    return gen;
+}
+
+bool espos_sk_inbound_put_touched(const char *path, uint32_t since)
+{
+    if (!path) {
+        return false;
+    }
+    ensure_init();
+    lock();
+    bool touched = false;
+    for (size_t i = 0; s.handlers && i < ESPOS_SK_MAX_PUT_HANDLERS && !touched; i++) {
+        touched = strcmp(s.handlers[i].path, path) == 0 && (int32_t)(s.handlers[i].gen - since) > 0;
+    }
+    unlock();
+    return touched;
 }
 
 bool espos_sk_inbound_owns_put_meta(const char *path)
