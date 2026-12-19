@@ -141,3 +141,18 @@ TEST_CASE("nothing is given back while scans are owed, or after a reset", "[scan
     espos_wifi_scanq_reset(&q); /* the driver stopped: no late result can come */
     TEST_ASSERT_EQUAL(ESPOS_WIFI_SCAN_NONE, espos_wifi_scanq_late(&q, NULL, 1000 + BAND_LOST));
 }
+
+TEST_CASE("a dropped scan's credit runs out with that scan, not with later ones", "[scanq]")
+{
+    espos_wifi_scanq_t q;
+    espos_wifi_scanq_reset(&q);
+    espos_wifi_scanq_push(&q, ESPOS_WIFI_SCAN_BAND, 1, 1000, BAND_LOST);
+    espos_wifi_scanq_push(&q, ESPOS_WIFI_SCAN_WEB, 2, 1000 + BAND_LOST, WEB_LOST);
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_SCAN_WEB, espos_wifi_scanq_pop(&q, NULL)); /* in order: BAND's was lost */
+    /* a later web scan, long after the band scan could still answer */
+    uint32_t t = 1000 + 2 * BAND_LOST + 1000;
+    espos_wifi_scanq_push(&q, ESPOS_WIFI_SCAN_WEB, 3, t, WEB_LOST);
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_SCAN_WEB, espos_wifi_scanq_pop(&q, NULL));
+    /* an event no scan owes, within that web scan's time, is still nobody's */
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_SCAN_NONE, espos_wifi_scanq_late(&q, NULL, t + 1000));
+}

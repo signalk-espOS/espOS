@@ -1149,6 +1149,13 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         }
         uint16_t n = 0;
         esp_wifi_scan_get_ap_num(&n);
+        if (late && n == 0) {
+            /* The event before this one may have read and freed the list
+             * already: an empty one here cannot tell that from an empty
+             * survey, so the web UI keeps the one it has. */
+            esp_wifi_clear_ap_list();
+            break;
+        }
         if (n > 20) {
             n = 20;
         }

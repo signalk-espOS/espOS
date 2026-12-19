@@ -53,6 +53,8 @@ typedef struct {
      * that does takes the next owner's place, so every owner after it got its
      * predecessor's result (espos_wifi_scanq_late). */
     uint8_t dropped;
+    uint32_t dropped_ms;      /* when the latest of them was pushed, */
+    uint32_t dropped_lost_ms; /* and its lost_ms: its result comes within twice that or never */
     uint8_t last_owner; /* the owner pop handed the last SCAN_DONE to, its tag, */
     uint32_t last_tag;
     uint32_t last_ms;      /* when that entry was pushed, */
@@ -75,8 +77,9 @@ espos_wifi_scan_owner_t espos_wifi_scanq_pop(espos_wifi_scanq_t *q, uint32_t *ta
  * an entry was dropped as lost and its result came after all, the results
  * since have each gone to the scan before theirs: this one is the latest
  * owner's own. Gives that owner (and its tag) once per dropped entry, while
- * that owner's scan is younger than its lost_ms, else ESPOS_WIFI_SCAN_NONE;
- * past that, the dropped results count as lost and are forgotten. */
+ * that owner's scan is younger than its lost_ms and the dropped one younger
+ * than twice its own, else ESPOS_WIFI_SCAN_NONE; past that, the dropped
+ * results count as lost and are forgotten. */
 espos_wifi_scan_owner_t espos_wifi_scanq_late(espos_wifi_scanq_t *q, uint32_t *tag, uint32_t now_ms);
 /* Is a scan of this owner still owed, and not yet lost? */
 bool espos_wifi_scanq_has(const espos_wifi_scanq_t *q, espos_wifi_scan_owner_t owner, uint32_t now_ms);
