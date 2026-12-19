@@ -1,0 +1,49 @@
+// SPDX-FileCopyrightText: 2026 Dirk Wahrheit
+// SPDX-License-Identifier: Apache-2.0
+/*
+ * A saved BSSID pin. One the firmware reads differently from the page hides
+ * the page's repair form; one it drops silently lets WiFi join another AP.
+ */
+#include <string.h>
+
+#include "unity.h"
+#include "wifi_bssid.h"
+
+TEST_CASE("no pin when empty or blank", "[bssid]")
+{
+    uint8_t b[6] = { 0 };
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_BSSID_NONE, espos_wifi_parse_bssid(NULL, b));
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_BSSID_NONE, espos_wifi_parse_bssid("", b));
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_BSSID_NONE, espos_wifi_parse_bssid("  ", b));
+}
+
+TEST_CASE("one or two digits an octet, either case", "[bssid]")
+{
+    uint8_t b[6] = { 0 };
+    const uint8_t want[6] = { 0xaa, 0x0b, 0x0c, 0x1d, 0xee, 0x0f };
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_BSSID_OK, espos_wifi_parse_bssid("aa:b:0c:1D:EE:f", b));
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(want, b, 6);
+    memset(b, 0, sizeof(b));
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_BSSID_OK, espos_wifi_parse_bssid(" AA:0B:0C:1D:EE:0F \n", b));
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(want, b, 6);
+}
+
+TEST_CASE("anything else is a bad pin, and leaves out alone", "[bssid]")
+{
+    static const char *const bad[] = {
+        "aa:bb:cc:dd:ee",        /* truncated */
+        "aa:bb:cc:dd:ee:",       /* empty last octet */
+        "aa:bb:cc:dd:ee:ff:00",  /* extra octet */
+        "aa:bb:cc:dd:ee:f x",    /* trailing text */
+        "aa:bb:cc:dd:ee:fff",    /* three digits */
+        "aa-bb-cc-dd-ee-ff",     /* other separator */
+        "0xa:bb:cc:dd:ee:ff",    /* prefix */
+        "gg:bb:cc:dd:ee:ff",
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        uint8_t b[6] = { 1, 2, 3, 4, 5, 6 };
+        const uint8_t keep[6] = { 1, 2, 3, 4, 5, 6 };
+        TEST_ASSERT_EQUAL_MESSAGE(ESPOS_WIFI_BSSID_BAD, espos_wifi_parse_bssid(bad[i], b), bad[i]);
+        TEST_ASSERT_EQUAL_UINT8_ARRAY(keep, b, 6);
+    }
+}

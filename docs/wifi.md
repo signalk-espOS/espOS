@@ -108,7 +108,9 @@ order; empty slots are skipped.
   networks never drops the link. Changing the current network's password
   reconnects from the top of the list.
 * `bssidN` (`aa:bb:cc:dd:ee:ff`) pins one access point and turns off roaming
-  for that slot.
+  for that slot. Each octet takes one or two hex digits; a value that is no
+  such pin skips the slot (logged), since trying it unpinned could join
+  another access point of that name.
 
 With a password set, the device refuses open and WEP networks. The minimum
 is WPA-PSK; WPA2 and WPA3-SAE/H2E are used when the access point offers

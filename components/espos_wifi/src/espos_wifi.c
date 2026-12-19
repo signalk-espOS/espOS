@@ -29,6 +29,7 @@
 #include "espos_net.h"
 #include "espos_wifi.h"
 #include "espos_wifi_priv.h"
+#include "wifi_bssid.h"
 #include "wifi_ps.h"
 #include "wifi_stall.h"
 #include "wifi_txp.h"
@@ -171,47 +172,6 @@ const char *espos_wifi_short_id(void)
 
 /* ---------------------------------------------------------- config load */
 
-static int hex_digit(char ch)
-{
-    if (ch >= '0' && ch <= '9') {
-        return ch - '0';
-    }
-    if (ch >= 'a' && ch <= 'f') {
-        return ch - 'a' + 10;
-    }
-    if (ch >= 'A' && ch <= 'F') {
-        return ch - 'A' + 10;
-    }
-    return -1;
-}
-
-/* Six octets of one or two hex digits, colon-separated, nothing else: the
- * page matches a refusal's pin by the same rule (wifi.tsx macKey), and a pin
- * one side reads and the other does not would hide its repair form. */
-static bool parse_bssid(const char *str, uint8_t out[6])
-{
-    if (!str) {
-        return false;
-    }
-    for (int i = 0; i < 6; i++) {
-        if (i && *str++ != ':') {
-            return false;
-        }
-        int v = hex_digit(*str);
-        if (v < 0) {
-            return false;
-        }
-        str++;
-        int d = hex_digit(*str);
-        if (d >= 0) {
-            v = v * 16 + d;
-            str++;
-        }
-        out[i] = (uint8_t)v;
-    }
-    return *str == '\0';
-}
-
 /* `slot[i]`: the config slot (ssidN) nets[i] came from; empty and invalid
  * slots are skipped, so the index alone does not name one. */
 static void load_cfg(espos_wifi_cfg_t *c, uint8_t slot[ESPOS_WIFI_MAX_NETWORKS])
@@ -234,13 +194,27 @@ static void load_cfg(espos_wifi_cfg_t *c, uint8_t slot[ESPOS_WIFI_MAX_NETWORKS])
             ESP_LOGW(TAG, "%s: password shorter than 8 characters is not valid WPA; slot skipped", ssid_keys[i]);
             continue;
         }
+        char bssid[18] = { 0 };
+        esp_err_t berr = espos_config_get_str(ESPOS_CFG_NS_WIFI, bssid_keys[i], bssid, sizeof(bssid), NULL);
+        uint8_t pin[6];
+        /* A cut or unread value says nothing about the pin: a cut one may still
+         * parse, to the wrong AP, and the default an error fills in means none. */
+        espos_wifi_bssid_parse_t pinned = berr == ESP_OK || berr == ESP_ERR_NOT_FOUND
+                                              ? espos_wifi_parse_bssid(bssid, pin)
+                                              : ESPOS_WIFI_BSSID_BAD;
+        if (pinned == ESPOS_WIFI_BSSID_BAD) {
+            /* Unpinned it could join another AP of that name, which the pin was there to prevent. */
+            ESP_LOGW(TAG, "%s: '%s' is no BSSID; slot skipped", bssid_keys[i], bssid);
+            continue;
+        }
         slot[c->net_count] = (uint8_t)i;
         espos_wifi_net_t *n = &c->nets[c->net_count++];
         strcpy(n->ssid, ssid);
         strcpy(n->psk, psk);
-        char bssid[18] = { 0 };
-        espos_config_get_str(ESPOS_CFG_NS_WIFI, bssid_keys[i], bssid, sizeof(bssid), NULL);
-        n->has_bssid = parse_bssid(bssid, n->bssid);
+        n->has_bssid = pinned == ESPOS_WIFI_BSSID_OK;
+        if (n->has_bssid) {
+            memcpy(n->bssid, pin, sizeof(n->bssid));
+        }
     }
     int32_t v = 60;
     espos_config_get_i32(ESPOS_CFG_NS_WIFI, ESPOS_CFG_WIFI_BACKOFF_MAX_S, &v);

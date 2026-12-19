@@ -30,11 +30,12 @@ export function WifiPage() {
   // The revision comes with the config it was taken before: a write that
   // asks for a password unchanged since then is refused once it was changed.
   const [rev, setRev] = useState<string | null>(null);
-  const load = () => get<ConfigDoc>("/config?ns=wifi&rev=1").then((d) => {
+  const load = (): Promise<boolean> => get<ConfigDoc>("/config?ns=wifi&rev=1").then((d) => {
     const r = (d as Record<string, unknown>)["_rev"];
     setRev(typeof r === "string" ? r : null);
     setCfg(d["wifi"] ?? {});
-  }, (e: unknown) => setMsg(errText(e)));
+    return true;
+  }, (e: unknown) => { setMsg(errText(e)); return false; });
   useEffect(() => { void load(); void get<ScanDoc>("/wifi/scan").then((d) => scanStore.set(d), () => undefined); }, []);
   useEffect(() => {
     if (!scan || scan.scanning) return;
@@ -70,8 +71,8 @@ export function WifiPage() {
         // have resent; a status the stream sent meanwhile is newer than this answer.
         const before = wifiStore.value;
         const fresh = await get<WifiStatus>("/wifi/status").then((d) => { if (wifiStore.value === before) wifiStore.set(d); return true; }, () => false);
-        await load();
-        setMsg(fresh
+        const loaded = await load();
+        setMsg(fresh && loaded
           ? "This network was changed elsewhere since the page loaded; nothing was changed."
           : "This network was changed elsewhere since the page loaded; nothing was changed. Reload the page before trying again.");
         return "conflict";
@@ -89,8 +90,8 @@ export function WifiPage() {
 
   const nets = SLOTS.map((i) => ({ i, ssid: (cfg?.[`ssid${i}`] as string) || "", psk: (cfg?.[`psk${i}`] as string) || "", bssid: (cfg?.[`bssid${i}`] as string) || "" }));
   // As the firmware prints a pin: lower case, two digits an octet.
-  // A pin the firmware cannot read is no pin to it (espos_wifi.c parse_bssid).
-  const macKey = (b: string) => (/^[0-9a-f]{1,2}(:[0-9a-f]{1,2}){5}$/i.test(b) ? b.split(":").map((o) => o.padStart(2, "0")).join(":").toLowerCase() : "");
+  // Read by the firmware's rule (wifi_bssid.c); it skips a slot whose pin it cannot read.
+  const macKey = (b: string) => { const s = b.trim(); return /^[0-9a-f]{1,2}(:[0-9a-f]{1,2}){5}$/i.test(s) ? s.split(":").map((o) => o.padStart(2, "0")).join(":").toLowerCase() : ""; };
   // The status may still describe the entry a newer config row replaced: match all of it.
   const refusedOf = (n: { i: number; ssid: string; bssid: string }) =>
     (wifi?.refused ?? []).find((r) => r.slot === n.i && r.ssid === n.ssid && (r.bssid ?? "") === macKey(n.bssid));
