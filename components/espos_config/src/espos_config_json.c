@@ -502,8 +502,8 @@ esp_err_t espos_config_import_json_ex(const char *json, size_t json_len, const e
     /* Pass 1: validate everything, build the plan. Nothing is written yet. */
     for (cJSON *jns = root->child; jns; jns = jns->next) {
         const char *nsname = jns->string ? jns->string : "";
-        if (strcmp(nsname, "_meta") == 0) {
-            continue;
+        if (strcmp(nsname, "_meta") == 0 || strcmp(nsname, "_rev") == 0) {
+            continue; /* the file's origin; the revision GET /config?rev=1 adds */
         }
         if (strcmp(nsname, "_expect") == 0) {
             /* Preconditions are never skipped, whatever the mode: one left
@@ -512,7 +512,20 @@ esp_err_t espos_config_import_json_ex(const char *json, size_t json_len, const e
                 PROBLEM(false, nsname, NULL, "expected object of namespaces");
                 continue;
             }
+            /* Read first: a secret before it in the object needs it too. */
+            bool have_rev = false;
+            uint64_t since = 0;
+            cJSON *jrev = cJSON_GetObjectItemCaseSensitive(jns, "_rev");
+            if (jrev) {
+                have_rev = cJSON_IsString(jrev) && espos_config_revision_parse(jrev->valuestring, &since);
+                if (!have_rev) {
+                    PROBLEM(false, "_expect._rev", NULL, "not a revision");
+                }
+            }
             for (cJSON *jx = jns->child; jx; jx = jx->next) {
+                if (jx == jrev) {
+                    continue;
+                }
                 char xns[40];
                 snprintf(xns, sizeof(xns), "_expect.%s", jx->string ? jx->string : "");
                 const espos_cfg_ns_t *nd = espos_config_find_ns(jx->string ? jx->string : "");
@@ -531,13 +544,28 @@ esp_err_t espos_config_import_json_ex(const char *json, size_t json_len, const e
                         PROBLEM(false, xns, kname, "unknown key");
                         continue;
                     }
+                    espos_config_plan_entry_t *e = &plan[nplan];
                     if (kd->flags & ESPOS_CFG_FLAG_SECRET) {
                         /* An answer to "is it this?" would read the secret
-                         * out one guess at a time. */
-                        PROBLEM(false, xns, kname, "a secret cannot be a precondition");
+                         * out one guess at a time: only "not written since"
+                         * can be asked. */
+                        if (!cJSON_IsString(jk) || strcmp(jk->valuestring, ESPOS_CONFIG_SECRET_SENTINEL) != 0) {
+                            PROBLEM(false, xns, kname, "a secret cannot be a precondition");
+                            continue;
+                        }
+                        if (!have_rev) {
+                            PROBLEM(false, xns, kname, "an unchanged secret needs _expect._rev");
+                            continue;
+                        }
+                        e->unchanged = true;
+                        e->since = since;
+                        e->ns = nd;
+                        e->key = kd;
+                        e->expect = true;
+                        drop_earlier(plan, blobs, &nplan, true, nd, kd, true);
+                        nplan++;
                         continue;
                     }
-                    espos_config_plan_entry_t *e = &plan[nplan];
                     if (cJSON_IsNull(jk)) {
                         e->reset = true;
                     } else {

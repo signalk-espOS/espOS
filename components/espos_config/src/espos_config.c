@@ -10,10 +10,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <inttypes.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "esp_log.h"
+#include "esp_random.h"
 #include "sdkconfig.h"
 
 #include "espos_config.h"
@@ -1659,6 +1661,57 @@ esp_err_t espos_config_reset_ns(const char *ns)
 /* Lock held. The plan's preconditions, all before any write, so a client
  * that read a setting and acts on it cannot overwrite what another client
  * put there since. */
+/* Drawn once per boot: stamps start over at every boot, so a revision from
+ * an earlier one must not match a stamp of this one. Never 0. */
+static uint32_t s_boot_id;
+
+static uint32_t boot_id(void)
+{
+    while (!s_boot_id) {
+        s_boot_id = esp_random();
+    }
+    return s_boot_id;
+}
+
+esp_err_t espos_config_revision(char *buf, size_t len)
+{
+    CHECK_INITED();
+    if (!buf || len < ESPOS_CONFIG_REVISION_LEN) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    cfg_lock();
+    uint64_t at = s_wlog_stamp;
+    cfg_unlock();
+    snprintf(buf, len, "%08" PRIx32 "-%" PRIu64, boot_id(), at);
+    return ESP_OK;
+}
+
+bool espos_config_revision_parse(const char *rev, uint64_t *since)
+{
+    if (!rev || strlen(rev) < 10 || rev[8] != '-') {
+        return false;
+    }
+    uint32_t boot = 0;
+    for (int i = 0; i < 8; i++) {
+        char c = rev[i];
+        int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10
+                                                                      : -1;
+        if (d < 0) {
+            return false;
+        }
+        boot = (boot << 4) | (uint32_t)d;
+    }
+    uint64_t at = 0;
+    for (const char *p = rev + 9; *p; p++) {
+        if (*p < '0' || *p > '9' || at > (UINT64_MAX - 9) / 10) {
+            return false;
+        }
+        at = at * 10 + (uint64_t)(*p - '0');
+    }
+    *since = boot == boot_id() ? at : 0;
+    return true;
+}
+
 static esp_err_t check_expect_locked(const espos_config_plan_entry_t *plan, size_t n, size_t *conflict_idx)
 {
     for (size_t i = 0; i < n; i++) {
@@ -1669,6 +1722,15 @@ static esp_err_t check_expect_locked(const espos_config_plan_entry_t *plan, size
         if (!nss || !nss->h) {
             *conflict_idx = i; /* unregistered since validation: it does not hold */
             return ESP_ERR_INVALID_VERSION;
+        }
+        if (plan[i].unchanged) {
+            /* Written since, or a revision this store never handed out
+             * (another boot, or made up): either way it does not hold. */
+            if (written_since_locked(nss, plan[i].key, plan[i].since) != ESP_OK) {
+                *conflict_idx = i;
+                return ESP_ERR_INVALID_VERSION;
+            }
+            continue;
         }
         espos_cfg_value_t def;
         const espos_cfg_value_t *v = &plan[i].val;

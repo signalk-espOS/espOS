@@ -423,6 +423,25 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(st, 400, js)
         self.assertEqual(js["path"], "_expect.app.nope")
         req("PUT", "/api/v1/config", {"app": {"label": None}})
+        # A secret, expected unchanged since the revision read with the config.
+        st, _, _, plain = req("GET", "/api/v1/config?ns=app")
+        self.assertNotIn("_rev", plain)
+        st, _, _, got = req("GET", "/api/v1/config?ns=app&rev=1")
+        self.assertEqual(st, 200)
+        self.assertRegex(got["_rev"], r"^[0-9a-f]{8}-[0-9]+$")
+        self.assertIn("app", got)
+        fix = {"_expect": {"_rev": got["_rev"], "app": {"api_key": "********"}}, "app": {"api_key": "s3cret"}}
+        st, _, _, js = req("PUT", "/api/v1/config", fix)
+        self.assertEqual(st, 200, js)
+        st, _, _, js = req("PUT", "/api/v1/config", fix)
+        self.assertEqual(st, 409, js)
+        self.assertEqual(js["path"], "app.api_key")
+        st, _, _, js = req("PUT", "/api/v1/config", {"_expect": {"app": {"api_key": "********"}}})
+        self.assertEqual(st, 400, js)
+        # A document read with its revision goes back in strict mode.
+        st, _, _, js = req("PUT", "/api/v1/config", got)
+        self.assertEqual(st, 200, js)
+        req("PUT", "/api/v1/config", {"app": {"api_key": None}})
 
     def test_06_body_too_large(self):
         big = {"app": {"label": "x" * 5000}}

@@ -126,6 +126,14 @@ esp_err_t espos_config_set_float(const char *ns, const char *key, float v);
 esp_err_t espos_config_set_str(const char *ns, const char *key, const char *v);
 esp_err_t espos_config_set_blob(const char *ns, const char *key, const void *buf, size_t len);
 
+/** The store's revision, "<boot>-<stamp>": a write stamp tagged with an id
+ * this boot drew at random, since stamps start over at every boot. A client
+ * that read the config after taking it can ask, in "_expect", that a key was
+ * not written since (espos_config_import_json_ex()). buf needs
+ * ESPOS_CONFIG_REVISION_LEN bytes. */
+#define ESPOS_CONFIG_REVISION_LEN 30
+esp_err_t espos_config_revision(char *buf, size_t len);
+
 /** A point in the store's write order, for espos_config_set_i32_unless_written().
  * 0 before init. 64 bits, so the count of writes never wraps. */
 uint64_t espos_config_write_stamp(void);
@@ -318,7 +326,11 @@ typedef struct {
  * nothing is written and ESP_ERR_INVALID_VERSION comes back with the report
  *   {"error":"conflict","path":"wifi.ssid0","message":"has changed"}.
  * Its unknown keys refuse the document in every mode, and so does a secret
- * key, which a precondition would let a client guess at.
+ * key with a value, which a precondition would let a client guess at. A
+ * secret can only be expected unchanged: "_expect":{"_rev":"<revision>",
+ * "wifi":{"psk0":"********"}} holds while psk0 was not written since that
+ * revision (espos_config_revision()), and a revision from another boot never
+ * holds. A top-level "_rev", which GET /config?rev=1 adds, is ignored.
  * opts == NULL behaves as espos_config_import_json(..., false, ...).
  */
 esp_err_t espos_config_import_json_ex(const char *json, size_t json_len, const espos_config_import_opts_t *opts,

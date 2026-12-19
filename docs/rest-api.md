@@ -125,7 +125,10 @@ object per NVS namespace:
 
 Query: `?ns=<namespace>` limits the response to that namespace
 (`404 unknown_namespace` if it does not exist or is longer than a namespace
-can be; `414 uri_too_long` for a query string ≥ 128 bytes).
+can be; `414 uri_too_long` for a query string ≥ 128 bytes). `?rev=1` adds a
+top-level `"_rev": "<boot>-<stamp>"`, the store's revision taken before the
+read, for `_expect` (below); a `PUT` ignores it, so the document goes back
+unchanged.
 
 ### `PUT /config` — M1 · protected
 
@@ -139,6 +142,7 @@ Body: same shape as `GET`, **partial documents allowed**. Semantics:
 | secret key set to `"********"`   | untouched                                 |
 | unknown namespace or key         | `400`, nothing written                    |
 | top-level `_meta`                | ignored (the web UI's export puts the firmware it came from there) |
+| top-level `_rev`                 | ignored (`GET /config?rev=1` adds it)      |
 | top-level `_expect`              | preconditions, see below                   |
 
 The whole document is validated first; on any validation error **nothing is
@@ -153,12 +157,18 @@ Each key's current value must still be that, checked under the same lock
 as the write; otherwise nothing is written and the answer is `409`
 `{"error": "conflict", "path": "wifi.ssid1", "message": "has changed"}`
 (a dry run answers the same). An unknown namespace or key, a value of the
-wrong type or a secret key in `_expect` is `400` in every mode: a
-precondition is never skipped, and one on a secret would let a client
-guess the secret. Firmware older than `_expect` refuses it as an unknown
+wrong type or a value for a secret key in `_expect` is `400` in every mode: a
+precondition is never skipped, and one on a secret's value would let a client
+guess the secret. A secret can only be expected unchanged: with
+`"_expect": {"_rev": "<revision>", "wifi": {"psk1": "********"}}` the write
+goes through only if `psk1` was not written since that revision, whatever
+was written (even the same password). A revision from before a reboot, or
+one the device never handed out, is `409`; `"********"` without `_rev` is
+`400`. Firmware older than `_expect` refuses it as an unknown
 namespace in strict mode but skips it with `mode=fit`, so send a
-conditional write in strict mode. The web UI's password repair uses it, so it cannot
-write over a network another session has put in that slot meanwhile.
+conditional write in strict mode. The web UI's password repair and Forget use it, so they cannot
+write over a network another session has put in that slot meanwhile, nor
+over a password it has changed there.
 
 Query:
 

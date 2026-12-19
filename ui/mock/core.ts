@@ -205,6 +205,11 @@ export function createMock(opts: MockOptions): Mock {
   };
   const cfg = (ns: string): Record<string, Scalar> => effective()[ns] ?? {};
   const isSecret = (ns: string, k: string) => !!schema.properties[ns]?.properties[k]?.["x-espos-secret"];
+  // The store's revision: a write stamp per key, tagged with this boot's id.
+  // Setting up the store counts as a write of every key (stamp 1).
+  const bootId = Math.floor(Math.random() * 0xfffffffe + 1).toString(16).padStart(8, "0");
+  let writeStamp = 1;
+  const writtenAt = new Map<string, number>();
   const redacted = (ns: string | null): ConfigDoc => {
     const doc = effective();
     const pick: ConfigDoc = ns ? { [ns]: doc[ns] ?? {} } : doc;
@@ -671,7 +676,8 @@ export function createMock(opts: MockOptions): Mock {
     if (r === "/config" && m === "GET") {
       const ns = url.searchParams.get("ns");
       if (ns && !schema.properties[ns]) return err(404, "unknown_namespace", `no namespace ${ns}`);
-      return json(200, redacted(ns));
+      const doc = redacted(ns);
+      return json(200, url.searchParams.get("rev") === "1" ? { _rev: `${bootId}-${writeStamp}`, ...doc } : doc);
     }
     if (r === "/config" && m === "PUT") {
       const bad = needJson(h); if (bad) return bad;
@@ -687,23 +693,41 @@ export function createMock(opts: MockOptions): Mock {
       const dry = dryRaw === "1" || dryRaw === "true";
       const problems: { path: string; message: string }[] = [];
       const plan: [string, string, unknown][] = [];
-      // _expect: preconditions, never skipped, never on a secret.
+      // _expect: preconditions, never skipped. A secret only as "not written
+      // since _expect._rev", which another boot's revision never satisfies.
       const expects: [string, string, unknown][] = [];
+      const unchanged: [string, string][] = [];
+      let since: number | null = null;
       const ex = doc["_expect"];
       if (ex !== undefined) {
         if (!ex || typeof ex !== "object" || Array.isArray(ex)) problems.push({ path: "_expect", message: "expected object of namespaces" });
-        else for (const [ns, o] of Object.entries(ex)) {
-          if (!schema.properties[ns]) { problems.push({ path: `_expect.${ns}`, message: "unknown namespace" }); continue; }
-          if (!o || typeof o !== "object" || Array.isArray(o)) { problems.push({ path: `_expect.${ns}`, message: "expected object of keys" }); continue; }
-          for (const [k, v] of Object.entries(o)) {
-            const e = isSecret(ns, k) ? "a secret cannot be a precondition" : validate(ns, k, v);
-            if (e) problems.push({ path: `_expect.${ns}.${k}`, message: e }); else expects.push([ns, k, v]);
+        else {
+          const rev = ex["_rev"];
+          if (rev !== undefined) {
+            const mm = typeof rev === "string" ? /^([0-9a-f]{8})-(\d+)$/.exec(rev) : null;
+            if (!mm) problems.push({ path: "_expect._rev", message: "not a revision" });
+            else since = mm[1] === bootId ? Number(mm[2]) : 0;
+          }
+          for (const [ns, o] of Object.entries(ex)) {
+            if (ns === "_rev") continue;
+            if (!schema.properties[ns]) { problems.push({ path: `_expect.${ns}`, message: "unknown namespace" }); continue; }
+            if (!o || typeof o !== "object" || Array.isArray(o)) { problems.push({ path: `_expect.${ns}`, message: "expected object of keys" }); continue; }
+            for (const [k, v] of Object.entries(o)) {
+              if (isSecret(ns, k) && schema.properties[ns]?.properties[k]) {
+                if (v !== "********") problems.push({ path: `_expect.${ns}.${k}`, message: "a secret cannot be a precondition" });
+                else if (since === null) problems.push({ path: `_expect.${ns}.${k}`, message: "an unchanged secret needs _expect._rev" });
+                else unchanged.push([ns, k]);
+                continue;
+              }
+              const e = validate(ns, k, v);
+              if (e) problems.push({ path: `_expect.${ns}.${k}`, message: e }); else expects.push([ns, k, v]);
+            }
           }
         }
       }
       const forced = problems.length; // _expect problems refuse even in fit mode
       for (const [ns, o] of Object.entries(doc)) {
-        if (ns === "_meta" || ns === "_expect") continue;
+        if (ns === "_meta" || ns === "_expect" || ns === "_rev") continue;
         if (!schema.properties[ns]) { problems.push({ path: ns, message: "unknown namespace" }); continue; }
         if (!o || typeof o !== "object" || Array.isArray(o)) { problems.push({ path: ns, message: "expected object of keys" }); continue; }
         for (const [k, v] of Object.entries(o)) {
@@ -730,6 +754,9 @@ export function createMock(opts: MockOptions): Mock {
             ? bytes(want) === bytes(have) : JSON.stringify(have) === JSON.stringify(want);
         if (!same) return err(409, "conflict", "has changed", { path: `${ns}.${k}` });
       }
+      for (const [ns, k] of unchanged) {
+        if (since === null || since > writeStamp || (writtenAt.get(`${ns}.${k}`) ?? 1) > since) return err(409, "conflict", "has changed", { path: `${ns}.${k}` });
+      }
       const saved = JSON.stringify(stored);
       const changed = [];
       let restart = false;
@@ -738,6 +765,7 @@ export function createMock(opts: MockOptions): Mock {
         if (isSecret(ns, k) && v === "********") continue;
         const dst = (stored[ns] ??= {});
         if (v === null) delete dst[k]; else dst[k] = v as Scalar;
+        if (!dry) writtenAt.set(`${ns}.${k}`, ++writeStamp); // a write of the same value counts too
         if (JSON.stringify(effective()[ns]?.[k]) !== JSON.stringify(before[ns]?.[k])) {
           changed.push(`${ns}.${k}`);
           if (schema.properties[ns]?.properties[k]?.["x-espos-restartRequired"]) restart = true;

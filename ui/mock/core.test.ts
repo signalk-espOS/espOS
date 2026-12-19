@@ -83,6 +83,18 @@ void test("a write with _expect goes through only while the precondition holds",
     const cfg = await mock.handle({ method: "GET", path: "/config?ns=wifi", headers: {}, body: "" });
     assert.equal((JSON.parse(cfg.body) as { wifi: { ssid1: string } }).wifi.ssid1, "Other");
     assert.equal((await put({ _expect: { wifi: { psk1: "guess" } } }, "?mode=fit")).status, 400);
+    // A secret can be expected unchanged since a revision, and no other way.
+    assert.equal((await put({ _expect: { wifi: { psk1: "********" } } })).status, 400);
+    const read = await mock.handle({ method: "GET", path: "/config?ns=wifi&rev=1", headers: {}, body: "" });
+    const rev = (JSON.parse(read.body) as { _rev: string })._rev;
+    assert.match(rev, /^[0-9a-f]{8}-\d+$/);
+    const fix = { _expect: { _rev: rev, wifi: { psk1: "********" } }, wifi: { psk1: "fixed-pw" } };
+    assert.equal((await put(fix)).status, 200);
+    const again = await put(fix);
+    assert.equal(again.status, 409);
+    assert.deepEqual(JSON.parse(again.body), { error: "conflict", message: "has changed", path: "wifi.psk1" });
+    const otherBoot = `${rev[0] === "0" ? "1" : "0"}${rev.slice(1)}`;
+    assert.equal((await put({ _expect: { _rev: otherBoot, wifi: { psk1: "********" } } })).status, 409);
     assert.equal((await put({ _expect: { app: { cal_table: "###" } } }, "?mode=fit")).status, 400);
     assert.equal((await put({ app: { cal_table: "Zg" } })).status, 200);
     assert.equal((await put({ _expect: { app: { cal_table: "Zg==" } } })).status, 200);

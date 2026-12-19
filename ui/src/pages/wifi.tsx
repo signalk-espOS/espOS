@@ -22,7 +22,14 @@ export function WifiPage() {
   // must not show, or save, the password typed for the one before.
   const [fix, setFix] = useState<Record<string, string>>({});
 
-  const load = () => get<ConfigDoc>("/config?ns=wifi").then((d) => setCfg(d["wifi"] ?? {}), (e: unknown) => setMsg(errText(e)));
+  // The revision comes with the config it was taken before: a write that
+  // asks for a password unchanged since then is refused once it was changed.
+  const [rev, setRev] = useState<string | null>(null);
+  const load = () => get<ConfigDoc>("/config?ns=wifi&rev=1").then((d) => {
+    const r = (d as Record<string, unknown>)["_rev"];
+    setRev(typeof r === "string" ? r : null);
+    setCfg(d["wifi"] ?? {});
+  }, (e: unknown) => setMsg(errText(e)));
   useEffect(() => { void load(); void get<ScanDoc>("/wifi/scan").then((d) => scanStore.set(d), () => undefined); }, []);
   useEffect(() => {
     if (!scan || scan.scanning) return;
@@ -48,7 +55,7 @@ export function WifiPage() {
   async function save(patch: Record<string, unknown>, done: string, expect?: Record<string, unknown>): Promise<boolean> {
     setMsg(""); setOk("");
     try {
-      const r = await put<PutResult>("/config", expect ? { wifi: patch, _expect: { wifi: expect } } : { wifi: patch });
+      const r = await put<PutResult>("/config", expect ? { wifi: patch, _expect: { ...(rev ? { _rev: rev } : {}), wifi: expect } } : { wifi: patch });
       setOk(r.changed.length ? done : "No change.");
       await load();
       return true;
@@ -78,14 +85,18 @@ export function WifiPage() {
   const authOf = (ssid: string) => scan?.results.find((r) => r.ssid === ssid)?.auth;
   const KEY_HINT = "This is the 64-digit key, not the password. WPA3 networks need the password itself.";
   const keyHint = (ssid: string, psk: string) => isKey(psk) && (wpa3(authOf(ssid)) || refusedSsids.has(ssid)) ? KEY_HINT : "";
+  // The slot still holds the network shown, and its password was not
+  // changed since the page read it (another admin's fix must not be lost).
+  const slotExpect = (i: number, ssid: string, bssid: string): Record<string, unknown> => ({
+    [`ssid${i}`]: ssid, [`bssid${i}`]: bssid || null, ...(rev ? { [`psk${i}`]: "********" } : {}),
+  });
   async function savePsk(i: number, ssid: string, bssid: string) {
     const k = draftKey(i, ssid, bssid);
     const psk = fix[k] ?? "";
     // Only if the slot still holds the network shown here, checked by the
     // device as it writes: someone else may have replaced it meanwhile, and
     // their network keeps its password.
-    const saved = await save({ [`psk${i}`]: psk }, `New password for ${ssid} saved; connecting…`,
-      { [`ssid${i}`]: ssid, [`bssid${i}`]: bssid || null });
+    const saved = await save({ [`psk${i}`]: psk }, `New password for ${ssid} saved; connecting…`, slotExpect(i, ssid, bssid));
     // The draft is cleared only once saved, and only if nothing newer was typed meanwhile.
     if (saved) setFix((f) => { if (f[k] !== psk) return f; const o = { ...f }; delete o[k]; return o; });
   }
@@ -160,7 +171,7 @@ export function WifiPage() {
                     <td>{n.i + 1}</td>
                     <td>{n.ssid || <span class="muted">–</span>}{n.bssid && <div class="mono small muted">{n.bssid}</div>}</td>
                     <td>{n.ssid ? (n.psk ? "••••••••" : <span class="muted">open</span>) : ""}</td>
-                    <td>{n.ssid && <ConfirmButton ask={`Forget ${n.ssid}?`} target={`${n.i}\u0000${n.bssid}`} onConfirm={() => void save({ [`ssid${n.i}`]: null, [`psk${n.i}`]: null, [`bssid${n.i}`]: null }, `Forgot ${n.ssid}.`, { [`ssid${n.i}`]: n.ssid, [`bssid${n.i}`]: n.bssid || null })}>Forget</ConfirmButton>}</td>
+                    <td>{n.ssid && <ConfirmButton ask={`Forget ${n.ssid}?`} target={`${n.i}\u0000${n.bssid}`} onConfirm={() => void save({ [`ssid${n.i}`]: null, [`psk${n.i}`]: null, [`bssid${n.i}`]: null }, `Forgot ${n.ssid}.`, slotExpect(n.i, n.ssid, n.bssid))}>Forget</ConfirmButton>}</td>
                   </tr>
                   {n.ssid && refusedOf(n) && (
                     <tr>
