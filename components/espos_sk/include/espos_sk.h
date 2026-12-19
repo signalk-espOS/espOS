@@ -341,9 +341,11 @@ espos_sk_put_token_t espos_sk_put_defer(void);
  * The final answer to a deferred PUT: COMPLETED with status_code (200 when
  * the work is done) and an optional message. It goes out in the queue slot
  * kept for it; if it cannot be queued at once, espOS tries again itself.
- * ESP_ERR_NOT_FOUND when the request needs no answer any more (another
- * path failed, it expired, or its connection ended),
- * ESP_ERR_INVALID_STATE when this token was already answered. Any task.
+ * ESP_ERR_NOT_FOUND when the request needs no answer any more: it was
+ * answered (a token is spent once its answer is queued), another path
+ * failed, it expired, or its connection ended. ESP_ERR_INVALID_STATE when
+ * this token was answered but that answer is still waiting to be queued.
+ * Any task.
  */
 esp_err_t espos_sk_put_complete(espos_sk_put_token_t token, int status_code, const char *message);
 
