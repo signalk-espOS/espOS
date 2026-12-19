@@ -226,6 +226,10 @@ void espos_wifi_sm_event(espos_wifi_sm_t *sm, espos_wifi_event_t ev, const void 
 /* See `verifying`. Turning it on during a backoff starts the next attempt
  * at once, ending any portal hold. */
 void espos_wifi_sm_set_verifying(espos_wifi_sm_t *sm, bool verifying);
+/* Forgets a portal departure once its idle window is over. Call it every
+ * few seconds: a stamp kept through a long connection would read as recent
+ * once the 32-bit clock wraps (49 days), and hold a later retry. */
+void espos_wifi_sm_expire_idle(espos_wifi_sm_t *sm);
 const espos_wifi_sm_status_t *espos_wifi_sm_status(const espos_wifi_sm_t *sm);
 /* Remaining backoff in ms (0 if not in BACKOFF). */
 uint32_t espos_wifi_sm_backoff_remaining_ms(const espos_wifi_sm_t *sm);

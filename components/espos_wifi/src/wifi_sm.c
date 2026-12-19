@@ -480,13 +480,25 @@ static void arm_hold(espos_wifi_sm_t *sm)
     arm(sm, left > 0 ? (uint32_t)left : 1, false);
 }
 
+/* A departure whose idle window is over is forgotten, before the 32-bit
+ * clock can wrap back into it. */
+static void expire_idle(espos_wifi_sm_t *sm, uint32_t t)
+{
+    if (sm->portal_idle_since_ms && (uint32_t)(t - sm->portal_idle_since_ms) >= ESPOS_WIFI_PORTAL_IDLE_MS) {
+        sm->portal_idle_since_ms = 0;
+    }
+}
+
+void espos_wifi_sm_expire_idle(espos_wifi_sm_t *sm)
+{
+    expire_idle(sm, now(sm));
+}
+
 /* The backoff is over: the next attempt, unless the portal is in use. */
 static void backoff_over(espos_wifi_sm_t *sm)
 {
     uint32_t t = now(sm);
-    if (sm->portal_idle_since_ms && (uint32_t)(t - sm->portal_idle_since_ms) >= ESPOS_WIFI_PORTAL_IDLE_MS) {
-        sm->portal_idle_since_ms = 0; /* the window is over: forgotten before the clock can wrap back into it */
-    }
+    expire_idle(sm, t);
     if (!sm->hold_released && portal_in_use(sm, t)) {
         if (!sm->st.portal_hold) {
             sm->st.portal_hold = true;
@@ -742,7 +754,6 @@ void espos_wifi_sm_event(espos_wifi_sm_t *sm, espos_wifi_event_t ev, const void 
             sm->st.round = 0;
             sm->st.attempt = 0;
             sm->st.reason = ESPOS_WIFI_REASON_NONE;
-            sm->portal_idle_since_ms = 0; /* see ESPOS_WIFI_EV_PORTAL_CLIENT */
             if (sm->st.net_index >= 0 && sm->st.net_index < 8) {
                 sm->st.refused_mask &= (uint8_t)~(1u << sm->st.net_index);
             }
@@ -830,10 +841,7 @@ void espos_wifi_sm_event(espos_wifi_sm_t *sm, espos_wifi_event_t ev, const void 
         {
             int was = sm->st.portal_clients;
             sm->st.portal_clients = sm->st.portal_active && arg ? *(const int *)arg : 0;
-            /* Not while connected: no retry is pending, and a stamp kept
-             * through a connection longer than the clock's 49-day wrap
-             * would read as recent at the next drop. */
-            if (was > 0 && sm->st.portal_clients == 0 && sm->st.state != ESPOS_WIFI_ST_CONNECTED) {
+            if (was > 0 && sm->st.portal_clients == 0) {
                 sm->portal_idle_since_ms = now(sm) ? now(sm) : 1;
             }
             /* Not for a late count from a stopped portal: its stop made the

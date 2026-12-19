@@ -412,6 +412,7 @@ static void stall_timer_cb(TimerHandle_t t)
     }
     lock();
     queue_stall_report_locked();
+    espos_wifi_sm_expire_idle(&s.sm);
     /* A queued scan behind a band scan that never reported back: band_running()
      * lets it go once that one is written off, and nothing else would ask. */
     queue_scan_locked();

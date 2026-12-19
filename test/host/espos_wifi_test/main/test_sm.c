@@ -1411,7 +1411,8 @@ TEST_CASE("a timing-only config write ends the hold too", "[wifi_sm][430]")
     TEST_ASSERT_EQUAL(connects + 1, F.connects);
 }
 
-TEST_CASE("a client that left during a connection holds no later retry", "[wifi_sm][430]")
+/* Connected to Boat with the portal forced up; a client came and went. */
+static void connected_client_left(void)
 {
     espos_wifi_cfg_t c = cfg_with("Boat", NULL);
     reset(&c);
@@ -1422,12 +1423,41 @@ TEST_CASE("a client that left during a connection holds no later retry", "[wifi_
     TEST_ASSERT_TRUE(ST()->portal_active);
     ev_clients(1);
     ev_clients(0);
+}
+
+/* The connection drops and the retries fail into a backoff. */
+static void drop_into_backoff(void)
+{
     ev_disconnected(201);
     for (int i = 0; i < 4 && ST()->state == ESPOS_WIFI_ST_CONNECTING; i++) {
         ev_disconnected(201);
     }
     TEST_ASSERT_EQUAL(ESPOS_WIFI_ST_BACKOFF, ST()->state);
     TEST_ASSERT_LESS_THAN_UINT32(ESPOS_WIFI_PORTAL_IDLE_MS, espos_wifi_sm_backoff_remaining_ms(&SM));
+}
+
+TEST_CASE("a client that left just before a drop still holds the retry", "[wifi_sm][430]")
+{
+    connected_client_left();
+    tick(5000);
+    espos_wifi_sm_expire_idle(&SM);
+    drop_into_backoff();
+    int connects = F.connects;
+    tick(espos_wifi_sm_backoff_remaining_ms(&SM));
+    TEST_ASSERT_TRUE(ST()->portal_hold);
+    TEST_ASSERT_EQUAL(connects, F.connects);
+}
+
+TEST_CASE("a departure long past holds no retry, even across a clock wrap", "[wifi_sm][430]")
+{
+    connected_client_left();
+    for (int i = 0; i < 7; i++) { /* the stall timer's 10 s tick */
+        tick(10000);
+        espos_wifi_sm_expire_idle(&SM);
+    }
+    /* Nearly a whole 32-bit cycle later the stamp would read as 10 s old. */
+    F.now += 0xFFFFFFFFu - 60000u;
+    drop_into_backoff();
     int connects = F.connects;
     tick(espos_wifi_sm_backoff_remaining_ms(&SM));
     TEST_ASSERT_FALSE(ST()->portal_hold);

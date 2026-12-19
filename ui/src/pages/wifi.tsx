@@ -34,7 +34,9 @@ export function WifiPage() {
   const link = useStore(linkStore);
   useEffect(() => {
     // The stream does not replay a result sent while it was down: ask for it.
-    if (link === "open" && scanning) void get<ScanDoc>("/wifi/scan").then((d) => scanStore.set(d), () => undefined);
+    if (link === "open" && scanning) {
+      void get<ScanDoc>("/wifi/scan").then((d) => scanStore.set(d), (e: unknown) => { setScanning(false); setMsg(errText(e)); });
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [link]);
 
@@ -66,9 +68,11 @@ export function WifiPage() {
   }
 
   const nets = SLOTS.map((i) => ({ i, ssid: (cfg?.[`ssid${i}`] as string) || "", psk: (cfg?.[`psk${i}`] as string) || "", bssid: (cfg?.[`bssid${i}`] as string) || "" }));
+  // As the firmware prints a pin: lower case, two digits an octet.
+  const macKey = (b: string) => (b ? b.split(":").map((o) => o.padStart(2, "0")).join(":").toLowerCase() : "");
   // The status may still describe the entry a newer config row replaced: match all of it.
   const refusedOf = (n: { i: number; ssid: string; bssid: string }) =>
-    (wifi?.refused ?? []).find((r) => r.slot === n.i && r.ssid === n.ssid && (r.bssid ?? "") === n.bssid.toLowerCase());
+    (wifi?.refused ?? []).find((r) => r.slot === n.i && r.ssid === n.ssid && (r.bssid ?? "") === macKey(n.bssid));
   const refusedSsids = new Set((wifi?.refused ?? []).map((r) => r.ssid));
   const draftKey = (i: number, ssid: string, bssid: string) => `${i}\u0000${ssid}\u0000${bssid}`;
   const authOf = (ssid: string) => scan?.results.find((r) => r.ssid === ssid)?.auth;

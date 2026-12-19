@@ -722,8 +722,12 @@ export function createMock(opts: MockOptions): Mock {
         const want = v === null ? (p?.default ?? null) : v;
         const have = before[ns]?.[k];
         // A float key holds a 32-bit float on the device: compared at that precision.
+        // A blob holds bytes: "Zg" and "Zg==" are the same one.
+        const bytes = (s: string) => atob(s.replace(/=+$/, ""));
         const same = p?.type === "number" && typeof want === "number" && typeof have === "number"
-          ? Math.fround(want) === Math.fround(have) : JSON.stringify(have) === JSON.stringify(want);
+          ? Math.fround(want) === Math.fround(have)
+          : p?.["x-espos-type"] === "blob" && typeof want === "string" && typeof have === "string"
+            ? bytes(want) === bytes(have) : JSON.stringify(have) === JSON.stringify(want);
         if (!same) return err(409, "conflict", "has changed", { path: `${ns}.${k}` });
       }
       const saved = JSON.stringify(stored);
