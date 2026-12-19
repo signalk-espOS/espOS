@@ -324,7 +324,8 @@ typedef uint32_t espos_sk_put_token_t;
  *
  * After a successful defer the handler must return ESPOS_SK_PUT_PENDING;
  * any other result is logged and not sent, since the worker answers. An
- * answer not given within 65 s is given up (the server has stopped
+ * answer not given within about 65 s (counted from the stream's last
+ * tick before the defer) is given up (the server has stopped
  * waiting), as is every one owed when the connection ends.
  *
  * 0 outside a handler, on any other task, when another path of the same

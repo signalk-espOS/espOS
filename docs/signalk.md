@@ -449,7 +449,7 @@ task doing the work, and return `ESPOS_SK_PUT_PENDING`. That task calls
 `espos_sk_put_complete(token, 200, NULL)` when the change has happened, or
 a 4xx/5xx code when it could not. The answer has a queue slot kept for it,
 and espOS retries it if it cannot be queued at once. A token outlives
-nothing it should not: after 65 s, a reconnect, or a failure on another
+nothing it should not: after about 65 s, a reconnect, or a failure on another
 path of the same request, completing it returns `ESP_ERR_NOT_FOUND` and
 sends nothing. Answering 200 before the change happened tells the client
 it is in effect while it is not. When `espos_sk_put_defer()` returns 0,
