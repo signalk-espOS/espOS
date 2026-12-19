@@ -7,6 +7,7 @@
  * publishes SSE events. Driver specifics live in the port.
  */
 #include <inttypes.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -63,8 +64,10 @@ static struct {
     uint8_t net_slot[ESPOS_WIFI_MAX_NETWORKS];
     char cfg_rev[ESPOS_CONFIG_REVISION_LEN]; /* taken before the machine's credentials were read */
     /* A config reload the timer queue would not take: the stall tick asks
-     * again, or WiFi keeps old credentials and the refusal revision with them. */
-    volatile bool cfg_reload_owed;
+     * again, or WiFi keeps old credentials and the refusal revision with them.
+     * Only a failed request sets it and only the reload clears it: a request
+     * that succeeds must not cancel the debt of one that failed meanwhile. */
+    atomic_bool cfg_reload_owed;
     /* scan_running() wrote a scan off: the stall tick tells the page, which
      * otherwise waits for a wifi_scan event that never comes. */
     bool scan_lost;
@@ -414,7 +417,9 @@ static void drain(void);
 /* (Re)start the 150 ms window. Never waits: callers include the timer task. */
 static void request_cfg_reload(void)
 {
-    s.cfg_reload_owed = xTimerReset(s.cfg_debounce, 0) != pdPASS;
+    if (xTimerReset(s.cfg_debounce, 0) != pdPASS) {
+        atomic_store(&s.cfg_reload_owed, true);
+    }
 }
 
 static void stall_timer_cb(TimerHandle_t t)
@@ -423,7 +428,7 @@ static void stall_timer_cb(TimerHandle_t t)
     if (!s.lock || !s.sm_ready) {
         return;
     }
-    if (s.cfg_reload_owed && s.started && s.cfg_debounce) {
+    if (atomic_load(&s.cfg_reload_owed) && s.started && s.cfg_debounce) {
         request_cfg_reload();
     }
     lock();
@@ -778,6 +783,8 @@ static void cfg_debounce_cb(TimerHandle_t t)
     if (!s.started) {
         return;
     }
+    /* Cleared before the read, so a request refused from here on is owed again. */
+    atomic_store(&s.cfg_reload_owed, false);
     char old_ssid[33], old_psk[65];
     lock();
     strcpy(old_ssid, s.portal_ssid);
@@ -1383,6 +1390,19 @@ esp_err_t espos_wifi_start(void)
             return ESP_ERR_NO_MEM;
         }
     }
+    if (!s.stall.timer) {
+        s.stall.timer = xTimerCreate("wifi_stall", pdMS_TO_TICKS(STALL_TICK_MS), pdTRUE, NULL, stall_timer_cb);
+        if (!s.stall.timer) {
+            return ESP_ERR_NO_MEM;
+        }
+    }
+    /* Started before anything else, as the callback idles until the machine
+     * is ready: it is what retries every refused request, so without it a
+     * start would run with nothing to repair a lost reload or power limit. */
+    if (xTimerStart(s.stall.timer, pdMS_TO_TICKS(1000)) != pdPASS) {
+        ESP_LOGE(TAG, "espos_wifi_start: the timer queue refused the stall timer");
+        return ESP_ERR_TIMEOUT;
+    }
     esp_err_t err = s.drv->init();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "driver init failed: %s", esp_err_to_name(err));
@@ -1397,6 +1417,7 @@ esp_err_t espos_wifi_start(void)
      * pair the last start's refusals with this start's slots. */
     uint8_t slot[ESPOS_WIFI_MAX_NETWORKS] = { 0 };
     char rev[ESPOS_CONFIG_REVISION_LEN] = { 0 };
+    atomic_store(&s.cfg_reload_owed, false); /* a reload owed by the last run: this read below pays it */
     const uint64_t read_stamp = espos_config_write_stamp();
     (void)espos_config_revision(rev, sizeof(rev));
     load_cfg(&cfg, slot);
@@ -1435,12 +1456,6 @@ esp_err_t espos_wifi_start(void)
         ESP_LOGW(TAG, "restarted for " ESPOS_WIFI_STALL_KEY " before; not again until WiFi connects");
     }
     uint32_t stall_ms = load_stall_ms();
-    if (!s.stall.timer) {
-        s.stall.timer = xTimerCreate("wifi_stall", pdMS_TO_TICKS(STALL_TICK_MS), pdTRUE, NULL, stall_timer_cb);
-        if (!s.stall.timer) {
-            return ESP_ERR_NO_MEM;
-        }
-    }
     lock();
     espos_wifi_sm_init(&s.sm, &port, NULL, &cfg);
     memcpy(s.net_slot, slot, sizeof(s.net_slot));
@@ -1451,7 +1466,6 @@ esp_err_t espos_wifi_start(void)
     s.stall.suppressed = held_off;
     s.sm_ready = true;
     unlock();
-    xTimerStart(s.stall.timer, 0);
 
     if (!s.api_registered) {
         /* URI handlers and the SSE hook survive stop(); register once. */
