@@ -212,12 +212,19 @@ static void scanq_unpush(void)
 }
 
 /* *newer: another scan of the same owner is owed after this one. */
-static espos_wifi_scan_owner_t scanq_pop(uint32_t *tag, bool *newer)
+/* *late: nothing was owed, and this is the owner's own result after the one
+ * it got was its predecessor's (espos_wifi_scanq_late). */
+static espos_wifi_scan_owner_t scanq_pop(uint32_t *tag, bool *newer, bool *late)
 {
     uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
     taskENTER_CRITICAL(&s_scanq_mux);
     espos_wifi_scan_owner_t owner = espos_wifi_scanq_pop(&s_scanq, tag);
     *newer = owner != ESPOS_WIFI_SCAN_NONE && espos_wifi_scanq_has(&s_scanq, owner, now);
+    *late = false;
+    if (owner == ESPOS_WIFI_SCAN_NONE) {
+        owner = espos_wifi_scanq_late(&s_scanq, tag, now);
+        *late = owner != ESPOS_WIFI_SCAN_NONE;
+    }
     taskEXIT_CRITICAL(&s_scanq_mux);
     return owner;
 }
@@ -1116,8 +1123,14 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
     case WIFI_EVENT_SCAN_DONE: {
         const wifi_event_sta_scan_done_t *e = data;
         uint32_t tag = 0;
-        bool newer = false;
-        espos_wifi_scan_owner_t owner = scanq_pop(&tag, &newer);
+        bool newer = false, late = false;
+        espos_wifi_scan_owner_t owner = scanq_pop(&tag, &newer, &late);
+        if (late && (owner != ESPOS_WIFI_SCAN_WEB || (e && e->status != 0))) {
+            /* The band check has moved on by now, and a failure must not
+             * replace the list the web UI already got: only a survey helps. */
+            esp_wifi_clear_ap_list();
+            break;
+        }
 #if BAND_RETURN
         if (owner == ESPOS_WIFI_SCAN_BAND) {
             band_scan_done(e && e->status == 0, tag, newer);
@@ -1165,7 +1178,9 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
             read_failed = n != 0; /* out of memory for what the scan found */
         }
         if (read_failed) {
-            espos_wifi_scan_failed(); /* not an empty result: the last one stays */
+            if (!late) {
+                espos_wifi_scan_failed(); /* not an empty result: the last one stays */
+            }
         } else {
             espos_wifi_scan_done(out, count);
         }

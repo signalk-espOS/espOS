@@ -94,3 +94,50 @@ TEST_CASE("a full queue forgets its oldest scan", "[scanq]")
     }
     TEST_ASSERT_EQUAL(ESPOS_WIFI_SCAN_NONE, espos_wifi_scanq_pop(&q, NULL));
 }
+
+TEST_CASE("a result written off as lost but only late is given back to its owner", "[scanq]")
+{
+    espos_wifi_scanq_t q;
+    espos_wifi_scanq_reset(&q);
+    uint32_t tag = 0;
+    espos_wifi_scanq_push(&q, ESPOS_WIFI_SCAN_BAND, 3, 1000, BAND_LOST);
+    /* the band scan is written off when the web UI's starts */
+    espos_wifi_scanq_push(&q, ESPOS_WIFI_SCAN_WEB, 9, 1000 + BAND_LOST, WEB_LOST);
+    /* its late result takes the web UI's place ... */
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_SCAN_WEB, espos_wifi_scanq_pop(&q, &tag));
+    /* ... and the web UI's own then comes with nothing owed: it is the web UI's */
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_SCAN_NONE, espos_wifi_scanq_pop(&q, &tag));
+    tag = 0;
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_SCAN_WEB, espos_wifi_scanq_late(&q, &tag, 1000 + BAND_LOST + 50));
+    TEST_ASSERT_EQUAL_UINT32(9, tag);
+    /* once per entry written off */
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_SCAN_NONE, espos_wifi_scanq_late(&q, &tag, 1000 + BAND_LOST + 60));
+}
+
+TEST_CASE("a result that was lost after all gives no stray result an owner", "[scanq]")
+{
+    espos_wifi_scanq_t q;
+    espos_wifi_scanq_reset(&q);
+    espos_wifi_scanq_push(&q, ESPOS_WIFI_SCAN_BAND, 3, 1000, BAND_LOST);
+    espos_wifi_scanq_push(&q, ESPOS_WIFI_SCAN_WEB, 9, 1000 + BAND_LOST, WEB_LOST);
+    /* the band scan's result never comes; the web UI's comes in order */
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_SCAN_WEB, espos_wifi_scanq_pop(&q, NULL));
+    /* a SCAN_DONE no one started, past the web scan's own time, is nobody's */
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_SCAN_NONE, espos_wifi_scanq_pop(&q, NULL));
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_SCAN_NONE, espos_wifi_scanq_late(&q, NULL, 1000 + BAND_LOST + WEB_LOST));
+    /* and the credit is gone for good */
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_SCAN_NONE, espos_wifi_scanq_late(&q, NULL, 1000 + BAND_LOST + 1));
+}
+
+TEST_CASE("nothing is given back while scans are owed, or after a reset", "[scanq]")
+{
+    espos_wifi_scanq_t q;
+    espos_wifi_scanq_reset(&q);
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_SCAN_NONE, espos_wifi_scanq_late(&q, NULL, 1000 + BAND_LOST));
+    espos_wifi_scanq_push(&q, ESPOS_WIFI_SCAN_BAND, 1, 1000, BAND_LOST);
+    espos_wifi_scanq_push(&q, ESPOS_WIFI_SCAN_WEB, 2, 1000 + BAND_LOST, WEB_LOST);
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_SCAN_NONE, espos_wifi_scanq_late(&q, NULL, 1000 + BAND_LOST)); /* the web scan is owed */
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_SCAN_WEB, espos_wifi_scanq_pop(&q, NULL));
+    espos_wifi_scanq_reset(&q); /* the driver stopped: no late result can come */
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_SCAN_NONE, espos_wifi_scanq_late(&q, NULL, 1000 + BAND_LOST));
+}

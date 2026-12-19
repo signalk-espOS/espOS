@@ -13,7 +13,11 @@
  * Should a SCAN_DONE be lost after all, its entry would take the next scan's
  * result; so each entry counts as lost once owed longer than its lost_ms,
  * which the port sets just below the time after which espos_wifi stops
- * waiting for that scan and lets the other owner scan.
+ * waiting for that scan and lets the other owner scan. The event cannot say
+ * whether such a scan's result is lost or only late. If late, it takes the
+ * next owner's place and each later result goes one scan early; the last one
+ * then comes with nothing owed, and espos_wifi_scanq_late() gives it to the
+ * owner whose own it is, so that owner ends with its own survey.
  */
 
 #include "wifi_scanq.h"
@@ -31,11 +35,19 @@ static void drop(espos_wifi_scanq_t *q, uint8_t i)
     q->n--;
 }
 
+static void note_dropped(espos_wifi_scanq_t *q)
+{
+    if (q->dropped < ESPOS_WIFI_SCANQ_LEN) {
+        q->dropped++;
+    }
+}
+
 static void expire(espos_wifi_scanq_t *q, uint32_t now_ms)
 {
     for (uint8_t i = 0; i < q->n;) {
         if (now_ms - q->e[i].ms >= q->e[i].lost_ms) {
             drop(q, i);
+            note_dropped(q);
         } else {
             i++;
         }
@@ -48,6 +60,7 @@ void espos_wifi_scanq_push(espos_wifi_scanq_t *q, espos_wifi_scan_owner_t owner,
     expire(q, now_ms);
     if (q->n == ESPOS_WIFI_SCANQ_LEN) {
         drop(q, 0);
+        note_dropped(q);
     }
     q->e[q->n++] = (espos_wifi_scanq_entry_t) { .owner = (uint8_t)owner, .tag = tag, .ms = now_ms, .lost_ms = lost_ms };
 }
@@ -68,8 +81,31 @@ espos_wifi_scan_owner_t espos_wifi_scanq_pop(espos_wifi_scanq_t *q, uint32_t *ta
     if (tag) {
         *tag = q->e[0].tag;
     }
+    q->last_owner = q->e[0].owner;
+    q->last_tag = q->e[0].tag;
+    q->last_ms = q->e[0].ms;
+    q->last_lost_ms = q->e[0].lost_ms;
     drop(q, 0);
     return owner;
+}
+
+espos_wifi_scan_owner_t espos_wifi_scanq_late(espos_wifi_scanq_t *q, uint32_t *tag, uint32_t now_ms)
+{
+    if (q->n || !q->dropped || q->last_owner == ESPOS_WIFI_SCAN_NONE) {
+        return ESPOS_WIFI_SCAN_NONE;
+    }
+    /* The owner's own result comes within its own scan's time or not at
+     * all: past that, the dropped scan's result was lost after all, and a
+     * SCAN_DONE with nothing owed is nobody's. */
+    if (now_ms - q->last_ms >= q->last_lost_ms) {
+        q->dropped = 0;
+        return ESPOS_WIFI_SCAN_NONE;
+    }
+    q->dropped--;
+    if (tag) {
+        *tag = q->last_tag;
+    }
+    return (espos_wifi_scan_owner_t)q->last_owner;
 }
 
 bool espos_wifi_scanq_has(const espos_wifi_scanq_t *q, espos_wifi_scan_owner_t owner, uint32_t now_ms)
