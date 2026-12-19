@@ -25,7 +25,7 @@ export function WifiPage() {
   const [fix, setFix] = useState<Record<string, { psk: string; rev: string | null }>>({});
   // The draft being saved: not editable until the save is through, since the
   // revision its next text needs comes only with the refusal of this one.
-  const [savingFix, setSavingFix] = useState("");
+  const [savingFix, setSavingFix] = useState<ReadonlySet<string>>(new Set());
 
   // The revision comes with the config it was taken before: a write that
   // asks for a password unchanged since then is refused once it was changed.
@@ -108,14 +108,14 @@ export function WifiPage() {
     const k = draftKey(n);
     const psk = fix[k]?.psk ?? "";
     const r = fix[k]?.rev ?? null;
-    setSavingFix(k);
+    setSavingFix((p) => new Set(p).add(k));
     // Only if the slot still holds the network shown here, checked by the
     // device as it writes: someone else may have replaced it meanwhile, and
     // their network keeps its password.
     const res = await save({ [`psk${i}`]: psk }, `New password for ${ssid} saved; connecting…`, slotExpect(i, ssid, bssid, r), r);
     // The draft is cleared once saved, and after a conflict too: it was typed
     // for a password that is no longer there.
-    setSavingFix("");
+    setSavingFix((p) => { const o = new Set(p); o.delete(k); return o; });
     if (res !== "error") setFix((f) => { if (f[k]?.psk !== psk) return f; const o = { ...f }; delete o[k]; return o; });
   }
   const kind = wifi?.state === "connected" ? "ok" : wifi?.state === "backoff" || (wifi?.reason.code ?? 0) ? "bad" : "warn";
@@ -197,8 +197,8 @@ export function WifiPage() {
                       <td colSpan={3}>
                         <Msg kind="warn" text={refusedOf(n)?.key ? `${n.ssid} refused the saved key. ${KEY_HINT}` : `${n.ssid} refused the password. Enter the right one:`} />
                         <form class="row" autocomplete="off" onSubmit={(e) => { e.preventDefault(); void savePsk(n); }}>
-                          <input type="password" autocomplete="new-password" placeholder={`Password for ${n.ssid}`} value={fix[draftKey(n)]?.psk ?? ""} disabled={savingFix === draftKey(n)} onInput={(e) => typeFix(n, (e.target as HTMLInputElement).value)} />
-                          <button class="primary" type="submit" disabled={!fix[draftKey(n)]?.psk || savingFix === draftKey(n)}>Save &amp; connect</button>
+                          <input type="password" autocomplete="new-password" placeholder={`Password for ${n.ssid}`} value={fix[draftKey(n)]?.psk ?? ""} disabled={savingFix.has(draftKey(n))} onInput={(e) => typeFix(n, (e.target as HTMLInputElement).value)} />
+                          <button class="primary" type="submit" disabled={!fix[draftKey(n)]?.psk || savingFix.has(draftKey(n))}>Save &amp; connect</button>
                         </form>
                       </td>
                     </tr>

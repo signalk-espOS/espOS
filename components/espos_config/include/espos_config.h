@@ -337,8 +337,8 @@ typedef struct {
  * secret can only be expected unchanged: "_expect":{"_rev":"<revision>",
  * "wifi":{"psk0":"********"}} holds while psk0 has not changed since that
  * revision (espos_config_revision()); a write of the value already there is
- * no change, a change and back is two. A revision from another boot never
- * holds. A top-level "_rev", which GET /config?rev=1 adds, is ignored.
+ * no change, a change and back is two. A revision from another boot, or
+ * one later than the store's, never holds; any other is taken as given. A top-level "_rev", which GET /config?rev=1 adds, is ignored.
  * opts == NULL behaves as espos_config_import_json(..., false, ...).
  */
 esp_err_t espos_config_import_json_ex(const char *json, size_t json_len, const espos_config_import_opts_t *opts,

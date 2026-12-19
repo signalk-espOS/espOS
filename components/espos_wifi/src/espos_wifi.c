@@ -62,6 +62,9 @@ static struct {
     /* The config slot each of sm.cfg.nets came from (load_cfg). */
     uint8_t net_slot[ESPOS_WIFI_MAX_NETWORKS];
     char cfg_rev[ESPOS_CONFIG_REVISION_LEN]; /* taken before the machine's credentials were read */
+    /* A config reload the timer queue would not take: the stall tick asks
+     * again, or WiFi keeps old credentials and the refusal revision with them. */
+    volatile bool cfg_reload_owed;
     /* scan_running() wrote a scan off: the stall tick tells the page, which
      * otherwise waits for a wifi_scan event that never comes. */
     bool scan_lost;
@@ -408,11 +411,20 @@ static void on_status_changed(void *ctx)
 
 static void drain(void);
 
+/* (Re)start the 150 ms window. Never waits: callers include the timer task. */
+static void request_cfg_reload(void)
+{
+    s.cfg_reload_owed = xTimerReset(s.cfg_debounce, 0) != pdPASS;
+}
+
 static void stall_timer_cb(TimerHandle_t t)
 {
     (void)t;
     if (!s.lock || !s.sm_ready) {
         return;
+    }
+    if (s.cfg_reload_owed && s.started && s.cfg_debounce) {
+        request_cfg_reload();
     }
     lock();
     queue_stall_report_locked();
@@ -821,7 +833,7 @@ static void on_config_change(const char *ns, const char *key, void *arg)
     if (strcmp(ns, ESPOS_CFG_NS_WIFI) != 0 || !s.started || !s.cfg_debounce) {
         return;
     }
-    xTimerReset(s.cfg_debounce, 0); /* (re)start the 150 ms window */
+    request_cfg_reload();
 }
 
 /* -------------------------------------------------------------- status */
@@ -1453,7 +1465,7 @@ esp_err_t espos_wifi_start(void)
      * read again, or the machine runs on it with an older revision than
      * its credentials, and a repair bound to that refusal could never hold. */
     if (espos_config_write_stamp() != read_stamp) {
-        xTimerReset(s.cfg_debounce, 0);
+        request_cfg_reload();
     }
     /* Subscribed before the first reading is taken, not after: a link coming
      * up in between would otherwise be delivered to nobody and the seeded
