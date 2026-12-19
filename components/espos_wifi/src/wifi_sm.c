@@ -97,13 +97,11 @@ static void end_hold(espos_wifi_sm_t *sm)
     sm->portal_hold_since_ms = 0;
 }
 
-/* The portal stopped, whoever stopped it: nobody is left to wait for, so a
- * held attempt is due now. Callers re-arm for state_due_ms, and it goes on
- * the next timer fire. The hold ends here too: a client event already on its
- * way must not find it set and push the attempt back out (arm_hold). */
-static bool portal_gone(espos_wifi_sm_t *sm)
+/* A held attempt is due now. Callers re-arm for state_due_ms, and it goes on
+ * the next timer fire. hold_released: a client event already on its way must
+ * not find the hold set and push the attempt back out (arm_hold). */
+static bool release_hold(espos_wifi_sm_t *sm)
 {
-    sm->portal_idle_since_ms = 0;
     if (!sm->st.portal_hold) {
         return false;
     }
@@ -112,6 +110,13 @@ static bool portal_gone(espos_wifi_sm_t *sm)
     sm->st.backoff_until_ms = now(sm);
     sm->state_due_ms = sm->st.backoff_until_ms ? sm->st.backoff_until_ms : 1;
     return true;
+}
+
+/* The portal stopped, whoever stopped it: nobody is left to wait for. */
+static bool portal_gone(espos_wifi_sm_t *sm)
+{
+    sm->portal_idle_since_ms = 0;
+    return release_hold(sm);
 }
 
 static void portal_down(espos_wifi_sm_t *sm)
@@ -333,7 +338,10 @@ static void start_attempt(espos_wifi_sm_t *sm)
 static void attempt_failed(espos_wifi_sm_t *sm, int reason, bool held)
 {
     bool auth = espos_wifi_reason_is_auth(reason);
-    if (auth && sm->st.net_index >= 0 && (size_t)sm->st.net_index < sm->cfg.net_count &&
+    /* Only while associating: once associated (DHCP included), the key got
+     * through, and a rekey that fails later says nothing about it. */
+    bool before_assoc = sm->st.state == ESPOS_WIFI_ST_CONNECTING;
+    if (auth && before_assoc && sm->st.net_index >= 0 && (size_t)sm->st.net_index < sm->cfg.net_count &&
         espos_wifi_psk_is_key(sm->cfg.nets[sm->st.net_index].psk)) {
         /* "Wrong password" would send the user looking for a typo in a key
          * that WPA2 takes: say what the key cannot do instead. */
@@ -341,9 +349,7 @@ static void attempt_failed(espos_wifi_sm_t *sm, int reason, bool held)
     }
     sm->st.reason = reason;
     sm->connect_in_flight = false;
-    /* Not for a drop from a connection, which the password got through: a
-     * rekey that times out there says nothing about it. */
-    if (auth && sm->st.state != ESPOS_WIFI_ST_CONNECTED && sm->st.net_index >= 0 && sm->st.net_index < 8) {
+    if (auth && before_assoc && sm->st.net_index >= 0 && sm->st.net_index < 8) {
         sm->st.refused_mask |= (uint8_t)(1u << sm->st.net_index);
     }
     if (sm->st.state == ESPOS_WIFI_ST_CONNECTED) {
@@ -353,7 +359,7 @@ static void attempt_failed(espos_wifi_sm_t *sm, int reason, bool held)
         start_attempt(sm);
         return;
     }
-    if (!auth) {
+    if (!auth || !before_assoc) {
         sm->round_not_auth = true;
     }
     int next = sm->st.net_index + 1;
@@ -630,7 +636,10 @@ void espos_wifi_sm_event(espos_wifi_sm_t *sm, espos_wifi_event_t ev, const void 
                 if (sm->st.state == ESPOS_WIFI_ST_UNCONFIGURED || sm->st.state == ESPOS_WIFI_ST_DISABLED) {
                     arm_portal_only(sm);
                 } else if (held) {
-                    rearm_state(sm); /* a portal the change took down ended the hold */
+                    /* A config write ends the wait, whatever it changed. */
+                    sm->portal_idle_since_ms = 0;
+                    release_hold(sm);
+                    rearm_state(sm);
                 }
                 notify(sm);
             }
@@ -679,6 +688,7 @@ void espos_wifi_sm_event(espos_wifi_sm_t *sm, espos_wifi_event_t ev, const void 
         }
         (void)was_enabled;
         sm->st.reason = ESPOS_WIFI_REASON_CONFIG_CHANGE;
+        sm->portal_idle_since_ms = 0;
         sm->round_not_auth = false;
         sm->st.round = 0;
         sm->st.attempt = 0;
@@ -732,6 +742,7 @@ void espos_wifi_sm_event(espos_wifi_sm_t *sm, espos_wifi_event_t ev, const void 
             sm->st.round = 0;
             sm->st.attempt = 0;
             sm->st.reason = ESPOS_WIFI_REASON_NONE;
+            sm->portal_idle_since_ms = 0; /* see ESPOS_WIFI_EV_PORTAL_CLIENT */
             if (sm->st.net_index >= 0 && sm->st.net_index < 8) {
                 sm->st.refused_mask &= (uint8_t)~(1u << sm->st.net_index);
             }
@@ -819,7 +830,10 @@ void espos_wifi_sm_event(espos_wifi_sm_t *sm, espos_wifi_event_t ev, const void 
         {
             int was = sm->st.portal_clients;
             sm->st.portal_clients = sm->st.portal_active && arg ? *(const int *)arg : 0;
-            if (was > 0 && sm->st.portal_clients == 0) {
+            /* Not while connected: no retry is pending, and a stamp kept
+             * through a connection longer than the clock's 49-day wrap
+             * would read as recent at the next drop. */
+            if (was > 0 && sm->st.portal_clients == 0 && sm->st.state != ESPOS_WIFI_ST_CONNECTED) {
                 sm->portal_idle_since_ms = now(sm) ? now(sm) : 1;
             }
             /* Not for a late count from a stopped portal: its stop made the

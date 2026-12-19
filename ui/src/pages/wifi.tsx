@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { Fragment } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { ApiFailure, get, put, post, useStore, wifiStore, scanStore, errText, type ScanDoc, type ConfigDoc, type PutResult } from "../api";
+import { ApiFailure, get, put, post, useStore, wifiStore, scanStore, linkStore, errText, type ScanDoc, type ConfigDoc, type PutResult } from "../api";
 import { Badge, ConfirmButton, Row, Msg, hrefFor, navigate } from "../app";
 
 const SLOTS = [0, 1, 2, 3] as const;
@@ -31,6 +31,12 @@ export function WifiPage() {
     // Only a new scan document ends the wait, not a change of `scanning`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scan]);
+  const link = useStore(linkStore);
+  useEffect(() => {
+    // The stream does not replay a result sent while it was down: ask for it.
+    if (link === "open" && scanning) void get<ScanDoc>("/wifi/scan").then((d) => scanStore.set(d), () => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [link]);
 
   async function doScan() {
     setScanning(true); setMsg("");

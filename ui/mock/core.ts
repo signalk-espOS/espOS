@@ -578,8 +578,10 @@ export function createMock(opts: MockOptions): Mock {
     if (p.pattern && typeof v === "string" && !new RegExp(p.pattern).test(v)) return `does not match ${p.pattern}`;
     if (p["x-espos-type"] === "blob" && typeof v === "string") {
       // The device decodes the base64 and checks its size.
-      if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(v)) return "invalid base64";
-      const bytes = (v.length / 4) * 3 - (v.endsWith("==") ? 2 : v.endsWith("=") ? 1 : 0);
+      // Like b64.c: padding optional, only a length of 1 mod 4 impossible.
+      const body = v.replace(/=+$/, "");
+      if (!/^[A-Za-z0-9+/]*$/.test(body) || body.length % 4 === 1) return "invalid base64";
+      const bytes = Math.floor((body.length * 6) / 8);
       const max = p["x-espos-maxBytes"];
       if (max !== undefined && bytes > max) return `longer than ${max} bytes`;
     }

@@ -1361,7 +1361,10 @@ esp_err_t espos_wifi_start(void)
      * so it is logged inside and never fails the start. */
     (void)espos_wifi_hosted_watchdog_start();
     espos_wifi_cfg_t cfg;
-    load_cfg(&cfg, s.net_slot); /* before the machine exists: nothing reads it yet */
+    /* Published with the machine below: a status read in between must not
+     * pair the last start's refusals with this start's slots. */
+    uint8_t slot[ESPOS_WIFI_MAX_NETWORKS] = { 0 };
+    load_cfg(&cfg, slot);
     if (s.drv->set_ps) {
         char ps[8] = "none";
         espos_config_get_str(ESPOS_CFG_NS_WIFI, ESPOS_CFG_WIFI_PS_MODE, ps, sizeof(ps), NULL);
@@ -1405,6 +1408,7 @@ esp_err_t espos_wifi_start(void)
     }
     lock();
     espos_wifi_sm_init(&s.sm, &port, NULL, &cfg);
+    memcpy(s.net_slot, slot, sizeof(s.net_slot));
     s.sm.verifying = s.verifying;
     espos_wifi_stall_reset(&s.stall.tracker);
     s.stall.ms = stall_ms;

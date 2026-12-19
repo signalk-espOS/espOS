@@ -84,6 +84,8 @@ void test("a write with _expect goes through only while the precondition holds",
     assert.equal((JSON.parse(cfg.body) as { wifi: { ssid1: string } }).wifi.ssid1, "Other");
     assert.equal((await put({ _expect: { wifi: { psk1: "guess" } } }, "?mode=fit")).status, 400);
     assert.equal((await put({ _expect: { app: { cal_table: "###" } } }, "?mode=fit")).status, 400);
+    assert.equal((await put({ app: { cal_table: "Zg" } })).status, 200);
+    assert.equal((await put({ app: { cal_table: "Zg8=x" } })).status, 400);
     assert.equal((await put({ app: { scale: 0.3 } })).status, 200);
     assert.equal((await put({ _expect: { app: { scale: 0.30000000000000004 } } })).status, 200);
   } finally {
