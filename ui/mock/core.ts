@@ -676,8 +676,23 @@ export function createMock(opts: MockOptions): Mock {
       const dry = dryRaw === "1" || dryRaw === "true";
       const problems: { path: string; message: string }[] = [];
       const plan: [string, string, unknown][] = [];
+      // _expect: preconditions, never skipped, never on a secret.
+      const expects: [string, string, unknown][] = [];
+      const ex = doc["_expect"];
+      if (ex !== undefined) {
+        if (!ex || typeof ex !== "object" || Array.isArray(ex)) problems.push({ path: "_expect", message: "expected object of namespaces" });
+        else for (const [ns, o] of Object.entries(ex)) {
+          if (!schema.properties[ns]) { problems.push({ path: `_expect.${ns}`, message: "unknown namespace" }); continue; }
+          if (!o || typeof o !== "object" || Array.isArray(o)) { problems.push({ path: `_expect.${ns}`, message: "expected object of keys" }); continue; }
+          for (const [k, v] of Object.entries(o)) {
+            const e = isSecret(ns, k) ? "a secret cannot be a precondition" : validate(ns, k, v);
+            if (e) problems.push({ path: `_expect.${ns}.${k}`, message: e }); else expects.push([ns, k, v]);
+          }
+        }
+      }
+      const forced = problems.length; // _expect problems refuse even in fit mode
       for (const [ns, o] of Object.entries(doc)) {
-        if (ns === "_meta") continue;
+        if (ns === "_meta" || ns === "_expect") continue;
         if (!schema.properties[ns]) { problems.push({ path: ns, message: "unknown namespace" }); continue; }
         if (!o || typeof o !== "object" || Array.isArray(o)) { problems.push({ path: ns, message: "expected object of keys" }); continue; }
         for (const [k, v] of Object.entries(o)) {
@@ -688,9 +703,13 @@ export function createMock(opts: MockOptions): Mock {
       const MAX_PROBLEMS = 64;
       const listed = problems.slice(0, MAX_PROBLEMS);
       const more = problems.length - listed.length;
-      if (!fit && problems.length) return err(400, "validation", problems[0]!.message, { path: problems[0]!.path, errors: listed, ...(more ? { errors_more: more } : {}) });
+      if ((!fit && problems.length) || forced) return err(400, "validation", problems[0]!.message, { path: problems[0]!.path, errors: listed, ...(more ? { errors_more: more } : {}) });
       const skippedDoc = { skipped: listed, ...(more ? { skipped_more: more } : {}) };
       const before = effective();
+      for (const [ns, k, v] of expects) {
+        const want = v === null ? (schema.properties[ns]?.properties[k]?.default ?? null) : v;
+        if (JSON.stringify(before[ns]?.[k]) !== JSON.stringify(want)) return err(409, "conflict", "has changed", { path: `${ns}.${k}` });
+      }
       const saved = JSON.stringify(stored);
       const changed = [];
       let restart = false;

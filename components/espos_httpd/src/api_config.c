@@ -121,6 +121,12 @@ static esp_err_t config_put(httpd_req_t *req)
         } else {
             err = espos_httpd_send_json(req, NULL, "{\"changed\":[],\"skipped\":[],\"restart_required\":false}");
         }
+    } else if (err == ESP_ERR_INVALID_VERSION) {
+        /* A "_expect" precondition no longer holds: another client changed
+         * the setting since this one read it, and nothing was written. */
+        ESP_LOGW(TAG, "config refused: %s %s", res.error_path, res.error_msg);
+        err = espos_httpd_send_json(req, "409 Conflict",
+                                    report ? report : "{\"error\":\"conflict\",\"path\":\"\",\"message\":\"has changed\"}");
     } else if (err == ESP_ERR_INVALID_ARG) {
         ESP_LOGW(TAG, "config rejected: %s: %s", res.error_path, res.error_msg);
         err = espos_httpd_send_json(req, "400 Bad Request",

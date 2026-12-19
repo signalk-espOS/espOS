@@ -406,6 +406,24 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(js["error"], "bad_request")
         req("PUT", "/api/v1/config", {"app": {"label": None}})
 
+    def test_05c_config_put_expect(self):
+        # A write that names what it read goes through only while that holds.
+        _, _, _, before = req("GET", "/api/v1/config?ns=app")
+        label = before["app"]["label"]
+        doc = {"_expect": {"app": {"label": label}}, "app": {"label": "checked"}}
+        st, _, _, js = req("PUT", "/api/v1/config", doc)
+        self.assertEqual(st, 200, js)
+        self.assertEqual(js["changed"], ["app.label"])
+        st, _, _, js = req("PUT", "/api/v1/config?mode=fit", doc)
+        self.assertEqual(st, 409, js)
+        self.assertEqual(js, {"error": "conflict", "path": "app.label", "message": "has changed"})
+        _, _, _, after = req("GET", "/api/v1/config?ns=app")
+        self.assertEqual(after["app"]["label"], "checked")
+        st, _, _, js = req("PUT", "/api/v1/config?mode=fit", {"_expect": {"app": {"nope": 1}}})
+        self.assertEqual(st, 400, js)
+        self.assertEqual(js["path"], "_expect.app.nope")
+        req("PUT", "/api/v1/config", {"app": {"label": None}})
+
     def test_06_body_too_large(self):
         big = {"app": {"label": "x" * 5000}}
         st, _, _, js = req("PUT", "/api/v1/config", big)

@@ -71,6 +71,23 @@ void test("the development mock still writes", async () => {
   }
 });
 
+void test("a write with _expect goes through only while the precondition holds", async () => {
+  const mock = createMock({ schema });
+  try {
+    const put = (doc: unknown, q = "") => mock.handle({ method: "PUT", path: `/config${q}`, headers: json, body: JSON.stringify(doc) });
+    const ok = await put({ _expect: { wifi: { ssid1: null } }, wifi: { ssid1: "Other" } });
+    assert.equal(ok.status, 200);
+    const stale = await put({ _expect: { wifi: { ssid1: null } }, wifi: { ssid1: "Third" } });
+    assert.equal(stale.status, 409);
+    assert.deepEqual(JSON.parse(stale.body), { error: "conflict", message: "has changed", path: "wifi.ssid1" });
+    const cfg = await mock.handle({ method: "GET", path: "/config?ns=wifi", headers: {}, body: "" });
+    assert.equal((JSON.parse(cfg.body) as { wifi: { ssid1: string } }).wifi.ssid1, "Other");
+    assert.equal((await put({ _expect: { wifi: { psk1: "guess" } } }, "?mode=fit")).status, 400);
+  } finally {
+    mock.close();
+  }
+});
+
 void test("an import previews, then applies what fits and lists the rest", async () => {
   const mock = createMock({ schema });
   try {

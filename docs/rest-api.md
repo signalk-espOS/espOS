@@ -139,11 +139,24 @@ Body: same shape as `GET`, **partial documents allowed**. Semantics:
 | secret key set to `"********"`   | untouched                                 |
 | unknown namespace or key         | `400`, nothing written                    |
 | top-level `_meta`                | ignored (the web UI's export puts the firmware it came from there) |
+| top-level `_expect`              | preconditions, see below                   |
 
 The whole document is validated first; on any validation error **nothing is
 written**. (A storage failure while applying an already-validated document
 is reported as `500 write_failed`; keys before the failing one may have been
 written.)
+
+`_expect` has the document's shape and names the values the client read
+before it wrote, `null` for the default:
+`{"_expect": {"wifi": {"ssid1": "Boat", "bssid1": null}}, "wifi": {"psk1": "…"}}`.
+Each key's current value must still be that, checked under the same lock
+as the write; otherwise nothing is written and the answer is `409`
+`{"error": "conflict", "path": "wifi.ssid1", "message": "has changed"}`
+(a dry run answers the same). An unknown namespace or key, a value of the
+wrong type or a secret key in `_expect` is `400` in every mode: a
+precondition is never skipped, and one on a secret would let a client
+guess the secret. The web UI's password repair uses it, so it cannot
+write over a network another session has put in that slot meanwhile.
 
 Query:
 

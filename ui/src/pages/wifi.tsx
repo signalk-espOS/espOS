@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { Fragment } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { get, put, post, useStore, wifiStore, scanStore, errText, type ScanDoc, type ConfigDoc, type PutResult } from "../api";
+import { ApiFailure, get, put, post, useStore, wifiStore, scanStore, errText, type ScanDoc, type ConfigDoc, type PutResult } from "../api";
 import { Badge, ConfirmButton, Row, Msg, hrefFor, navigate } from "../app";
 
 const SLOTS = [0, 1, 2, 3] as const;
@@ -37,14 +37,20 @@ export function WifiPage() {
     try { await post("/wifi/scan"); } catch (e) { setScanning(false); setMsg(errText(e)); }
     // A queued scan ("status": "queued") stays "Scanning…" until its result comes.
   }
-  async function save(patch: Record<string, unknown>, done: string): Promise<boolean> {
+  async function save(patch: Record<string, unknown>, done: string, expect?: Record<string, unknown>): Promise<boolean> {
     setMsg(""); setOk("");
     try {
-      const r = await put<PutResult>("/config", { wifi: patch });
+      const r = await put<PutResult>("/config", expect ? { wifi: patch, _expect: { wifi: expect } } : { wifi: patch });
       setOk(r.changed.length ? done : "No change.");
       await load();
       return true;
-    } catch (e) { setMsg(errText(e)); return false; }
+    } catch (e) {
+      if (e instanceof ApiFailure && e.status === 409) {
+        setMsg("This network was changed elsewhere since the page loaded; nothing was saved.");
+        await load();
+      } else setMsg(errText(e));
+      return false;
+    }
   }
   function submitJoin(e: Event) {
     e.preventDefault();
@@ -63,19 +69,12 @@ export function WifiPage() {
   async function savePsk(i: number, ssid: string, bssid: string) {
     const k = draftKey(i, ssid, bssid);
     const psk = fix[k] ?? "";
-    // The slot must still hold the network shown here: someone else may have
-    // replaced it since this page loaded, and their network keeps its password.
-    try {
-      const now = (await get<ConfigDoc>("/config?ns=wifi"))["wifi"] ?? {};
-      if ((now[`ssid${i}`] ?? "") !== ssid || ((now[`bssid${i}`] as string) || "") !== bssid) {
-        setCfg(now);
-        setMsg(`Slot ${i + 1} has changed since this page loaded; nothing was saved.`);
-        return;
-      }
-    } catch (e) { setMsg(errText(e)); return; }
-    // The whole network goes with it, BSSID pin included. The draft is
-    // cleared only once saved, and only if nothing newer was typed meanwhile.
-    const saved = await save({ [`ssid${i}`]: ssid, [`psk${i}`]: psk, [`bssid${i}`]: bssid || null }, `New password for ${ssid} saved; connecting…`);
+    // Only if the slot still holds the network shown here, checked by the
+    // device as it writes: someone else may have replaced it meanwhile, and
+    // their network keeps its password.
+    const saved = await save({ [`psk${i}`]: psk }, `New password for ${ssid} saved; connecting…`,
+      { [`ssid${i}`]: ssid, [`bssid${i}`]: bssid || null });
+    // The draft is cleared only once saved, and only if nothing newer was typed meanwhile.
     if (saved) setFix((f) => { if (f[k] !== psk) return f; const o = { ...f }; delete o[k]; return o; });
   }
   const kind = wifi?.state === "connected" ? "ok" : wifi?.state === "backoff" || (wifi?.reason.code ?? 0) ? "bad" : "warn";

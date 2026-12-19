@@ -1647,16 +1647,59 @@ esp_err_t espos_config_reset_ns(const char *ns)
 
 /* ------------------------------------------------------------- batch plan */
 
+/* Lock held. The plan's preconditions, all before any write, so a client
+ * that read a setting and acts on it cannot overwrite what another client
+ * put there since. */
+static esp_err_t check_expect_locked(const espos_config_plan_entry_t *plan, size_t n, size_t *conflict_idx)
+{
+    for (size_t i = 0; i < n; i++) {
+        if (!plan[i].expect) {
+            continue;
+        }
+        ns_state_t *nss = ns_state_for(plan[i].ns);
+        if (!nss || !nss->h) {
+            *conflict_idx = i; /* unregistered since validation: it does not hold */
+            return ESP_ERR_INVALID_VERSION;
+        }
+        espos_cfg_value_t def;
+        const espos_cfg_value_t *v = &plan[i].val;
+        if (plan[i].reset) {
+            def = default_value(plan[i].key);
+            v = &def;
+        }
+        bool eq = false;
+        esp_err_t e = value_equals_effective(nss->desc, plan[i].key, v, &eq);
+        if (e != ESP_OK) {
+            return e;
+        }
+        if (!eq) {
+            *conflict_idx = i;
+            return ESP_ERR_INVALID_VERSION;
+        }
+    }
+    return ESP_OK;
+}
+
 esp_err_t espos_config_apply_plan(const espos_config_plan_entry_t *plan, size_t n,
                                   size_t *changed_idx, size_t *changed_count,
-                                  bool *restart_required)
+                                  bool *restart_required, size_t *conflict_idx)
 {
     CHECK_INITED();
     esp_err_t err = ESP_OK;
     size_t nchanged = 0;
     bool restart = false;
+    *changed_count = 0;
+    *restart_required = false;
     cfg_lock();
+    esp_err_t pre = check_expect_locked(plan, n, conflict_idx);
+    if (pre != ESP_OK) {
+        cfg_unlock();
+        return pre;
+    }
     for (size_t i = 0; i < n; i++) {
+        if (plan[i].expect) {
+            continue;
+        }
         ns_state_t *nss = ns_state_for(plan[i].ns);
         bool c = false;
         /* A runtime namespace unregistered between validation and apply: the
@@ -1690,14 +1733,24 @@ esp_err_t espos_config_apply_plan(const espos_config_plan_entry_t *plan, size_t 
 
 esp_err_t espos_config_preview_plan(const espos_config_plan_entry_t *plan, size_t n,
                                     size_t *changed_idx, size_t *changed_count,
-                                    bool *restart_required)
+                                    bool *restart_required, size_t *conflict_idx)
 {
     CHECK_INITED();
     esp_err_t err = ESP_OK;
     size_t nchanged = 0;
     bool restart = false;
+    *changed_count = 0;
+    *restart_required = false;
     cfg_lock();
+    esp_err_t pre = check_expect_locked(plan, n, conflict_idx);
+    if (pre != ESP_OK) {
+        cfg_unlock();
+        return pre;
+    }
     for (size_t i = 0; i < n; i++) {
+        if (plan[i].expect) {
+            continue;
+        }
         ns_state_t *nss = ns_state_for(plan[i].ns);
         if (!nss || !nss->h) {
             /* Unregistered since validation: apply fails this entry, so the

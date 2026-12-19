@@ -284,6 +284,20 @@ static char *make_report(bool ok, bool dry_run, const espos_config_import_result
     return txt;
 }
 
+static char *make_conflict_report(const espos_config_import_result_t *r)
+{
+    cJSON *root = cJSON_CreateObject();
+    if (!root) {
+        return NULL;
+    }
+    bool built = cJSON_AddStringToObject(root, "error", "conflict") &&
+                 cJSON_AddStringToObject(root, "path", r->error_path) &&
+                 cJSON_AddStringToObject(root, "message", r->error_msg);
+    char *txt = built ? cJSON_PrintUnformatted(root) : NULL;
+    cJSON_Delete(root);
+    return txt;
+}
+
 /* Decode one JSON value into a plan entry. Blob bytes are malloc'ed into
  * *blob_store (caller frees). Returns false with msg on failure. */
 static bool decode_value(const espos_cfg_key_t *k, const cJSON *jv, espos_cfg_value_t *out,
@@ -380,11 +394,11 @@ static bool json_has_nul(const char *p, const char *end)
  * the earlier valid one with it. `pending` says plan[*nplan] holds the new
  * entry, which moves down with the rest. */
 static void drop_earlier(espos_config_plan_entry_t *plan, uint8_t **blobs, size_t *nplan, bool pending,
-                         const espos_cfg_ns_t *nd, const espos_cfg_key_t *kd)
+                         const espos_cfg_ns_t *nd, const espos_cfg_key_t *kd, bool expect)
 {
     size_t total = *nplan + (pending ? 1 : 0);
     for (size_t i = 0; i < *nplan; i++) {
-        if (plan[i].ns == nd && plan[i].key == kd) {
+        if (plan[i].ns == nd && plan[i].key == kd && plan[i].expect == expect) {
             free(blobs[i]);
             memmove(&plan[i], &plan[i + 1], (total - i - 1) * sizeof(*plan));
             memmove(&blobs[i], &blobs[i + 1], (total - i - 1) * sizeof(*blobs));
@@ -455,8 +469,12 @@ esp_err_t espos_config_import_json_ex(const char *json, size_t json_len, const e
 
     /* Upper bound on plan size: every JSON leaf. */
     for (cJSON *jns = root->child; jns; jns = jns->next) {
+        bool exp = jns->string && strcmp(jns->string, "_expect") == 0;
         for (cJSON *jk = jns->child; cJSON_IsObject(jns) && jk; jk = jk->next) {
             leaves++;
+            for (cJSON *jx = jk->child; exp && cJSON_IsObject(jk) && jx; jx = jx->next) {
+                leaves++;
+            }
         }
     }
     plan = calloc(leaves ? leaves : 1, sizeof(*plan));
@@ -487,6 +505,60 @@ esp_err_t espos_config_import_json_ex(const char *json, size_t json_len, const e
         if (strcmp(nsname, "_meta") == 0) {
             continue;
         }
+        if (strcmp(nsname, "_expect") == 0) {
+            /* Preconditions are never skipped, whatever the mode: one left
+             * out would let the write go through unchecked. */
+            if (!cJSON_IsObject(jns)) {
+                PROBLEM(false, nsname, NULL, "expected object of namespaces");
+                continue;
+            }
+            for (cJSON *jx = jns->child; jx; jx = jx->next) {
+                char xns[40];
+                snprintf(xns, sizeof(xns), "_expect.%s", jx->string ? jx->string : "");
+                const espos_cfg_ns_t *nd = espos_config_find_ns(jx->string ? jx->string : "");
+                if (!nd) {
+                    PROBLEM(false, xns, NULL, "unknown namespace");
+                    continue;
+                }
+                if (!cJSON_IsObject(jx)) {
+                    PROBLEM(false, xns, NULL, "expected object of keys");
+                    continue;
+                }
+                for (cJSON *jk = jx->child; jk; jk = jk->next) {
+                    const char *kname = jk->string ? jk->string : "";
+                    const espos_cfg_key_t *kd = espos_config_find_key(nd, kname);
+                    if (!kd) {
+                        PROBLEM(false, xns, kname, "unknown key");
+                        continue;
+                    }
+                    if (kd->flags & ESPOS_CFG_FLAG_SECRET) {
+                        /* An answer to "is it this?" would read the secret
+                         * out one guess at a time. */
+                        PROBLEM(false, xns, kname, "a secret cannot be a precondition");
+                        continue;
+                    }
+                    espos_config_plan_entry_t *e = &plan[nplan];
+                    if (cJSON_IsNull(jk)) {
+                        e->reset = true;
+                    } else {
+                        char msg[80];
+                        if (!decode_value(kd, jk, &e->val, &blobs[nplan], msg, sizeof(msg))) {
+                            free(blobs[nplan]);
+                            blobs[nplan] = NULL;
+                            memset(e, 0, sizeof(*e));
+                            PROBLEM(false, xns, kname, msg);
+                            continue;
+                        }
+                    }
+                    e->ns = nd;
+                    e->key = kd;
+                    e->expect = true;
+                    drop_earlier(plan, blobs, &nplan, true, nd, kd, true);
+                    nplan++;
+                }
+            }
+            continue;
+        }
         const espos_cfg_ns_t *nd = espos_config_find_ns(nsname);
         if (!nd) {
             PROBLEM(opts->ignore_unknown, nsname, NULL, "unknown namespace");
@@ -515,14 +587,14 @@ esp_err_t espos_config_import_json_ex(const char *json, size_t json_len, const e
             e->key = kd;
             if (cJSON_IsNull(jk)) {
                 e->reset = true;
-                drop_earlier(plan, blobs, &nplan, true, nd, kd);
+                drop_earlier(plan, blobs, &nplan, true, nd, kd, false);
                 nplan++;
                 continue;
             }
             if ((kd->flags & ESPOS_CFG_FLAG_SECRET) && cJSON_IsString(jk) && jk->valuestring &&
                 strcmp(jk->valuestring, ESPOS_CONFIG_SECRET_SENTINEL) == 0) {
                 memset(e, 0, sizeof(*e));
-                drop_earlier(plan, blobs, &nplan, false, nd, kd);
+                drop_earlier(plan, blobs, &nplan, false, nd, kd, false);
                 continue; /* redacted value echoed back: leave untouched */
             }
             char msg[80];
@@ -535,7 +607,7 @@ esp_err_t espos_config_import_json_ex(const char *json, size_t json_len, const e
                 PROBLEM(opts->skip_invalid, nsname, kname, msg);
                 continue;
             }
-            drop_earlier(plan, blobs, &nplan, true, nd, kd);
+            drop_earlier(plan, blobs, &nplan, true, nd, kd, false);
             nplan++;
         }
     }
@@ -550,11 +622,17 @@ esp_err_t espos_config_import_json_ex(const char *json, size_t json_len, const e
     {
         size_t nchanged = 0;
         bool restart = false;
-        err = opts->dry_run ? espos_config_preview_plan(plan, nplan, changed_idx, &nchanged, &restart)
-                            : espos_config_apply_plan(plan, nplan, changed_idx, &nchanged, &restart);
+        size_t conflict = 0;
+        err = opts->dry_run ? espos_config_preview_plan(plan, nplan, changed_idx, &nchanged, &restart, &conflict)
+                            : espos_config_apply_plan(plan, nplan, changed_idx, &nchanged, &restart, &conflict);
         result->changed = nchanged;
         result->restart_required = restart;
-        if (err != ESP_OK) {
+        if (err == ESP_ERR_INVALID_VERSION) {
+            set_error(result, plan[conflict].ns->name, plan[conflict].key->name, "has changed");
+            if (out_report_json) {
+                *out_report_json = make_conflict_report(result);
+            }
+        } else if (err != ESP_OK) {
             set_error(result, "", NULL, opts->dry_run ? "storage read failed" : "storage write failed");
             ESP_LOGE(TAG, "import: %s (%s)", opts->dry_run ? "dry run failed" : "partial write failure",
                      esp_err_to_name(err));

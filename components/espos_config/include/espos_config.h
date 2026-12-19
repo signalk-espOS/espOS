@@ -312,6 +312,13 @@ typedef struct {
  * where path and message repeat the first entry of errors (and result->error_*).
  * A top-level "_meta" member is ignored in every mode: the web UI writes the
  * firmware a file came from there, and no namespace name can start with "_".
+ * A top-level "_expect" member holds preconditions, shaped like the document
+ * ({"wifi":{"ssid0":"Boat","bssid0":null}}, null for the default): each key's
+ * current value must equal it, checked under the same lock as the write, or
+ * nothing is written and ESP_ERR_INVALID_VERSION comes back with the report
+ *   {"error":"conflict","path":"wifi.ssid0","message":"has changed"}.
+ * Its unknown keys refuse the document in every mode, and so does a secret
+ * key, which a precondition would let a client guess at.
  * opts == NULL behaves as espos_config_import_json(..., false, ...).
  */
 esp_err_t espos_config_import_json_ex(const char *json, size_t json_len, const espos_config_import_opts_t *opts,

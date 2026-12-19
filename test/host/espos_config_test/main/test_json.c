@@ -344,6 +344,65 @@ TEST_CASE("import dry run reports what would change and writes nothing", "[json]
     fixture_teardown(m);
 }
 
+TEST_CASE("import: _expect preconditions are checked before any write", "[json]")
+{
+    espos_config_mem_t *m = fixture_setup();
+    change_rec_t rec = { 0 };
+    TEST_ESP_OK(espos_config_subscribe(rec_cb, &rec));
+    TEST_ESP_OK(espos_config_set_str(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_NAME, "boat"));
+    rec.count = 0;
+    espos_config_import_result_t r;
+    char *rep = NULL;
+
+    /* Holds (count unset compares as its default via null): written. */
+    const char *ok = "{\"_expect\":{\"t1\":{\"name\":\"boat\",\"count\":null}},\"t1\":{\"name\":\"yacht\"}}";
+    TEST_ESP_OK(espos_config_import_json_ex(ok, strlen(ok), NULL, &r, &rep));
+    TEST_ASSERT_EQUAL(1, r.changed);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(rep, "\"changed\":[\"t1.name\"]"), rep);
+    free(rep);
+    rep = NULL;
+
+    /* No longer holds: nothing written, conflict named, in every mode. */
+    const char *stale = "{\"t1\":{\"name\":\"dinghy\",\"flag\":false},\"_expect\":{\"t1\":{\"name\":\"boat\"}}}";
+    const espos_config_import_opts_t fit = { .ignore_unknown = true, .skip_invalid = true };
+    const espos_config_import_opts_t dry = { .dry_run = true };
+    const espos_config_import_opts_t *modes[] = { NULL, &fit, &dry };
+    for (size_t i = 0; i < 3; i++) {
+        rec.count = 0;
+        TEST_ASSERT_EQUAL(ESP_ERR_INVALID_VERSION, espos_config_import_json_ex(stale, strlen(stale), modes[i], &r, &rep));
+        TEST_ASSERT_EQUAL_STRING("t1.name", r.error_path);
+        TEST_ASSERT_EQUAL_STRING_MESSAGE("{\"error\":\"conflict\",\"path\":\"t1.name\",\"message\":\"has changed\"}", rep, rep);
+        free(rep);
+        rep = NULL;
+        TEST_ASSERT_EQUAL(0, rec.count);
+        char buf[16];
+        TEST_ESP_OK(espos_config_get_str(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_NAME, buf, sizeof(buf), NULL));
+        TEST_ASSERT_EQUAL_STRING("yacht", buf);
+        TEST_ASSERT_FALSE(espos_config_is_set(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_FLAG));
+    }
+
+    /* A precondition is never skipped, and never on a secret. */
+    const char *bad[] = {
+        "{\"_expect\":{\"zzz\":{\"a\":1}}}",
+        "{\"_expect\":{\"t1\":{\"nope\":1}}}",
+        "{\"_expect\":{\"t1\":{\"count\":\"x\"}}}",
+        "{\"_expect\":{\"sec\":{\"password\":\"guess\"}}}",
+        "{\"_expect\":[1]}",
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        TEST_ASSERT_EQUAL_MESSAGE(ESP_ERR_INVALID_ARG, espos_config_import_json_ex(bad[i], strlen(bad[i]), &fit, &r, NULL),
+                                  bad[i]);
+        TEST_ASSERT_NOT_NULL_MESSAGE(strstr(r.error_path, "_expect"), r.error_path);
+    }
+
+    /* The same key as precondition and write: both kept. */
+    const char *both = "{\"_expect\":{\"t1\":{\"name\":\"yacht\"}},\"t1\":{\"name\":\"ketch\"}}";
+    TEST_ESP_OK(espos_config_import_json_ex(both, strlen(both), NULL, &r, NULL));
+    TEST_ASSERT_EQUAL(1, r.changed);
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_VERSION, espos_config_import_json_ex(both, strlen(both), NULL, &r, NULL));
+    fixture_teardown(m);
+}
+
 TEST_CASE("import caps the problem list and counts the rest", "[json]")
 {
     espos_config_mem_t *m = fixture_setup();
