@@ -117,8 +117,12 @@ const char *espos_board(void);
  * A binding generated from the headers records the value it was built
  * against and compares it with espos_abi_version() at run time.
  */
-#define ESPOS_ABI_VERSION 14
+#define ESPOS_ABI_VERSION 15
 /* History, so that a binding pinned to an older value can tell what moved:
+ *   15 a PUT handler that returns ESPOS_SK_PUT_PENDING without calling
+ *      espos_sk_put_defer() is answered COMPLETED 502 instead of PENDING
+ *      202, since nothing else held the requestId to answer with;
+ *      espos_sk_put_defer() and espos_sk_put_complete() are new.
  *   14 espos_httpd_auth_request_t gained host_foreign (sizeof), and
  *      espos_httpd_auth_verdict_t gained ESPOS_HTTPD_AUTH_FORBIDDEN_HOST
  *      and ESPOS_HTTPD_AUTH_UNAVAILABLE before its _MAX, so that a request
