@@ -1131,7 +1131,7 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         if (e && e->status != 0) {
             ESP_LOGW(TAG, "scan failed (status %" PRIu32 ")", (uint32_t)e->status);
             esp_wifi_clear_ap_list();
-            espos_wifi_scan_done(NULL, 0);
+            espos_wifi_scan_failed();
             break;
         }
         uint16_t n = 0;
@@ -1143,12 +1143,14 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         wifi_ap_record_t *recs = calloc(n ? n : 1, sizeof(wifi_ap_record_t));
         espos_wifi_scan_entry_t *out = calloc(n ? n : 1, sizeof(espos_wifi_scan_entry_t));
         size_t count = 0;
+        bool read_failed = false;
         if (recs && out && n) {
             uint16_t got = n;
             esp_err_t rec_err = esp_wifi_scan_get_ap_records(&got, recs); /* frees the driver list */
             if (rec_err != ESP_OK) {
                 esp_wifi_clear_ap_list(); /* which a failed read leaves */
                 got = 0;
+                read_failed = true;
             }
             for (uint16_t i = 0; i < got && count < n; i++) {
                 espos_wifi_scan_entry_t *o = &out[count++];
@@ -1160,8 +1162,13 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
             }
         } else {
             esp_wifi_clear_ap_list();
+            read_failed = n != 0; /* out of memory for what the scan found */
         }
-        espos_wifi_scan_done(out, count);
+        if (read_failed) {
+            espos_wifi_scan_failed(); /* not an empty result: the last one stays */
+        } else {
+            espos_wifi_scan_done(out, count);
+        }
         free(out);
         free(recs);
         break;

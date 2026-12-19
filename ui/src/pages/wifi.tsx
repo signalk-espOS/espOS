@@ -1,10 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Dirk Wahrheit
 // SPDX-License-Identifier: Apache-2.0
+import { Fragment } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { get, put, post, useStore, wifiStore, scanStore, errText, type ScanDoc, type ConfigDoc, type PutResult } from "../api";
-import { Badge, Row, Msg, hrefFor, navigate } from "../app";
+import { ApiFailure, get, put, post, useStore, wifiStore, scanStore, linkStore, errText, type ScanDoc, type ConfigDoc, type PutResult, type WifiStatus } from "../api";
+import { Badge, ConfirmButton, Row, Msg, hrefFor, navigate } from "../app";
 
 const SLOTS = [0, 1, 2, 3] as const;
+// 64 hex digits is the key itself, which WPA3 cannot use (espOS #430).
+const isKey = (psk: string) => /^[0-9a-fA-F]{64}$/.test(psk);
+const wpa3 = (auth: string | undefined) => auth === "wpa3" || auth === "wpa2/wpa3";
 
 export function WifiPage() {
   const wifi = useStore(wifiStore);
@@ -14,22 +18,62 @@ export function WifiPage() {
   const [ok, setOk] = useState("");
   const [scanning, setScanning] = useState(false);
   const [join, setJoin] = useState({ ssid: "", psk: "", slot: 0 });
+  // Drafts keyed by slot, SSID and BSSID pin: a slot that now holds another network
+  // must not show, or save, the password typed for the one before. Each keeps
+  // the revision of the refusal it was started for, so a password changed
+  // since is not overwritten, while other WiFi settings may change freely.
+  const [fix, setFix] = useState<Record<string, { psk: string; rev: string | null }>>({});
+  // The draft being saved: not editable until the save is through, since the
+  // revision its next text needs comes only with the refusal of this one.
+  const [savingFix, setSavingFix] = useState<ReadonlySet<string>>(new Set());
 
-  const load = () => get<ConfigDoc>("/config?ns=wifi").then((d) => setCfg(d["wifi"] ?? {}), (e: unknown) => setMsg(errText(e)));
+  // The revision comes with the config it was taken before: a write that
+  // asks for a password unchanged since then is refused once it was changed.
+  const [rev, setRev] = useState<string | null>(null);
+  const load = () => get<ConfigDoc>("/config?ns=wifi&rev=1").then((d) => {
+    const r = (d as Record<string, unknown>)["_rev"];
+    setRev(typeof r === "string" ? r : null);
+    setCfg(d["wifi"] ?? {});
+  }, (e: unknown) => setMsg(errText(e)));
   useEffect(() => { void load(); void get<ScanDoc>("/wifi/scan").then((d) => scanStore.set(d), () => undefined); }, []);
-  useEffect(() => { if (scan && !scan.scanning) setScanning(false); }, [scan]);
+  useEffect(() => {
+    if (!scan || scan.scanning) return;
+    if (scanning && scan.failed) setMsg("The scan did not finish. Try again.");
+    setScanning(false);
+    // Only a new scan document ends the wait, not a change of `scanning`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scan]);
+  const link = useStore(linkStore);
+  useEffect(() => {
+    // The stream does not replay a result sent while it was down: ask for it.
+    if (link === "open" && scanning) {
+      void get<ScanDoc>("/wifi/scan").then((d) => scanStore.set(d), (e: unknown) => { setScanning(false); setMsg(errText(e)); });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [link]);
 
   async function doScan() {
     setScanning(true); setMsg("");
     try { await post("/wifi/scan"); } catch (e) { setScanning(false); setMsg(errText(e)); }
+    // A queued scan ("status": "queued") stays "Scanning…" until its result comes.
   }
-  async function save(patch: Record<string, unknown>, done: string) {
+  async function save(patch: Record<string, unknown>, done: string, expect?: Record<string, unknown>, expRev?: string | null): Promise<"ok" | "conflict" | "error"> {
     setMsg(""); setOk("");
     try {
-      const r = await put<PutResult>("/config", { wifi: patch });
+      const r = await put<PutResult>("/config", expect ? { wifi: patch, _expect: { ...(expRev ? { _rev: expRev } : {}), wifi: expect } } : { wifi: patch });
       setOk(r.changed.length ? done : "No change.");
       await load();
-    } catch (e) { setMsg(errText(e)); }
+      return "ok";
+    } catch (e) {
+      if (e instanceof ApiFailure && e.status === 409) {
+        setMsg("This network was changed elsewhere since the page loaded; nothing was changed.");
+        // The refusal's revision comes with the status, which the stream may not have resent.
+        await Promise.all([load(), get<WifiStatus>("/wifi/status").then((d) => wifiStore.set(d), () => undefined)]);
+        return "conflict";
+      }
+      setMsg(errText(e));
+      return "error";
+    }
   }
   function submitJoin(e: Event) {
     e.preventDefault();
@@ -39,6 +83,42 @@ export function WifiPage() {
   }
 
   const nets = SLOTS.map((i) => ({ i, ssid: (cfg?.[`ssid${i}`] as string) || "", psk: (cfg?.[`psk${i}`] as string) || "", bssid: (cfg?.[`bssid${i}`] as string) || "" }));
+  // As the firmware prints a pin: lower case, two digits an octet.
+  const macKey = (b: string) => (b ? b.split(":").map((o) => o.padStart(2, "0")).join(":").toLowerCase() : "");
+  // The status may still describe the entry a newer config row replaced: match all of it.
+  const refusedOf = (n: { i: number; ssid: string; bssid: string }) =>
+    (wifi?.refused ?? []).find((r) => r.slot === n.i && r.ssid === n.ssid && (r.bssid ?? "") === macKey(n.bssid));
+  const refusedSsids = new Set((wifi?.refused ?? []).map((r) => r.ssid));
+  const draftKey = (n: { i: number; ssid: string; bssid: string }) => `${n.i}\u0000${n.ssid}\u0000${n.bssid}`;
+  function typeFix(n: { i: number; ssid: string; bssid: string }, psk: string) {
+    const k = draftKey(n);
+    // Unchanged since WiFi read the password it tried: not since the page's
+    // own read, which may already hold a newer one WiFi has not tried yet.
+    setFix((f) => ({ ...f, [k]: { psk, rev: f[k]?.rev ?? refusedOf(n)?.rev ?? rev } }));
+  }
+  const authOf = (ssid: string) => scan?.results.find((r) => r.ssid === ssid)?.auth;
+  const KEY_HINT = "This is the 64-digit key, not the password. WPA3 networks need the password itself.";
+  const keyHint = (ssid: string, psk: string) => isKey(psk) && (wpa3(authOf(ssid)) || refusedSsids.has(ssid)) ? KEY_HINT : "";
+  // The slot still holds the network shown, and its password was not
+  // changed since `r` (another admin's fix must not be lost).
+  const slotExpect = (i: number, ssid: string, bssid: string, r: string | null): Record<string, unknown> => ({
+    [`ssid${i}`]: ssid, [`bssid${i}`]: bssid || null, ...(r ? { [`psk${i}`]: "********" } : {}),
+  });
+  async function savePsk(n: { i: number; ssid: string; bssid: string }) {
+    const { i, ssid, bssid } = n;
+    const k = draftKey(n);
+    const psk = fix[k]?.psk ?? "";
+    const r = fix[k]?.rev ?? null;
+    setSavingFix((p) => new Set(p).add(k));
+    // Only if the slot still holds the network shown here, checked by the
+    // device as it writes: someone else may have replaced it meanwhile, and
+    // their network keeps its password.
+    const res = await save({ [`psk${i}`]: psk }, `New password for ${ssid} saved; connecting…`, slotExpect(i, ssid, bssid, r), r);
+    // The draft is cleared once saved, and after a conflict too: it was typed
+    // for a password that is no longer there.
+    setSavingFix((p) => { const o = new Set(p); o.delete(k); return o; });
+    if (res !== "error") setFix((f) => { if (f[k]?.psk !== psk) return f; const o = { ...f }; delete o[k]; return o; });
+  }
   const kind = wifi?.state === "connected" ? "ok" : wifi?.state === "backoff" || (wifi?.reason.code ?? 0) ? "bad" : "warn";
 
   return (
@@ -54,7 +134,7 @@ export function WifiPage() {
               {wifi.ip && <Row k="IP">{wifi.ip} <span class="muted">/ {wifi.netmask} via {wifi.gateway}</span></Row>}
               <Row k="Hostname">{wifi.hostname}</Row>
               <Row k="Last reason">{wifi.reason.code ? <span class="mono">{wifi.reason.text} [{wifi.reason.code}]</span> : <span class="muted">–</span>}</Row>
-              {wifi.backoff_ms !== undefined && <Row k="Retry in">{Math.ceil(wifi.backoff_ms / 1000)} s <span class="muted">(attempt {wifi.attempt})</span></Row>}
+              {wifi.backoff_ms !== undefined && <Row k="Retry in">{wifi.portal.hold ? "paused while the setup network is in use" : <>{Math.ceil(wifi.backoff_ms / 1000)} s <span class="muted">(attempt {wifi.attempt})</span></>}</Row>}
               <Row k="Counters">{wifi.connect_count ?? 0} connects · {wifi.disconnect_count ?? 0} disconnects</Row>
               <Row k="Setup portal">{wifi.portal.active ? <><Badge kind="warn">on</Badge> {wifi.portal.ssid}{wifi.portal.ip ? ` · ${wifi.portal.ip}` : ""}{wifi.portal.clients ? ` · ${wifi.portal.clients} client(s)` : ""}</> : <span class="muted">off</span>}</Row>
               <div class="row" style="margin-top:.5rem">
@@ -72,6 +152,7 @@ export function WifiPage() {
               <datalist id="ssids">{scan?.results.map((r) => <option key={r.bssid} value={r.ssid} />)}</datalist>
               <input type="password" placeholder="Password (empty = open)" value={join.psk} onInput={(e) => setJoin({ ...join, psk: (e.target as HTMLInputElement).value })} />
             </div>
+            <Msg kind="warn" text={keyHint(join.ssid, join.psk)} />
             <div class="row">
               <label>slot <select value={join.slot} onChange={(e) => setJoin({ ...join, slot: Number((e.target as HTMLSelectElement).value) })}>{SLOTS.map((i) => <option key={i} value={i}>{i + 1}{nets[i]?.ssid ? ` (${nets[i].ssid})` : " (free)"}</option>)}</select></label>
               <button class="primary" type="submit">Save &amp; connect</button>
@@ -104,12 +185,26 @@ export function WifiPage() {
             <thead><tr><th>#</th><th>SSID</th><th>Password</th><th></th></tr></thead>
             <tbody>
               {nets.map((n) => (
-                <tr key={n.i} class={wifi?.network_index === n.i && wifi.state === "connected" ? "sel" : ""}>
-                  <td>{n.i + 1}</td>
-                  <td>{n.ssid || <span class="muted">–</span>}{n.bssid && <div class="mono small muted">{n.bssid}</div>}</td>
-                  <td>{n.ssid ? (n.psk ? "••••••••" : <span class="muted">open</span>) : ""}</td>
-                  <td>{n.ssid && <button class="danger" onClick={() => { if (confirm(`Forget ${n.ssid}?`)) void save({ [`ssid${n.i}`]: null, [`psk${n.i}`]: null, [`bssid${n.i}`]: null }, `Forgot ${n.ssid}.`); }}>Forget</button>}</td>
-                </tr>
+                <Fragment key={n.i}>
+                  <tr class={wifi?.network_index === n.i && wifi.state === "connected" ? "sel" : ""}>
+                    <td>{n.i + 1}</td>
+                    <td>{n.ssid || <span class="muted">–</span>}{n.bssid && <div class="mono small muted">{n.bssid}</div>}</td>
+                    <td>{n.ssid ? (n.psk ? "••••••••" : <span class="muted">open</span>) : ""}</td>
+                    <td>{n.ssid && <ConfirmButton ask={`Forget ${n.ssid}?`} target={`${n.i}\u0000${n.bssid}\u0000${rev ?? ""}`} onConfirm={() => void save({ [`ssid${n.i}`]: null, [`psk${n.i}`]: null, [`bssid${n.i}`]: null }, `Forgot ${n.ssid}.`, slotExpect(n.i, n.ssid, n.bssid, rev), rev)}>Forget</ConfirmButton>}</td>
+                  </tr>
+                  {n.ssid && refusedOf(n) && (
+                    <tr>
+                      <td />
+                      <td colSpan={3}>
+                        <Msg kind="warn" text={refusedOf(n)?.key ? `${n.ssid} refused the saved key. ${KEY_HINT}` : `${n.ssid} refused the password. Enter the right one:`} />
+                        <form class="row" autocomplete="off" onSubmit={(e) => { e.preventDefault(); void savePsk(n); }}>
+                          <input type="password" autocomplete="new-password" placeholder={`Password for ${n.ssid}`} value={fix[draftKey(n)]?.psk ?? ""} disabled={savingFix.has(draftKey(n))} onInput={(e) => typeFix(n, (e.target as HTMLInputElement).value)} />
+                          <button class="primary" type="submit" disabled={!fix[draftKey(n)]?.psk || savingFix.has(draftKey(n))}>Save &amp; connect</button>
+                        </form>
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
               ))}
             </tbody>
           </table>

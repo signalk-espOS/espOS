@@ -45,7 +45,8 @@ static esp_err_t scan_post(httpd_req_t *req)
     }
     esp_err_t err = espos_wifi_scan_start();
     if (err == ESP_OK) {
-        return espos_httpd_send_json(req, "202 Accepted", "{\"status\":\"scanning\"}");
+        return espos_httpd_send_json(req, "202 Accepted",
+                                     espos_wifi_scan_queued() ? "{\"status\":\"queued\"}" : "{\"status\":\"scanning\"}");
     }
     if (err == ESP_ERR_INVALID_STATE) {
         return espos_httpd_send_error(req, "409 Conflict", "busy", "cannot scan right now (connecting?)");

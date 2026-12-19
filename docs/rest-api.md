@@ -125,7 +125,10 @@ object per NVS namespace:
 
 Query: `?ns=<namespace>` limits the response to that namespace
 (`404 unknown_namespace` if it does not exist or is longer than a namespace
-can be; `414 uri_too_long` for a query string ≥ 128 bytes).
+can be; `414 uri_too_long` for a query string ≥ 128 bytes). `?rev=1` adds a
+top-level `"_rev": "<boot>-<stamp>"`, the store's revision taken before the
+read, for `_expect` (below); a `PUT` ignores it, so the document goes back
+unchanged.
 
 ### `PUT /config` — M1 · protected
 
@@ -139,11 +142,36 @@ Body: same shape as `GET`, **partial documents allowed**. Semantics:
 | secret key set to `"********"`   | untouched                                 |
 | unknown namespace or key         | `400`, nothing written                    |
 | top-level `_meta`                | ignored (the web UI's export puts the firmware it came from there) |
+| top-level `_rev`                 | ignored (`GET /config?rev=1` adds it)      |
+| top-level `_expect`              | preconditions, see below                   |
 
 The whole document is validated first; on any validation error **nothing is
 written**. (A storage failure while applying an already-validated document
 is reported as `500 write_failed`; keys before the failing one may have been
 written.)
+
+`_expect` has the document's shape and names the values the client read
+before it wrote, `null` for the default:
+`{"_expect": {"wifi": {"ssid1": "Boat", "bssid1": null}}, "wifi": {"psk1": "…"}}`.
+Each key's current value must still be that, checked under the same lock
+as the write; otherwise nothing is written and the answer is `409`
+`{"error": "conflict", "path": "wifi.ssid1", "message": "has changed"}`
+(a dry run answers the same). An unknown namespace or key, a value of the
+wrong type or a value for a secret key in `_expect` is `400` in every mode: a
+precondition is never skipped, and one on a secret's value would let a client
+guess the secret. A secret can only be expected unchanged: with
+`"_expect": {"_rev": "<revision>", "wifi": {"psk1": "********"}}` the write
+goes through only if `psk1` has not changed since that revision. Saving the
+same password again is no change (it notifies nobody, so WiFi keeps the
+revision it reported); changing it and back is. A revision from before a reboot, or
+one later than the device's current one, is `409`; a revision is taken as
+the client gives it, so send the one read with the config, not a made-up one; `"********"` without `_rev` is
+`400`. Firmware older than `_expect` refuses it as an unknown
+namespace in strict mode but skips it with `mode=fit`, so send a
+conditional write in strict mode; the Config page's import does so for a
+file that has `_expect`, and never treats a fit-mode preview as the check. The web UI's password repair and Forget use it, so they cannot
+write over a network another session has put in that slot meanwhile, nor
+over a password it has changed there.
 
 Query:
 
@@ -160,7 +188,9 @@ Success `200`:
 {"changed": ["app.interval_ms", "httpd.port"], "skipped": [], "restart_required": true}
 ```
 `changed` lists keys whose *effective* value changed (writing the current
-value is not a change). `restart_required` is true if any changed key is
+value is not a change), and every secret written with a value other than
+its default, changed or not: otherwise a dry run would tell whether a guessed
+secret is the stored one. `restart_required` is true if any changed key is
 flagged `restart_required` in its descriptor. `skipped` lists what
 `mode=fit` left out, `{"path": "sk.scheme", "message": "not an allowed value"}`
 per entry; past 64 entries the rest are only counted, in `skipped_more`.
@@ -700,7 +730,12 @@ unix-millisecond value or `tz` is too long.
 The status document described in [wifi.md](wifi.md): `state` ∈
 `disabled unconfigured connecting obtaining_ip connected backoff`,
 `reason: {code, text}`, link/IP details, `backoff_ms` while backing off,
-counters, `portal: {active, ssid, force, ip?, clients?}`.
+counters, `refused: [{ssid, slot, bssid, key}]` (the networks whose password was refused,
+`slot` the `ssidN` they are saved in, `bssid` its pin in lower case or `""`, `key` when
+it is a 64-digit key, `rev` the config revision taken before the refused password was read;
+a page offers the repair only where slot, SSID and pin still match its config, and sends
+`_expect` with that `rev` so a password changed since is not overwritten),
+`portal: {active, ssid, force, hold, ip?, clients?}`.
 
 `portal.force` ∈ `auto up down` is what `espos_wifi_portal_open()` last asked
 for, so `active: false` with `force: "down"` is an application holding the
@@ -711,20 +746,25 @@ means the policy decides.
 
 ### `POST /wifi/scan` — M2 · protected
 
-Starts an asynchronous scan. `202 {"status": "scanning"}`; `409 busy` if
-the driver cannot scan right now, or while the station checks whether its
-5 GHz access point is back ([wifi.md](wifi.md#two-bands)), which takes
-about a tenth of a second, or a few seconds when it scans all of
-5 GHz (a check that never reports back stops blocking after 16 s): retry
-after a moment. Requires the JSON content type.
+Starts an asynchronous scan. `202 {"status": "scanning"}`, or `202
+{"status": "queued"}` while the radio is busy: with a connection attempt
+(whose own scan of every channel takes most of it), or with the station's
+check whether its 5 GHz access point is back
+([wifi.md](wifi.md#two-bands)). A queued scan starts as soon as the radio is
+free, and `GET /wifi/scan` shows `"scanning": true, "queued": true` until
+then. Requires the JSON content type.
 
 ### `GET /wifi/scan` — M2 · protected
 
 ```json
-{"scanning": false, "age_s": 3,
+{"scanning": false, "queued": false, "failed": false, "age_s": 3,
  "results": [{"ssid": "Boat", "bssid": "aa:bb:cc:dd:ee:ff", "rssi": -52, "channel": 6, "auth": "wpa2/wpa3"}]}
 ```
-`age_s` is `null` before the first scan. `auth` ∈ `open wep wpa wpa2
+`age_s` is `null` before the first scan. `failed` is true when the last
+scan asked for never produced a result (the driver refused it once the radio
+was free, reported it failed, or it was written off); `results` and `age_s`
+are then still the previous scan's, and a successful scan that found nothing
+is `"failed": false` with empty `results`. `auth` ∈ `open wep wpa wpa2
 wpa/wpa2 wpa2-enterprise wpa3 wpa2/wpa3 wapi owe other`. Results are cached;
 a `wifi_scan` SSE event carries the same document when a scan finishes.
 

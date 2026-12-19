@@ -71,6 +71,52 @@ void test("the development mock still writes", async () => {
   }
 });
 
+void test("a write with _expect goes through only while the precondition holds", async () => {
+  const mock = createMock({ schema });
+  try {
+    const put = (doc: unknown, q = "") => mock.handle({ method: "PUT", path: `/config${q}`, headers: json, body: JSON.stringify(doc) });
+    const ok = await put({ _expect: { wifi: { ssid1: null } }, wifi: { ssid1: "Other" } });
+    assert.equal(ok.status, 200);
+    const stale = await put({ _expect: { wifi: { ssid1: null } }, wifi: { ssid1: "Third" } });
+    assert.equal(stale.status, 409);
+    assert.deepEqual(JSON.parse(stale.body), { error: "conflict", message: "has changed", path: "wifi.ssid1" });
+    const cfg = await mock.handle({ method: "GET", path: "/config?ns=wifi", headers: {}, body: "" });
+    assert.equal((JSON.parse(cfg.body) as { wifi: { ssid1: string } }).wifi.ssid1, "Other");
+    assert.equal((await put({ _expect: { wifi: { psk1: "guess" } } }, "?mode=fit")).status, 400);
+    // A secret can be expected unchanged since a revision, and no other way.
+    assert.equal((await put({ _expect: { wifi: { psk1: "********" } } })).status, 400);
+    const read = await mock.handle({ method: "GET", path: "/config?ns=wifi&rev=1", headers: {}, body: "" });
+    const rev = (JSON.parse(read.body) as { _rev: string })._rev;
+    assert.match(rev, /^[0-9a-f]{8}-\d+$/);
+    const fix = { _expect: { _rev: rev, wifi: { psk1: "********" } }, wifi: { psk1: "fixed-pw" } };
+    assert.equal((await put(fix)).status, 200);
+    const again = await put(fix);
+    assert.equal(again.status, 409);
+    assert.deepEqual(JSON.parse(again.body), { error: "conflict", message: "has changed", path: "wifi.psk1" });
+    // Writing the same password again is no change: a revision taken before it holds.
+    const now = JSON.parse((await mock.handle({ method: "GET", path: "/config?ns=wifi&rev=1", headers: {}, body: "" })).body) as { _rev: string };
+    const same = await put({ wifi: { psk1: "fixed-pw" } });
+    assert.equal(same.status, 200);
+    assert.deepEqual((JSON.parse(same.body) as { changed: string[] }).changed, ["wifi.psk1"]);   // a guess is not told
+    assert.equal((await put({ _expect: { _rev: now._rev, wifi: { psk1: "********" } } })).status, 200);
+    const otherBoot = `${rev[0] === "0" ? "1" : "0"}${rev.slice(1)}`;
+    assert.equal((await put({ _expect: { _rev: otherBoot, wifi: { psk1: "********" } } })).status, 409);
+    // A factory reset counts as a write of every key.
+    const before = JSON.parse((await mock.handle({ method: "GET", path: "/config?ns=wifi&rev=1", headers: {}, body: "" })).body) as { _rev: string };
+    await mock.handle({ method: "POST", path: "/system/factory-reset", headers: json, body: "{}" });
+    assert.equal((await put({ _expect: { _rev: before._rev, wifi: { psk0: "********" } } })).status, 409);
+    assert.equal((await put({ _expect: { app: { cal_table: "###" } } }, "?mode=fit")).status, 400);
+    assert.equal((await put({ app: { cal_table: "Zg" } })).status, 200);
+    assert.equal((await put({ _expect: { app: { cal_table: "Zg==" } } })).status, 200);
+    assert.equal((await put({ _expect: { app: { cal_table: "Zw==" } } })).status, 409);
+    assert.equal((await put({ app: { cal_table: "Zg8=x" } })).status, 400);
+    assert.equal((await put({ app: { scale: 0.3 } })).status, 200);
+    assert.equal((await put({ _expect: { app: { scale: 0.30000000000000004 } } })).status, 200);
+  } finally {
+    mock.close();
+  }
+});
+
 void test("an import previews, then applies what fits and lists the rest", async () => {
   const mock = createMock({ schema });
   try {

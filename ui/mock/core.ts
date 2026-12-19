@@ -32,6 +32,8 @@ interface SchemaProperty {
   pattern?: string;
   "x-espos-secret"?: boolean;
   "x-espos-restartRequired"?: boolean;
+  "x-espos-type"?: string;
+  "x-espos-maxBytes"?: number;
 }
 export interface Schema {
   properties: Record<string, { properties: Record<string, SchemaProperty> }>;
@@ -203,6 +205,12 @@ export function createMock(opts: MockOptions): Mock {
   };
   const cfg = (ns: string): Record<string, Scalar> => effective()[ns] ?? {};
   const isSecret = (ns: string, k: string) => !!schema.properties[ns]?.properties[k]?.["x-espos-secret"];
+  // The store's revision: a write stamp per key, tagged with this boot's id.
+  // Setting up the store counts as a write of every key (stamp 1).
+  const bootId = Math.floor(Math.random() * 0xfffffffe + 1).toString(16).padStart(8, "0");
+  let writeStamp = 1;
+  const writtenAt = new Map<string, number>();
+  let resetStamp = 0; // a factory reset writes every key at once
   const redacted = (ns: string | null): ConfigDoc => {
     const doc = effective();
     const pick: ConfigDoc = ns ? { [ns]: doc[ns] ?? {} } : doc;
@@ -233,15 +241,16 @@ export function createMock(opts: MockOptions): Mock {
   interface WifiStatus {
     state: string; sta_enabled: boolean; hostname: string; reason: { code: number; text: string };
     connect_count: number; disconnect_count: number; attempt: number;
-    portal: { active: boolean; ssid: string; force: string; ip: string; clients: number };
+    portal: { active: boolean; ssid: string; force: string; ip: string; clients: number; hold: boolean };
+    refused: { ssid: string; slot: number; bssid: string; key: boolean; rev?: string }[];
     ssid?: Scalar | undefined; network_index?: number; backoff_ms?: number;
     ip?: string; gateway?: string; netmask?: string; rssi?: number; channel?: number; bssid?: string;
   }
   const portalSsid = "espOS-" + profile.hostname.replace(/^espos-/, "");
   const wifi: WifiStatus = {
     state: "unconfigured", sta_enabled: true, hostname: profile.hostname, reason: { code: 0, text: "" },
-    connect_count: 0, disconnect_count: 0, attempt: 0,
-    portal: { active: true, ssid: portalSsid, force: "auto", ip: "192.168.4.1", clients: 0 },
+    connect_count: 0, disconnect_count: 0, attempt: 0, refused: [],
+    portal: { active: true, ssid: portalSsid, force: "auto", ip: "192.168.4.1", clients: 0, hold: false },
   };
   let wifiTimer: Timer | undefined;
   const wifiEmit = () => emit("wifi", wifiStatus());
@@ -286,7 +295,7 @@ export function createMock(opts: MockOptions): Mock {
       }, 1200);
     }, 1500);
   }
-  let scan: { scanning: boolean; age_s: number | null; results: typeof scanResults } = { scanning: false, age_s: null, results: [] };
+  let scan: { scanning: boolean; queued: boolean; failed: boolean; age_s: number | null; results: typeof scanResults } = { scanning: false, queued: false, failed: false, age_s: null, results: [] };
   let scanAt = 0;
   const scanDoc = () => ({ ...scan, age_s: scanAt ? Math.round((Date.now() - scanAt) / 1000) : null });
 
@@ -573,6 +582,15 @@ export function createMock(opts: MockOptions): Mock {
     if (p.enum && !p.enum.some((e) => e === v)) return `not one of ${p.enum.join(", ")}`;
     // The generator puts a pattern on string keys only, and a non-string was refused above.
     if (p.pattern && typeof v === "string" && !new RegExp(p.pattern).test(v)) return `does not match ${p.pattern}`;
+    if (p["x-espos-type"] === "blob" && typeof v === "string") {
+      // The device decodes the base64 and checks its size.
+      // Like b64.c: padding optional, only a length of 1 mod 4 impossible.
+      const body = v.replace(/=+$/, "");
+      if (!/^[A-Za-z0-9+/]*$/.test(body) || body.length % 4 === 1) return "invalid base64";
+      const bytes = Math.floor((body.length * 6) / 8);
+      const max = p["x-espos-maxBytes"];
+      if (max !== undefined && bytes > max) return `longer than ${max} bytes`;
+    }
     return null;
   }
 
@@ -643,7 +661,7 @@ export function createMock(opts: MockOptions): Mock {
         ...linksOf(profile) });
     }
     if (r === "/system/reboot" && m === "POST") { const bad = needJson(h); if (bad) return bad; logAndMark("W", "espos_httpd", "restarting"); return json(202, { status: "rebooting" }); }
-    if (r === "/system/factory-reset" && m === "POST") { const bad = needJson(h); if (bad) return bad; for (const k of Object.keys(stored)) delete stored[k]; wifiEval(); return json(202, { status: "factory_reset", rebooting: true }); }
+    if (r === "/system/factory-reset" && m === "POST") { const bad = needJson(h); if (bad) return bad; for (const k of Object.keys(stored)) delete stored[k]; resetStamp = ++writeStamp; wifiEval(); return json(202, { status: "factory_reset", rebooting: true }); }
     if (r === "/system/coredump" && m === "GET") {
       // A device a visitor is shown has not crashed.
       if (readOnly) return err(404, "not_found", "no core dump stored");
@@ -659,7 +677,8 @@ export function createMock(opts: MockOptions): Mock {
     if (r === "/config" && m === "GET") {
       const ns = url.searchParams.get("ns");
       if (ns && !schema.properties[ns]) return err(404, "unknown_namespace", `no namespace ${ns}`);
-      return json(200, redacted(ns));
+      const doc = redacted(ns);
+      return json(200, url.searchParams.get("rev") === "1" ? { _rev: `${bootId}-${writeStamp}`, ...doc } : doc);
     }
     if (r === "/config" && m === "PUT") {
       const bad = needJson(h); if (bad) return bad;
@@ -675,8 +694,41 @@ export function createMock(opts: MockOptions): Mock {
       const dry = dryRaw === "1" || dryRaw === "true";
       const problems: { path: string; message: string }[] = [];
       const plan: [string, string, unknown][] = [];
+      // _expect: preconditions, never skipped. A secret only as "not written
+      // since _expect._rev", which another boot's revision never satisfies.
+      const expects: [string, string, unknown][] = [];
+      const unchanged: [string, string][] = [];
+      let since: number | null = null;
+      const ex = doc["_expect"];
+      if (ex !== undefined) {
+        if (!ex || typeof ex !== "object" || Array.isArray(ex)) problems.push({ path: "_expect", message: "expected object of namespaces" });
+        else {
+          const rev = ex["_rev"];
+          if (rev !== undefined) {
+            const mm = typeof rev === "string" ? /^([0-9a-f]{8})-(\d+)$/.exec(rev) : null;
+            if (!mm) problems.push({ path: "_expect._rev", message: "not a revision" });
+            else since = mm[1] === bootId ? Number(mm[2]) : 0;
+          }
+          for (const [ns, o] of Object.entries(ex)) {
+            if (ns === "_rev") continue;
+            if (!schema.properties[ns]) { problems.push({ path: `_expect.${ns}`, message: "unknown namespace" }); continue; }
+            if (!o || typeof o !== "object" || Array.isArray(o)) { problems.push({ path: `_expect.${ns}`, message: "expected object of keys" }); continue; }
+            for (const [k, v] of Object.entries(o)) {
+              if (isSecret(ns, k) && schema.properties[ns]?.properties[k]) {
+                if (v !== "********") problems.push({ path: `_expect.${ns}.${k}`, message: "a secret cannot be a precondition" });
+                else if (since === null) problems.push({ path: `_expect.${ns}.${k}`, message: "an unchanged secret needs _expect._rev" });
+                else unchanged.push([ns, k]);
+                continue;
+              }
+              const e = validate(ns, k, v);
+              if (e) problems.push({ path: `_expect.${ns}.${k}`, message: e }); else expects.push([ns, k, v]);
+            }
+          }
+        }
+      }
+      const forced = problems.length; // _expect problems refuse even in fit mode
       for (const [ns, o] of Object.entries(doc)) {
-        if (ns === "_meta") continue;
+        if (ns === "_meta" || ns === "_expect" || ns === "_rev") continue;
         if (!schema.properties[ns]) { problems.push({ path: ns, message: "unknown namespace" }); continue; }
         if (!o || typeof o !== "object" || Array.isArray(o)) { problems.push({ path: ns, message: "expected object of keys" }); continue; }
         for (const [k, v] of Object.entries(o)) {
@@ -687,21 +739,46 @@ export function createMock(opts: MockOptions): Mock {
       const MAX_PROBLEMS = 64;
       const listed = problems.slice(0, MAX_PROBLEMS);
       const more = problems.length - listed.length;
-      if (!fit && problems.length) return err(400, "validation", problems[0]!.message, { path: problems[0]!.path, errors: listed, ...(more ? { errors_more: more } : {}) });
+      if ((!fit && problems.length) || forced) return err(400, "validation", problems[0]!.message, { path: problems[0]!.path, errors: listed, ...(more ? { errors_more: more } : {}) });
       const skippedDoc = { skipped: listed, ...(more ? { skipped_more: more } : {}) };
       const before = effective();
+      for (const [ns, k, v] of expects) {
+        const p = schema.properties[ns]?.properties[k];
+        const want = v === null ? (p?.default ?? null) : v;
+        const have = before[ns]?.[k];
+        // A float key holds a 32-bit float on the device: compared at that precision.
+        // A blob holds bytes: "Zg" and "Zg==" are the same one.
+        const bytes = (s: string) => atob(s.replace(/=+$/, ""));
+        const same = p?.type === "number" && typeof want === "number" && typeof have === "number"
+          ? Math.fround(want) === Math.fround(have)
+          : p?.["x-espos-type"] === "blob" && typeof want === "string" && typeof have === "string"
+            ? bytes(want) === bytes(have) : JSON.stringify(have) === JSON.stringify(want);
+        if (!same) return err(409, "conflict", "has changed", { path: `${ns}.${k}` });
+      }
+      for (const [ns, k] of unchanged) {
+        if (since === null || since > writeStamp || resetStamp > since || (writtenAt.get(`${ns}.${k}`) ?? 1) > since) return err(409, "conflict", "has changed", { path: `${ns}.${k}` });
+      }
       const saved = JSON.stringify(stored);
       const changed = [];
+      const effects: string[] = []; // what really changed: what the device notifies about
       let restart = false;
       // Every planned value passed validate(), which admits scalars only.
       for (const [ns, k, v] of plan) {
         if (isSecret(ns, k) && v === "********") continue;
         const dst = (stored[ns] ??= {});
         if (v === null) delete dst[k]; else dst[k] = v as Scalar;
-        if (JSON.stringify(effective()[ns]?.[k]) !== JSON.stringify(before[ns]?.[k])) {
+        if (!dry) ++writeStamp;
+        const differs = JSON.stringify(effective()[ns]?.[k]) !== JSON.stringify(before[ns]?.[k]);
+        // A secret written with a value is reported either way: "changed" must
+        // not tell whether a guess was the stored secret.
+        if (differs || (isSecret(ns, k) && v !== null && v !== (schema.properties[ns]?.properties[k]?.default ?? ""))) {
           changed.push(`${ns}.${k}`);
           if (schema.properties[ns]?.properties[k]?.["x-espos-restartRequired"]) restart = true;
-          if (!dry) { emit("config", { ns, key: k }); logAndMark("I", "espos_config", `changed ${ns}.${k}`); }
+        }
+        if (differs) effects.push(`${ns}.${k}`);
+        if (differs && !dry) {
+          writtenAt.set(`${ns}.${k}`, writeStamp); // a write of the same value is no change
+          emit("config", { ns, key: k }); logAndMark("I", "espos_config", `changed ${ns}.${k}`);
         }
       }
       if (dry) {
@@ -709,20 +786,22 @@ export function createMock(opts: MockOptions): Mock {
         Object.assign(stored, JSON.parse(saved) as typeof stored);
         return json(200, { changed, ...skippedDoc, restart_required: restart, dry_run: true });
       }
-      if (changed.includes("httpd.api_key")) { auth.sessions.clear(); logAndMark(authRequired() ? "I" : "W", "espos_auth", authRequired() ? "API key set: protected endpoints need Bearer or a login" : "no API key set: the REST API is open to the network"); }
-      if (changed.some((c) => c.startsWith("wifi."))) wifiEval();
-      if (changed.some((c) => c.startsWith("sk."))) skReselect();
-      if (changed.some((c) => c.startsWith("sk."))) { if (!cfg("sk")["ws_enabled"]) wsConnect(); else if (sk.token.has_token) wsConnect(); }
+      if (effects.includes("httpd.api_key")) { auth.sessions.clear(); logAndMark(authRequired() ? "I" : "W", "espos_auth", authRequired() ? "API key set: protected endpoints need Bearer or a login" : "no API key set: the REST API is open to the network"); }
+      if (effects.some((c) => c.startsWith("wifi."))) wifiEval();
+      if (effects.some((c) => c.startsWith("sk."))) skReselect();
+      if (effects.some((c) => c.startsWith("sk."))) { if (!cfg("sk")["ws_enabled"]) wsConnect(); else if (sk.token.has_token) wsConnect(); }
       return json(200, { changed, ...skippedDoc, restart_required: restart });
     }
     // ---- wifi
     if (r === "/wifi/status" && m === "GET") return json(200, wifiStatus());
     if (r === "/wifi/scan" && m === "POST") {
       const bad = needJson(h); if (bad) return bad;
-      if (scan.scanning) return err(409, "busy", "scan in progress");
-      scan = { ...scan, scanning: true };
-      later(() => { scanAt = Date.now(); scan = { scanning: false, age_s: 0, results: scanResults }; emit("wifi_scan", scanDoc()); logAndMark("I", "espos_wifi", `scan done: ${scanResults.length} networks`); }, 1500);
-      return json(202, { status: "scanning" });
+      if (scan.scanning) return json(202, { status: scan.queued ? "queued" : "scanning" }); // as the device: one scan serves both
+      // As the device: a scan waits while a connect attempt holds the radio.
+      const queued = wifi.state === "connecting";
+      scan = { ...scan, scanning: true, queued, failed: false };
+      later(() => { scanAt = Date.now(); scan = { scanning: false, queued: false, failed: false, age_s: 0, results: scanResults }; emit("wifi_scan", scanDoc()); logAndMark("I", "espos_wifi", `scan done: ${scanResults.length} networks`); }, 1500);
+      return json(202, { status: queued ? "queued" : "scanning" });
     }
     if (r === "/wifi/scan" && m === "GET") return json(200, scanDoc());
     // ---- health. The device's conditions, and the drill endpoint that lets a

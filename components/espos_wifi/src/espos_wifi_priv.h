@@ -57,6 +57,8 @@ void espos_wifi_request_band(bool move);
 /* The port's band scan has ended (or never started). */
 void espos_wifi_band_scan_end(void);
 void espos_wifi_scan_done(const espos_wifi_scan_entry_t *entries, size_t n);
+/* The driver ran the scan but it failed: reported apart from an empty result. */
+void espos_wifi_scan_failed(void);
 /* Effective portal SSID/PSK for the port to bring the AP up with. */
 void espos_wifi_portal_credentials(char ssid[33], char psk[65]);
 

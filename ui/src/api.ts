@@ -112,6 +112,8 @@ export interface WifiStatus {
   sta_enabled: boolean; hostname: string; reason: { code: number; text: string };
   ssid?: string; bssid?: string; rssi?: number; channel?: number; ip?: string; gateway?: string; netmask?: string;
   network_index?: number; backoff_ms?: number; attempt?: number; connect_count?: number; disconnect_count?: number;
+  /** saved networks whose password was refused (key: it is a 64-digit key); absent before espOS 0.44 */
+  refused?: { ssid: string; slot: number; bssid?: string; key: boolean; rev?: string }[];
   portal: {
     active: boolean;
     ssid: string;
@@ -119,10 +121,12 @@ export interface WifiStatus {
     clients?: number;
     /** what espos_wifi_portal_open() last asked for; absent on firmware before 0.13 */
     force?: "auto" | "up" | "down";
+    /** the station waits for whoever is on the setup network; absent before espOS 0.44 */
+    hold?: boolean;
   };
 }
 export interface ScanResult { ssid: string; bssid: string; rssi: number; channel: number; auth: string }
-export interface ScanDoc { scanning: boolean; age_s: number | null; results: ScanResult[] }
+export interface ScanDoc { scanning: boolean; queued?: boolean; failed?: boolean; age_s: number | null; results: ScanResult[] }
 export interface SkServer { host: string; port: number; self: string; name: string; roles?: string; swname?: string; swvers?: string; scheme?: "http" | "https"; seen_s?: number; selected?: boolean }
 /** GET /sk/tls — what certificate is trusted, and what the server last showed.
  * `pinned` is null before anything is anchored; `presented` before the first

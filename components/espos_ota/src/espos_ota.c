@@ -859,12 +859,38 @@ static void do_install(const char *url)
     set_state(ESPOS_OTA_IDLE, NULL);
 }
 
-/* Confirm-or-rollback policy for a PENDING_VERIFY image; called once a second. */
-static void tick_confirm(void)
+/* A new image has only its deadline to reach the network, so WiFi must not
+ * put off its attempts meanwhile (espos_wifi_set_verifying()). */
+#if ESPOS_OTA_HAVE_WIFI
+static int s_wifi_verifying = -1;
+#endif
+static void wifi_verifying(bool on)
+{
+#if ESPOS_OTA_HAVE_WIFI
+    if (s_wifi_verifying != (int)on) {
+        s_wifi_verifying = (int)on;
+        espos_wifi_set_verifying(on);
+    }
+#else
+    (void)on;
+#endif
+}
+
+/* Also run before and after each command, not only on an idle tick: a slow
+ * manifest check would otherwise hold the setting back past the deadline. */
+static bool sync_wifi_verifying(void)
 {
     espos_ota_port_info_t info;
     espos_ota_port_info(&info);
-    if (!info.pending_verify || s.confirmed_this_boot) {
+    bool on = info.pending_verify && !s.confirmed_this_boot;
+    wifi_verifying(on);
+    return on;
+}
+
+/* Confirm-or-rollback policy for a PENDING_VERIFY image; called once a second. */
+static void tick_confirm(void)
+{
+    if (!sync_wifi_verifying()) {
         return;
     }
     uint32_t up = espos_ota_port_since_boot_s();
@@ -883,6 +909,7 @@ static void tick_confirm(void)
             if (s.layout == ESPOS_OTA_LAYOUT_APP) {
                 (void)offline_rollbacks_set(0);
             }
+            wifi_verifying(false);
             publish();
         }
         return;
@@ -1038,6 +1065,7 @@ static void ota_task(void *arg)
     load_config();
     read_key_fp(false);
     safeboot_init();
+    (void)sync_wifi_verifying();
     uint32_t boot_check_at = espos_ota_port_uptime_s() + BOOT_CHECK_DELAY_S;
     bool boot_check_done = false;
     while (1) {
@@ -1100,6 +1128,7 @@ static void ota_task(void *arg)
                 vTaskDelete(NULL);
                 return;
             }
+            (void)sync_wifi_verifying();
             continue;
         }
         if (s.cfg_dirty) {
@@ -1204,6 +1233,7 @@ void espos_ota_stop(void)
             vTaskDelay(pdMS_TO_TICKS(10));
         }
     }
+    wifi_verifying(false); /* nothing confirms or rolls back any more */
 }
 
 static esp_err_t send_cmd(int cmd, const char *url)

@@ -7,6 +7,7 @@
  * publishes SSE events. Driver specifics live in the port.
  */
 #include <inttypes.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,9 +50,31 @@ static struct {
     size_t scan_count;
     bool scanning;
     uint32_t scan_done_ms;
-    uint32_t scan_ms; /* when the running scan started */
+    uint32_t scan_ms; /* when the running scan started, or was queued */
+    /* A scan asked for while the station's own scan or the band check had
+     * the radio: `scanning` is set, and the drainer starts it once the radio
+     * is free, instead of the web UI being told to come back (espOS #430). */
+    bool scan_queued;
+    bool scan_dispatched; /* its ACT_SCAN is queued for the drainer */
+    /* Counts web scans: a busy return from the unlocked driver call may
+     * requeue only the scan it was made for, not one written off or
+     * finished meanwhile, nor a newer one. */
+    uint32_t scan_gen;
+    /* The config slot each of sm.cfg.nets came from (load_cfg). */
+    uint8_t net_slot[ESPOS_WIFI_MAX_NETWORKS];
+    char cfg_rev[ESPOS_CONFIG_REVISION_LEN]; /* taken before the machine's credentials were read */
+    /* A config reload the timer queue would not take: the stall tick asks
+     * again, or WiFi keeps old credentials and the refusal revision with them.
+     * Only a failed request sets it and only the reload clears it: a request
+     * that succeeds must not cancel the debt of one that failed meanwhile. */
+    atomic_bool cfg_reload_owed;
+    /* scan_running() wrote a scan off: the stall tick tells the page, which
+     * otherwise waits for a wifi_scan event that never comes. */
+    bool scan_lost;
+    bool scan_failed; /* the last accepted scan never produced a result */
+    bool verifying; /* espos_wifi_set_verifying(); kept across stop/start */
     /* The port's short scan for the 5 GHz AP (wifi_band.c) runs: a scan
-     * asked for meanwhile is refused as busy, since its results would go to
+     * asked for meanwhile waits (scan_queued), since its results would go to
      * the band check instead. */
     bool band_scanning;
     uint32_t band_scan_ms; /* when it started (port clock) */
@@ -70,7 +93,8 @@ static struct {
                ACT_TX_POWER,
                ACT_DEINIT,
                ACT_BAND_SCAN,
-               ACT_BAND_MOVE } type;
+               ACT_BAND_MOVE,
+               ACT_SCAN } type;
         espos_wifi_net_t net;
         uint32_t radio_gen;  /* radio_gen when queued */
         uint32_t portal_gen; /* portal_gen when queued */
@@ -158,7 +182,9 @@ static bool parse_bssid(const char *str, uint8_t out[6])
     return true;
 }
 
-static void load_cfg(espos_wifi_cfg_t *c)
+/* `slot[i]`: the config slot (ssidN) nets[i] came from; empty and invalid
+ * slots are skipped, so the index alone does not name one. */
+static void load_cfg(espos_wifi_cfg_t *c, uint8_t slot[ESPOS_WIFI_MAX_NETWORKS])
 {
     memset(c, 0, sizeof(*c));
     static const char *const ssid_keys[] = { ESPOS_CFG_WIFI_SSID0, ESPOS_CFG_WIFI_SSID1, ESPOS_CFG_WIFI_SSID2, ESPOS_CFG_WIFI_SSID3 };
@@ -178,6 +204,7 @@ static void load_cfg(espos_wifi_cfg_t *c)
             ESP_LOGW(TAG, "%s: password shorter than 8 characters is not valid WPA; slot skipped", ssid_keys[i]);
             continue;
         }
+        slot[c->net_count] = (uint8_t)i;
         espos_wifi_net_t *n = &c->nets[c->net_count++];
         strcpy(n->ssid, ssid);
         strcpy(n->psk, psk);
@@ -266,6 +293,9 @@ static void queue_action(int type, const espos_wifi_net_t *net)
         if (s.actions[s.action_head].type == ACT_TX_POWER) {
             espos_wifi_txp_dropped(&s.txp); /* sent again on the stall tick */
         }
+        if (s.actions[s.action_head].type == ACT_SCAN) {
+            s.scan_dispatched = false; /* still queued: the stall tick dispatches it again */
+        }
         s.action_head = (s.action_head + 1) % (sizeof(s.actions) / sizeof(s.actions[0]));
         s.action_count--;
     }
@@ -350,6 +380,19 @@ static void queue_stall_report_locked(void)
     }
 }
 
+static void scan_failed_locked(void);
+static void scan_publish(void);
+
+/* Lock held: start a queued scan once no association is in flight. The
+ * drainer runs it after the actions queued so far, a disconnect included. */
+static void queue_scan_locked(void)
+{
+    if (s.scan_queued && !s.scan_dispatched && s.sm_ready && !s.sm.connect_in_flight && !band_running()) {
+        s.scan_dispatched = true; /* still queued, as the API reports, until it starts */
+        queue_action(ACT_SCAN, NULL);
+    }
+}
+
 /* status_changed from the SM (lock held): snapshot now, publish after unlock. */
 static void on_status_changed(void *ctx)
 {
@@ -361,6 +404,7 @@ static void on_status_changed(void *ctx)
     }
     queue_net_report_locked();
     queue_stall_report_locked();
+    queue_scan_locked();
 }
 
 /* The status changes alone would do while the station retries, but not for a
@@ -370,20 +414,45 @@ static void on_status_changed(void *ctx)
 
 static void drain(void);
 
+/* (Re)start the 150 ms window. Never waits: callers include the timer task. */
+static void request_cfg_reload(void)
+{
+    if (xTimerReset(s.cfg_debounce, 0) != pdPASS) {
+        atomic_store(&s.cfg_reload_owed, true);
+    }
+}
+
 static void stall_timer_cb(TimerHandle_t t)
 {
     (void)t;
     if (!s.lock || !s.sm_ready) {
         return;
     }
+    if (atomic_load(&s.cfg_reload_owed) && s.started && s.cfg_debounce) {
+        request_cfg_reload();
+    }
     lock();
     queue_stall_report_locked();
+    espos_wifi_sm_expire_idle(&s.sm);
+    /* A queued scan behind a band scan that never reported back: band_running()
+     * lets it go once that one is written off, and nothing else would ask. */
+    queue_scan_locked();
     /* A refused or dropped transmit power limit is sent again here: writing
      * the same value never reaches cfg_debounce_cb, which runs on changes only. */
     if (s.drv->set_tx_power && espos_wifi_txp_tick(&s.txp)) {
         queue_action(ACT_TX_POWER, NULL);
     }
+    (void)scan_running(); /* writes off a scan whose result never came */
+    bool lost = s.scan_lost;
+    s.scan_lost = false;
     unlock();
+    if (lost) {
+        char *json = NULL;
+        if (espos_wifi_scan_json(&json) == ESP_OK) {
+            espos_httpd_sse_publish("wifi_scan", json);
+            free(json);
+        }
+    }
     drain();
 }
 
@@ -585,14 +654,68 @@ static void drain_all(void)
             }
             break;
         }
+        case ACT_SCAN: {
+            lock();
+            /* Only the scan this action was queued for: one written off since
+             * cleared the flag, and a newer one started directly is no
+             * business of this action. */
+            bool mine = s.scan_dispatched && s.scan_queued;
+            s.scan_dispatched = false;
+            bool go = mine && s.sm_ready && s.scanning && !band_running();
+            uint32_t queued_since = s.scan_ms;
+            uint32_t gen = s.scan_gen;
+            if (go) {
+                s.scan_queued = false;
+                s.scan_ms = s.drv->sm_port->now_ms(NULL); /* its own result window from now */
+            }
+            /* Not go with `scanning` set: a band scan got in first, and the
+             * scan stays queued for its end or the stall tick. */
+            unlock();
+            if (!go) {
+                break;
+            }
+            esp_err_t e = s.drv->scan_start();
+            lock();
+            bool same = s.scanning && s.scan_gen == gen;
+            bool failed = e != ESP_OK && e != ESP_ERR_INVALID_STATE && same;
+            if (e == ESP_ERR_INVALID_STATE && same) {
+                /* Busy again: the next status change retries. The wait still
+                 * counts from the request, so a driver that stays busy cannot
+                 * keep the page waiting past the stale limit. */
+                s.scan_queued = true;
+                s.scan_ms = queued_since;
+            } else if (failed) {
+                scan_failed_locked(); /* under the check: a newer scan is not this one */
+            }
+            unlock();
+            if (failed) {
+                ESP_LOGW(TAG, "queued scan: %s", esp_err_to_name(e));
+                scan_publish();
+            }
+            break;
+        }
         case ACT_DEINIT: {
             esp_err_t e = s.drv->deinit ? s.drv->deinit() : ESP_OK;
             lock();
             s.band_scanning = false; /* a scan the stop cut short reports nothing */
+            /* A web scan the stop cut short, or one still queued, is reported
+             * failed, so the page asking for it stops waiting. */
+            bool cut = s.scanning;
+            s.scanning = false;
+            s.scan_failed = s.scan_failed || cut;
+            s.scan_queued = false;
+            s.scan_dispatched = false;
             s.stop_err = e;
             s.stop_done = s.stop_seq;
             s.stopping = false;
             unlock();
+            if (cut) {
+                char *json = NULL;
+                if (espos_wifi_scan_json(&json) == ESP_OK) {
+                    espos_httpd_sse_publish("wifi_scan", json);
+                    free(json);
+                }
+            }
             xSemaphoreGive(s.stopped);
             break;
         }
@@ -647,7 +770,9 @@ void espos_wifi_band_scan_end(void)
     }
     lock();
     s.band_scanning = false;
+    queue_scan_locked();
     unlock();
+    drain();
 }
 
 /* A PUT touching several wifi keys notifies once per key; coalesce them so
@@ -658,16 +783,25 @@ static void cfg_debounce_cb(TimerHandle_t t)
     if (!s.started) {
         return;
     }
+    /* Cleared before the read, so a request refused from here on is owed again. */
+    atomic_store(&s.cfg_reload_owed, false);
     char old_ssid[33], old_psk[65];
     lock();
     strcpy(old_ssid, s.portal_ssid);
     strcpy(old_psk, s.portal_psk);
     unlock();
     espos_wifi_cfg_t c;
-    load_cfg(&c);
+    uint8_t slot[ESPOS_WIFI_MAX_NETWORKS] = { 0 };
+    char rev[ESPOS_CONFIG_REVISION_LEN] = { 0 };
+    (void)espos_config_revision(rev, sizeof(rev)); /* before the read: a write in between makes it older, never newer */
+    load_cfg(&c, slot);
     uint32_t stall_ms = load_stall_ms();
     int tx_power_dbm = load_tx_power_dbm();
     lock();
+    bool slots_moved = memcmp(s.net_slot, slot, sizeof(s.net_slot)) != 0;
+    bool rev_moved = strcmp(s.cfg_rev, rev) != 0;
+    memcpy(s.net_slot, slot, sizeof(s.net_slot));
+    memcpy(s.cfg_rev, rev, sizeof(s.cfg_rev));
     s.stall.ms = stall_ms;
     /* Applied at once, through the drainer like every other driver call. */
     if (s.drv->set_tx_power && s.sm_ready && espos_wifi_txp_request(&s.txp, tx_power_dbm)) {
@@ -682,8 +816,19 @@ static void cfg_debounce_cb(TimerHandle_t t)
         s.stall.suppressed = false;
     }
     queue_stall_report_locked();
+    /* With the slot mapping, in one step: a status read in between would pair
+     * the old networks (and their refusals) with the new slots. */
+    if (s.sm_ready) {
+        espos_wifi_sm_event(&s.sm, ESPOS_WIFI_EV_CONFIG, &c);
+        /* The machine reports nothing when only slots moved, nor when a
+         * password changed and back left the networks as they were: the page
+         * would keep the old revision on a refusal and its repair be refused. */
+        if (slots_moved || rev_moved) {
+            on_status_changed(NULL);
+        }
+    }
     unlock();
-    espos_wifi_dispatch(ESPOS_WIFI_EV_CONFIG, &c);
+    drain();
     lock();
     bool portal_changed = strcmp(old_ssid, s.portal_ssid) != 0 || strcmp(old_psk, s.portal_psk) != 0;
     unlock();
@@ -699,7 +844,7 @@ static void on_config_change(const char *ns, const char *key, void *arg)
     if (strcmp(ns, ESPOS_CFG_NS_WIFI) != 0 || !s.started || !s.cfg_debounce) {
         return;
     }
-    xTimerReset(s.cfg_debounce, 0); /* (re)start the 150 ms window */
+    request_cfg_reload();
 }
 
 /* -------------------------------------------------------------- status */
@@ -717,6 +862,20 @@ static void snapshot_locked(espos_wifi_status_t *out)
         out->connected_s = (nowms - out->sm.connected_since_ms) / 1000;
         out->rssi = out->sm.link.rssi; /* from the association event */
     }
+    for (size_t i = 0; i < s.sm.cfg.net_count && i < 8; i++) {
+        if (out->sm.refused_mask & (1u << i)) {
+            out->refused_key[out->refused_count] = espos_wifi_psk_is_key(s.sm.cfg.nets[i].psk);
+            out->refused_slot[out->refused_count] = s.net_slot[i];
+            if (s.sm.cfg.nets[i].has_bssid) {
+                const uint8_t *b = s.sm.cfg.nets[i].bssid;
+                snprintf(out->refused_bssid[out->refused_count], sizeof(out->refused_bssid[0]),
+                         "%02x:%02x:%02x:%02x:%02x:%02x", b[0], b[1], b[2], b[3], b[4], b[5]);
+            }
+            strcpy(out->refused_ssid[out->refused_count++], s.sm.cfg.nets[i].ssid);
+        }
+    }
+    _Static_assert(sizeof(out->cfg_rev) == sizeof(s.cfg_rev), "cfg_rev holds a config revision");
+    memcpy(out->cfg_rev, s.cfg_rev, sizeof(out->cfg_rev));
     strcpy(out->hostname, s.hostname);
     strcpy(out->portal_ssid, s.portal_ssid);
     snprintf(out->portal_ip, sizeof(out->portal_ip), "%s", s.drv->portal_ip ? s.drv->portal_ip : "");
@@ -817,6 +976,26 @@ static char *status_to_json(const espos_wifi_status_t *st)
     if (st->sm.state == ESPOS_WIFI_ST_BACKOFF) {
         cJSON_AddNumberToObject(root, "backoff_ms", st->backoff_remaining_ms);
     }
+    /* Which saved networks refused their password, so the page can ask for
+     * a new one where it is wrong instead of leaving "wrong password" to be
+     * read as a typo somewhere (espOS #430). */
+    cJSON *refused = cJSON_AddArrayToObject(root, "refused");
+    for (uint8_t i = 0; refused && i < st->refused_count; i++) {
+        cJSON *r = cJSON_CreateObject();
+        if (!r) {
+            break;
+        }
+        cJSON_AddStringToObject(r, "ssid", st->refused_ssid[i]);
+        cJSON_AddNumberToObject(r, "slot", st->refused_slot[i]); /* ssidN: two slots may share an SSID */
+        cJSON_AddStringToObject(r, "bssid", st->refused_bssid[i]);
+        /* For "_expect": the password unchanged since what was refused was read. */
+        if (st->cfg_rev[0]) {
+            cJSON_AddStringToObject(r, "rev", st->cfg_rev);
+        }
+        /* The page cannot tell: GET /config masks the password. */
+        cJSON_AddBoolToObject(r, "key", st->refused_key[i]);
+        cJSON_AddItemToArray(refused, r);
+    }
     cJSON_AddNumberToObject(root, "attempt", st->sm.attempt);
     cJSON_AddNumberToObject(root, "round", st->sm.round);
     cJSON_AddNumberToObject(root, "connect_count", st->sm.connect_count);
@@ -829,6 +1008,8 @@ static char *status_to_json(const espos_wifi_status_t *st)
          * "force": "down" is an application holding it shut, and reads
          * nothing like the same state as plain "active": false. */
         cJSON_AddStringToObject(portal, "force", espos_wifi_portal_force_str(st->sm.portal_force));
+        /* The station waits for the portal's user before its next attempt. */
+        cJSON_AddBoolToObject(portal, "hold", st->sm.portal_hold);
         if (st->sm.portal_active) {
             cJSON_AddStringToObject(portal, "ip", st->portal_ip);
             cJSON_AddNumberToObject(portal, "clients", st->sm.portal_clients);
@@ -868,8 +1049,17 @@ esp_err_t espos_wifi_status_json(char **out_json)
  * UI, nor to the band check, which waits for it. */
 static bool scan_running(void)
 {
-    if (s.scanning && s.drv->sm_port->now_ms(NULL) - s.scan_ms >= ESPOS_WIFI_SCAN_STALE_MS) {
+    /* A queued scan waits for a round of attempts (no gap between them),
+     * each bounded by the connect timeout. */
+    uint32_t nets = s.sm.cfg.net_count ? (uint32_t)s.sm.cfg.net_count : 1u;
+    uint32_t stale = s.scan_queued ? nets * s.sm.cfg.connect_timeout_ms + ESPOS_WIFI_SCAN_STALE_MS
+                                   : ESPOS_WIFI_SCAN_STALE_MS;
+    if (s.scanning && s.drv->sm_port->now_ms(NULL) - s.scan_ms >= stale) {
         s.scanning = false; /* and stays so past a clock wrap */
+        s.scan_queued = false;
+        s.scan_dispatched = false;
+        s.scan_lost = true;
+        s.scan_failed = true;
     }
     return s.scanning;
 }
@@ -894,34 +1084,125 @@ esp_err_t espos_wifi_scan_start(void)
     }
     lock();
     if (scan_running()) {
+        queue_scan_locked(); /* a queued one may be free to go by now */
+        unlock();
+        drain();
+        return ESP_OK;
+    }
+    s.scanning = true;
+    s.scan_failed = false;
+    s.scan_ms = s.drv->sm_port->now_ms(NULL);
+    uint32_t gen = ++s.scan_gen;
+    if (band_running() || s.sm.connect_in_flight) {
+        s.scan_queued = true; /* started by the drainer once the radio is free */
         unlock();
         return ESP_OK;
     }
-    if (band_running()) {
-        unlock();
-        return ESP_ERR_INVALID_STATE;
-    }
-    s.scanning = true;
-    s.scan_ms = s.drv->sm_port->now_ms(NULL);
     unlock();
     esp_err_t err = s.drv->scan_start();
+    if (err == ESP_ERR_INVALID_STATE) {
+        /* The driver is busy for a reason the machine does not show (its
+         * association, or a scan it runs for one): wait for the next change. */
+        lock();
+        if (s.scanning && s.scan_gen == gen) {
+            s.scan_queued = true;
+        }
+        unlock();
+        return ESP_OK;
+    }
     if (err != ESP_OK) {
         lock();
-        s.scanning = false;
+        bool mine = s.scan_gen == gen;
+        if (mine) {
+            scan_failed_locked(); /* GET /wifi/scan says so too, beside the old results */
+        }
         unlock();
+        if (mine) {
+            scan_publish(); /* other pages waiting on this scan */
+        }
     }
     return err;
+}
+
+bool espos_wifi_scan_queued(void)
+{
+    if (!s.lock) {
+        return false;
+    }
+    lock();
+    bool q = scan_running() && s.scan_queued;
+    unlock();
+    return q;
+}
+
+/* Lock held. Reported as failed, not as an empty result: the cached results
+ * and their age stay what the last scan found. */
+static void scan_failed_locked(void)
+{
+    s.scanning = false;
+    s.scan_failed = true;
+    s.scan_queued = false;
+    s.scan_dispatched = false;
+}
+
+static void scan_publish(void)
+{
+    char *json = NULL;
+    if (espos_wifi_scan_json(&json) == ESP_OK) { /* the page stops waiting */
+        espos_httpd_sse_publish("wifi_scan", json);
+        free(json);
+    }
+}
+
+void espos_wifi_scan_failed(void)
+{
+    lock();
+    if (s.scanning && s.scan_queued) {
+        unlock();
+        return; /* the late end of one written off: the queued one is not started yet */
+    }
+    scan_failed_locked();
+    unlock();
+    scan_publish();
+}
+
+void espos_wifi_set_verifying(bool verifying)
+{
+    s.verifying = verifying;
+    if (!s.lock) {
+        return; /* applied when the machine is created */
+    }
+    lock();
+    bool change = s.sm_ready && s.sm.verifying != verifying;
+    if (change) {
+        espos_wifi_sm_set_verifying(&s.sm, verifying);
+    }
+    unlock();
+    if (change) {
+        drain();
+    }
 }
 
 void espos_wifi_scan_done(const espos_wifi_scan_entry_t *entries, size_t n)
 {
     lock();
+    if (s.scanning && s.scan_queued) {
+        /* The late result of a scan written off. The queued one has not
+         * reached the radio, so this is not its survey: it keeps waiting. */
+        unlock();
+        return;
+    }
     if (n > SCAN_MAX) {
         n = SCAN_MAX;
     }
-    memcpy(s.scan, entries, n * sizeof(*entries));
+    if (n) {
+        memcpy(s.scan, entries, n * sizeof(*entries));
+    }
     s.scan_count = n;
     s.scanning = false;
+    s.scan_failed = false;
+    s.scan_queued = false;
+    s.scan_dispatched = false;
     s.scan_done_ms = s.drv->sm_port->now_ms(NULL);
     unlock();
     char *json = NULL;
@@ -964,6 +1245,8 @@ esp_err_t espos_wifi_scan_json(char **out_json)
     }
     lock();
     cJSON_AddBoolToObject(root, "scanning", scan_running());
+    cJSON_AddBoolToObject(root, "queued", s.scanning && s.scan_queued);
+    cJSON_AddBoolToObject(root, "failed", s.scan_failed);
     if (s.scan_done_ms) {
         cJSON_AddNumberToObject(root, "age_s", (s.drv->sm_port->now_ms(NULL) - s.scan_done_ms) / 1000);
     } else {
@@ -1111,6 +1394,19 @@ esp_err_t espos_wifi_start(void)
             return ESP_ERR_NO_MEM;
         }
     }
+    if (!s.stall.timer) {
+        s.stall.timer = xTimerCreate("wifi_stall", pdMS_TO_TICKS(STALL_TICK_MS), pdTRUE, NULL, stall_timer_cb);
+        if (!s.stall.timer) {
+            return ESP_ERR_NO_MEM;
+        }
+    }
+    /* Started before anything else, as the callback idles until the machine
+     * is ready: it is what retries every refused request, so without it a
+     * start would run with nothing to repair a lost reload or power limit. */
+    if (xTimerStart(s.stall.timer, pdMS_TO_TICKS(1000)) != pdPASS) {
+        ESP_LOGE(TAG, "espos_wifi_start: the timer queue refused the stall timer");
+        return ESP_ERR_TIMEOUT;
+    }
     esp_err_t err = s.drv->init();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "driver init failed: %s", esp_err_to_name(err));
@@ -1121,7 +1417,14 @@ esp_err_t espos_wifi_start(void)
      * so it is logged inside and never fails the start. */
     (void)espos_wifi_hosted_watchdog_start();
     espos_wifi_cfg_t cfg;
-    load_cfg(&cfg);
+    /* Published with the machine below: a status read in between must not
+     * pair the last start's refusals with this start's slots. */
+    uint8_t slot[ESPOS_WIFI_MAX_NETWORKS] = { 0 };
+    char rev[ESPOS_CONFIG_REVISION_LEN] = { 0 };
+    atomic_store(&s.cfg_reload_owed, false); /* a reload owed by the last run: this read below pays it */
+    const uint64_t read_stamp = espos_config_write_stamp();
+    (void)espos_config_revision(rev, sizeof(rev));
+    load_cfg(&cfg, slot);
     if (s.drv->set_ps) {
         char ps[8] = "none";
         espos_config_get_str(ESPOS_CFG_NS_WIFI, ESPOS_CFG_WIFI_PS_MODE, ps, sizeof(ps), NULL);
@@ -1157,20 +1460,16 @@ esp_err_t espos_wifi_start(void)
         ESP_LOGW(TAG, "restarted for " ESPOS_WIFI_STALL_KEY " before; not again until WiFi connects");
     }
     uint32_t stall_ms = load_stall_ms();
-    if (!s.stall.timer) {
-        s.stall.timer = xTimerCreate("wifi_stall", pdMS_TO_TICKS(STALL_TICK_MS), pdTRUE, NULL, stall_timer_cb);
-        if (!s.stall.timer) {
-            return ESP_ERR_NO_MEM;
-        }
-    }
     lock();
     espos_wifi_sm_init(&s.sm, &port, NULL, &cfg);
+    memcpy(s.net_slot, slot, sizeof(s.net_slot));
+    memcpy(s.cfg_rev, rev, sizeof(s.cfg_rev));
+    s.sm.verifying = s.verifying;
     espos_wifi_stall_reset(&s.stall.tracker);
     s.stall.ms = stall_ms;
     s.stall.suppressed = held_off;
     s.sm_ready = true;
     unlock();
-    xTimerStart(s.stall.timer, 0);
 
     if (!s.api_registered) {
         /* URI handlers and the SSE hook survive stop(); register once. */
@@ -1180,6 +1479,12 @@ esp_err_t espos_wifi_start(void)
     }
     espos_config_subscribe(on_config_change, NULL);
     s.started = true;
+    /* A write between the read above and here notified nobody listening:
+     * read again, or the machine runs on it with an older revision than
+     * its credentials, and a repair bound to that refusal could never hold. */
+    if (espos_config_write_stamp() != read_stamp) {
+        request_cfg_reload();
+    }
     /* Subscribed before the first reading is taken, not after: a link coming
      * up in between would otherwise be delivered to nobody and the seeded
      * value would stand unchallenged. */

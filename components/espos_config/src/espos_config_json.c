@@ -247,6 +247,58 @@ static bool add_problems(cJSON *root, const char *name, const char *more_name, c
     return true;
 }
 
+/* The key's default: what an export shows for an unset secret, so writing it
+ * back tells nothing a client did not know. */
+static bool is_default_value(const espos_cfg_key_t *key, const espos_cfg_value_t *v)
+{
+    switch (key->type) {
+    case ESPOS_CFG_TYPE_BOOL: return v->v.b == key->def.b;
+    case ESPOS_CFG_TYPE_INT: return v->v.i == key->def.i;
+    case ESPOS_CFG_TYPE_FLOAT: return memcmp(&v->v.f, &key->def.f, sizeof(float)) == 0;
+    case ESPOS_CFG_TYPE_STRING: return strcmp(v->v.s ? v->v.s : "", key->def.s ? key->def.s : "") == 0;
+    case ESPOS_CFG_TYPE_BLOB: return v->v.blob.len == 0;
+    }
+    return false;
+}
+
+static bool reported_secret_write(const espos_config_plan_entry_t *e)
+{
+    return !e->expect && !e->reset && (e->key->flags & ESPOS_CFG_FLAG_SECRET) && !is_default_value(e->key, &e->val);
+}
+
+/* A secret written with a value other than its default is reported as
+ * changed whether or not it held that value already: otherwise "changed" (a
+ * dry run's above all) tells a client whether its guess is the stored
+ * secret. Only the report: what was notified stays what changed.
+ * changed_idx is ascending and has room for every plan entry; the merged
+ * list keeps plan order. */
+static size_t report_secret_writes(const espos_config_plan_entry_t *plan, size_t nplan, size_t *changed_idx,
+                                   size_t nchanged, bool *restart)
+{
+    size_t extra = 0;
+    for (size_t i = 0, j = 0; i < nplan; i++) {
+        if (j < nchanged && changed_idx[j] == i) {
+            j++;
+        } else if (reported_secret_write(&plan[i])) {
+            extra++;
+        }
+    }
+    size_t w = nchanged + extra;
+    size_t j = nchanged;
+    for (size_t i = nplan; i-- > 0 && w > 0;) {
+        if (j > 0 && changed_idx[j - 1] == i) {
+            changed_idx[--w] = i;
+            j--;
+        } else if (reported_secret_write(&plan[i])) {
+            changed_idx[--w] = i;
+            if (plan[i].key->flags & ESPOS_CFG_FLAG_RESTART_REQUIRED) {
+                *restart = true;
+            }
+        }
+    }
+    return nchanged + extra;
+}
+
 static char *make_report(bool ok, bool dry_run, const espos_config_import_result_t *r,
                          const espos_config_plan_entry_t *plan, const size_t *changed_idx, size_t nchanged,
                          const problems_t *skipped, const problems_t *errors)
@@ -279,6 +331,20 @@ static char *make_report(bool ok, bool dry_run, const espos_config_import_result
     }
     /* A report missing part of its list would read as "nothing else was
      * wrong", so a short one is no report: the caller sends its fallback. */
+    char *txt = built ? cJSON_PrintUnformatted(root) : NULL;
+    cJSON_Delete(root);
+    return txt;
+}
+
+static char *make_conflict_report(const espos_config_import_result_t *r)
+{
+    cJSON *root = cJSON_CreateObject();
+    if (!root) {
+        return NULL;
+    }
+    bool built = cJSON_AddStringToObject(root, "error", "conflict") &&
+                 cJSON_AddStringToObject(root, "path", r->error_path) &&
+                 cJSON_AddStringToObject(root, "message", r->error_msg);
     char *txt = built ? cJSON_PrintUnformatted(root) : NULL;
     cJSON_Delete(root);
     return txt;
@@ -380,11 +446,11 @@ static bool json_has_nul(const char *p, const char *end)
  * the earlier valid one with it. `pending` says plan[*nplan] holds the new
  * entry, which moves down with the rest. */
 static void drop_earlier(espos_config_plan_entry_t *plan, uint8_t **blobs, size_t *nplan, bool pending,
-                         const espos_cfg_ns_t *nd, const espos_cfg_key_t *kd)
+                         const espos_cfg_ns_t *nd, const espos_cfg_key_t *kd, bool expect)
 {
     size_t total = *nplan + (pending ? 1 : 0);
     for (size_t i = 0; i < *nplan; i++) {
-        if (plan[i].ns == nd && plan[i].key == kd) {
+        if (plan[i].ns == nd && plan[i].key == kd && plan[i].expect == expect) {
             free(blobs[i]);
             memmove(&plan[i], &plan[i + 1], (total - i - 1) * sizeof(*plan));
             memmove(&blobs[i], &blobs[i + 1], (total - i - 1) * sizeof(*blobs));
@@ -455,8 +521,12 @@ esp_err_t espos_config_import_json_ex(const char *json, size_t json_len, const e
 
     /* Upper bound on plan size: every JSON leaf. */
     for (cJSON *jns = root->child; jns; jns = jns->next) {
+        bool exp = jns->string && strcmp(jns->string, "_expect") == 0;
         for (cJSON *jk = jns->child; cJSON_IsObject(jns) && jk; jk = jk->next) {
             leaves++;
+            for (cJSON *jx = jk->child; exp && cJSON_IsObject(jk) && jx; jx = jx->next) {
+                leaves++;
+            }
         }
     }
     plan = calloc(leaves ? leaves : 1, sizeof(*plan));
@@ -484,7 +554,89 @@ esp_err_t espos_config_import_json_ex(const char *json, size_t json_len, const e
     /* Pass 1: validate everything, build the plan. Nothing is written yet. */
     for (cJSON *jns = root->child; jns; jns = jns->next) {
         const char *nsname = jns->string ? jns->string : "";
-        if (strcmp(nsname, "_meta") == 0) {
+        if (strcmp(nsname, "_meta") == 0 || strcmp(nsname, "_rev") == 0) {
+            continue; /* the file's origin; the revision GET /config?rev=1 adds */
+        }
+        if (strcmp(nsname, "_expect") == 0) {
+            /* Preconditions are never skipped, whatever the mode: one left
+             * out would let the write go through unchecked. */
+            if (!cJSON_IsObject(jns)) {
+                PROBLEM(false, nsname, NULL, "expected object of namespaces");
+                continue;
+            }
+            /* Read first: a secret before it in the object needs it too. */
+            bool have_rev = false;
+            uint64_t since = 0;
+            cJSON *jrev = cJSON_GetObjectItemCaseSensitive(jns, "_rev");
+            if (jrev) {
+                have_rev = cJSON_IsString(jrev) && espos_config_revision_parse(jrev->valuestring, &since);
+                if (!have_rev) {
+                    PROBLEM(false, "_expect._rev", NULL, "not a revision");
+                }
+            }
+            for (cJSON *jx = jns->child; jx; jx = jx->next) {
+                if (jx == jrev) {
+                    continue;
+                }
+                char xns[40];
+                snprintf(xns, sizeof(xns), "_expect.%s", jx->string ? jx->string : "");
+                const espos_cfg_ns_t *nd = espos_config_find_ns(jx->string ? jx->string : "");
+                if (!nd) {
+                    PROBLEM(false, xns, NULL, "unknown namespace");
+                    continue;
+                }
+                if (!cJSON_IsObject(jx)) {
+                    PROBLEM(false, xns, NULL, "expected object of keys");
+                    continue;
+                }
+                for (cJSON *jk = jx->child; jk; jk = jk->next) {
+                    const char *kname = jk->string ? jk->string : "";
+                    const espos_cfg_key_t *kd = espos_config_find_key(nd, kname);
+                    if (!kd) {
+                        PROBLEM(false, xns, kname, "unknown key");
+                        continue;
+                    }
+                    espos_config_plan_entry_t *e = &plan[nplan];
+                    if (kd->flags & ESPOS_CFG_FLAG_SECRET) {
+                        /* An answer to "is it this?" would read the secret
+                         * out one guess at a time: only "not written since"
+                         * can be asked. */
+                        if (!cJSON_IsString(jk) || strcmp(jk->valuestring, ESPOS_CONFIG_SECRET_SENTINEL) != 0) {
+                            PROBLEM(false, xns, kname, "a secret cannot be a precondition");
+                            continue;
+                        }
+                        if (!have_rev) {
+                            PROBLEM(false, xns, kname, "an unchanged secret needs _expect._rev");
+                            continue;
+                        }
+                        e->unchanged = true;
+                        e->since = since;
+                        e->ns = nd;
+                        e->key = kd;
+                        e->expect = true;
+                        drop_earlier(plan, blobs, &nplan, true, nd, kd, true);
+                        nplan++;
+                        continue;
+                    }
+                    if (cJSON_IsNull(jk)) {
+                        e->reset = true;
+                    } else {
+                        char msg[80];
+                        if (!decode_value(kd, jk, &e->val, &blobs[nplan], msg, sizeof(msg))) {
+                            free(blobs[nplan]);
+                            blobs[nplan] = NULL;
+                            memset(e, 0, sizeof(*e));
+                            PROBLEM(false, xns, kname, msg);
+                            continue;
+                        }
+                    }
+                    e->ns = nd;
+                    e->key = kd;
+                    e->expect = true;
+                    drop_earlier(plan, blobs, &nplan, true, nd, kd, true);
+                    nplan++;
+                }
+            }
             continue;
         }
         const espos_cfg_ns_t *nd = espos_config_find_ns(nsname);
@@ -515,14 +667,14 @@ esp_err_t espos_config_import_json_ex(const char *json, size_t json_len, const e
             e->key = kd;
             if (cJSON_IsNull(jk)) {
                 e->reset = true;
-                drop_earlier(plan, blobs, &nplan, true, nd, kd);
+                drop_earlier(plan, blobs, &nplan, true, nd, kd, false);
                 nplan++;
                 continue;
             }
             if ((kd->flags & ESPOS_CFG_FLAG_SECRET) && cJSON_IsString(jk) && jk->valuestring &&
                 strcmp(jk->valuestring, ESPOS_CONFIG_SECRET_SENTINEL) == 0) {
                 memset(e, 0, sizeof(*e));
-                drop_earlier(plan, blobs, &nplan, false, nd, kd);
+                drop_earlier(plan, blobs, &nplan, false, nd, kd, false);
                 continue; /* redacted value echoed back: leave untouched */
             }
             char msg[80];
@@ -535,7 +687,7 @@ esp_err_t espos_config_import_json_ex(const char *json, size_t json_len, const e
                 PROBLEM(opts->skip_invalid, nsname, kname, msg);
                 continue;
             }
-            drop_earlier(plan, blobs, &nplan, true, nd, kd);
+            drop_earlier(plan, blobs, &nplan, true, nd, kd, false);
             nplan++;
         }
     }
@@ -550,11 +702,20 @@ esp_err_t espos_config_import_json_ex(const char *json, size_t json_len, const e
     {
         size_t nchanged = 0;
         bool restart = false;
-        err = opts->dry_run ? espos_config_preview_plan(plan, nplan, changed_idx, &nchanged, &restart)
-                            : espos_config_apply_plan(plan, nplan, changed_idx, &nchanged, &restart);
+        size_t conflict = 0;
+        err = opts->dry_run ? espos_config_preview_plan(plan, nplan, changed_idx, &nchanged, &restart, &conflict)
+                            : espos_config_apply_plan(plan, nplan, changed_idx, &nchanged, &restart, &conflict);
+        if (err == ESP_OK) {
+            nchanged = report_secret_writes(plan, nplan, changed_idx, nchanged, &restart);
+        }
         result->changed = nchanged;
         result->restart_required = restart;
-        if (err != ESP_OK) {
+        if (err == ESP_ERR_INVALID_VERSION) {
+            set_error(result, plan[conflict].ns->name, plan[conflict].key->name, "has changed");
+            if (out_report_json) {
+                *out_report_json = make_conflict_report(result);
+            }
+        } else if (err != ESP_OK) {
             set_error(result, "", NULL, opts->dry_run ? "storage read failed" : "storage write failed");
             ESP_LOGE(TAG, "import: %s (%s)", opts->dry_run ? "dry run failed" : "partial write failure",
                      esp_err_to_name(err));

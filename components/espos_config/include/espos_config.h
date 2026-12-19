@@ -41,6 +41,10 @@ extern "C" {
  * migrations (see espos_config_register_migration) and stamps the current
  * version. Must be called before any other function.
  *
+ * The first call draws this boot's id (see espos_config_revision) with the
+ * bootloader's entropy source switched on for a moment, so call it before
+ * the application starts the ADC: espos_init() does, before anything else.
+ *
  * @param backend  NULL for the NVS backend, or an injected backend (tests).
  * @param backend_ctx  passed through to the backend.
  */
@@ -125,6 +129,14 @@ esp_err_t espos_config_set_i32(const char *ns, const char *key, int32_t v);
 esp_err_t espos_config_set_float(const char *ns, const char *key, float v);
 esp_err_t espos_config_set_str(const char *ns, const char *key, const char *v);
 esp_err_t espos_config_set_blob(const char *ns, const char *key, const void *buf, size_t len);
+
+/** The store's revision, "<boot>-<stamp>": a write stamp tagged with an id
+ * this boot drew at random, since stamps start over at every boot. A client
+ * that read the config after taking it can ask, in "_expect", that a key was
+ * not changed since (espos_config_import_json_ex()). buf needs
+ * ESPOS_CONFIG_REVISION_LEN bytes. */
+#define ESPOS_CONFIG_REVISION_LEN 30
+esp_err_t espos_config_revision(char *buf, size_t len);
 
 /** A point in the store's write order, for espos_config_set_i32_unless_written().
  * 0 before init. 64 bits, so the count of writes never wraps. */
@@ -258,7 +270,10 @@ esp_err_t espos_config_unsubscribe(espos_config_change_cb_t cb, void *arg);
 esp_err_t espos_config_export_json(const char *only_ns, bool include_secrets, char **out_json);
 
 typedef struct {
-    size_t changed;          /* keys whose effective value changed */
+    /* Keys whose effective value changed, and every secret written with a
+     * value other than its default: whether it held that value already is
+     * not told. */
+    size_t changed;
     bool restart_required;   /* at least one changed key is flagged restart_required */
     /* On validation failure: the first offending "ns.key" and a reason. */
     char error_path[40];
@@ -312,6 +327,18 @@ typedef struct {
  * where path and message repeat the first entry of errors (and result->error_*).
  * A top-level "_meta" member is ignored in every mode: the web UI writes the
  * firmware a file came from there, and no namespace name can start with "_".
+ * A top-level "_expect" member holds preconditions, shaped like the document
+ * ({"wifi":{"ssid0":"Boat","bssid0":null}}, null for the default): each key's
+ * current value must equal it, checked under the same lock as the write, or
+ * nothing is written and ESP_ERR_INVALID_VERSION comes back with the report
+ *   {"error":"conflict","path":"wifi.ssid0","message":"has changed"}.
+ * Its unknown keys refuse the document in every mode, and so does a secret
+ * key with a value, which a precondition would let a client guess at. A
+ * secret can only be expected unchanged: "_expect":{"_rev":"<revision>",
+ * "wifi":{"psk0":"********"}} holds while psk0 has not changed since that
+ * revision (espos_config_revision()); a write of the value already there is
+ * no change, a change and back is two. A revision from another boot, or
+ * one later than the store's, never holds; any other is taken as given. A top-level "_rev", which GET /config?rev=1 adds, is ignored.
  * opts == NULL behaves as espos_config_import_json(..., false, ...).
  */
 esp_err_t espos_config_import_json_ex(const char *json, size_t json_len, const espos_config_import_opts_t *opts,

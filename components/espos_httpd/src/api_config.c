@@ -20,6 +20,7 @@ static esp_err_t config_get(httpd_req_t *req)
 {
     char ns[24] = { 0 };
     const char *only = NULL;
+    bool want_rev = false;
     size_t qlen = httpd_req_get_url_query_len(req);
     if (qlen > 0) {
         char q[128];
@@ -34,7 +35,15 @@ static esp_err_t config_get(httpd_req_t *req)
                 /* present but longer than any namespace can be */
                 return espos_httpd_send_error(req, "404 Not Found", "unknown_namespace", "no such namespace");
             }
+            char rv[4];
+            want_rev = httpd_query_key_value(q, "rev", rv, sizeof(rv)) == ESP_OK && strcmp(rv, "1") == 0;
         }
+    }
+    /* Taken before the read: a write in between makes a later "_expect"
+     * fail when it need not, never pass when it should not. */
+    char rev[ESPOS_CONFIG_REVISION_LEN] = { 0 };
+    if (want_rev && espos_config_revision(rev, sizeof(rev)) != ESP_OK) {
+        return espos_httpd_send_error(req, "500 Internal Server Error", "export_failed", "no revision");
     }
     char *json = NULL;
     esp_err_t err = espos_config_export_json(only, false, &json);
@@ -43,6 +52,19 @@ static esp_err_t config_get(httpd_req_t *req)
     }
     if (err != ESP_OK || !json) {
         return espos_httpd_send_error(req, "500 Internal Server Error", "export_failed", esp_err_to_name(err));
+    }
+    if (want_rev && json[0] == '{') {
+        /* {"_rev":"…", then the namespaces; "{}" has none to follow. */
+        size_t n = strlen(json);
+        char *with = malloc(n + sizeof(rev) + 16);
+        if (!with) {
+            free(json);
+            return espos_httpd_send_error(req, "500 Internal Server Error", "export_failed", "out of memory");
+        }
+        bool empty = json[1] == '}';
+        snprintf(with, n + sizeof(rev) + 16, "{\"_rev\":\"%s\"%s%s", rev, empty ? "" : ",", json + 1);
+        free(json);
+        json = with;
     }
     err = espos_httpd_send_json(req, NULL, json);
     free(json);
@@ -121,6 +143,12 @@ static esp_err_t config_put(httpd_req_t *req)
         } else {
             err = espos_httpd_send_json(req, NULL, "{\"changed\":[],\"skipped\":[],\"restart_required\":false}");
         }
+    } else if (err == ESP_ERR_INVALID_VERSION) {
+        /* A "_expect" precondition no longer holds: another client changed
+         * the setting since this one read it, and nothing was written. */
+        ESP_LOGW(TAG, "config refused: %s %s", res.error_path, res.error_msg);
+        err = espos_httpd_send_json(req, "409 Conflict",
+                                    report ? report : "{\"error\":\"conflict\",\"path\":\"\",\"message\":\"has changed\"}");
     } else if (err == ESP_ERR_INVALID_ARG) {
         ESP_LOGW(TAG, "config rejected: %s: %s", res.error_path, res.error_msg);
         err = espos_httpd_send_json(req, "400 Bad Request",
