@@ -289,8 +289,9 @@ esp_err_t espos_sk_send_raw(const char *json);
  *   ESP_OK              applied -- answered COMPLETED 200,
  *   ESP_ERR_INVALID_ARG the value made no sense -- COMPLETED 400,
  *   anything else       COMPLETED 502.
- * Answer later instead by returning ESPOS_SK_PUT_PENDING and calling
- * espos_sk_put_respond() when the work is done; the server waits 60 s.
+ * Answer later instead by copying espos_sk_put_request_id(), returning
+ * ESPOS_SK_PUT_PENDING and calling espos_sk_put_respond() with that id when
+ * the work is done; the server waits 60 s.
  *
  * cb runs on the stream task: copy what you need, do not block, and do not
  * call back into espos_sk_* calls that wait on the stream. Publishing the
@@ -308,6 +309,15 @@ typedef esp_err_t (*espos_sk_put_handler_t)(const char *path, const char *value_
 
 /** Returned by a handler that will answer later via espos_sk_put_respond(). */
 #define ESPOS_SK_PUT_PENDING 1
+
+/**
+ * The requestId of the PUT whose handler is running, for a handler that
+ * returns ESPOS_SK_PUT_PENDING: copy it before returning, since the string
+ * is gone once the handler returns. Never NULL inside a handler (an item
+ * without a requestId is a delta, not a PUT); NULL outside one, and on any
+ * task other than the one running the handler.
+ */
+const char *espos_sk_put_request_id(void);
 
 #define ESPOS_SK_MAX_PUT_HANDLERS 16
 esp_err_t espos_sk_put_handler_register(const char *path, espos_sk_put_handler_t cb, void *arg);

@@ -10,6 +10,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "unity.h"
 #include "espos_sk.h"
 #include "espos_sk_priv.h"
@@ -372,6 +374,60 @@ TEST_CASE("a handler slot taken over by another path leaves every path unknown",
         TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister(path));
     }
     stream_up();
+    drain();
+    stream_down();
+}
+
+static char s_seen_id[32];
+static char s_other_task_id[32];
+
+static void peek_task(void *arg)
+{
+    const char *id = espos_sk_put_request_id();
+    snprintf(s_other_task_id, sizeof(s_other_task_id), "%s", id ? id : "(null)");
+    xTaskNotifyGive((TaskHandle_t)arg);
+    vTaskDelete(NULL);
+}
+
+static esp_err_t on_put_later(const char *path, const char *value_json, void *arg)
+{
+    (void)path;
+    (void)value_json;
+    (void)arg;
+    const char *id = espos_sk_put_request_id();
+    snprintf(s_seen_id, sizeof(s_seen_id), "%s", id ? id : "(null)");
+    /* another task asking while the handler runs gets nothing */
+    xTaskCreate(peek_task, "peek", 4096, xTaskGetCurrentTaskHandle(), 5, NULL);
+    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
+    return ESPOS_SK_PUT_PENDING;
+}
+
+/* A handler that answers once the work is done needs the request's id;
+ * without it ESPOS_SK_PUT_PENDING leaves the client waiting 60 s. */
+TEST_CASE("a handler sees its request id and answers later", "[inbound][putmeta]")
+{
+    stream_up();
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm20.state", on_put_later, NULL));
+    drain();
+    TEST_ASSERT_NULL(espos_sk_put_request_id());
+
+    const char *put = "{\"requestId\":\"req-20\",\"context\":\"vessels.self\","
+                      "\"put\":[{\"path\":\"pm20.state\",\"value\":true}]}";
+    char err[64];
+    TEST_ASSERT_TRUE(espos_sk_inbound_handle_frame(put, strlen(put), err, sizeof(err)));
+    TEST_ASSERT_EQUAL_STRING("req-20", s_seen_id);
+    TEST_ASSERT_EQUAL_STRING("(null)", s_other_task_id);
+    TEST_ASSERT_NULL(espos_sk_put_request_id()); /* only while the handler runs */
+    drain();
+    TEST_ASSERT_EQUAL(1, frames_with("\"state\":\"PENDING\""));
+    TEST_ASSERT_EQUAL(0, frames_with("COMPLETED"));
+
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_respond("req-20", "COMPLETED", 200, NULL));
+    drain();
+    TEST_ASSERT_EQUAL(1, frames_with("\"requestId\":\"req-20\""));
+    TEST_ASSERT_EQUAL(1, frames_with("COMPLETED"));
+
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm20.state"));
     drain();
     stream_down();
 }

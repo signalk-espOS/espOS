@@ -7,6 +7,7 @@
  * stream task needs is behind espos_sk_inbound_* (sk_ws.c calls those);
  * the public espos_sk_subscribe/put/send_raw are thread-safe.
  */
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -772,6 +773,22 @@ static bool dispatch(const espos_sk_update_t *u, void *arg)
  * The answer is sent per item, because a request names one path in practice
  * (signalk-server's handlePut writes exactly one) and a per-item answer is
  * the only one that can carry a per-item status. */
+/* The request being handled, for espos_sk_put_request_id(). Handlers run
+ * one at a time on the stream task. Any other task asking gets NULL: the
+ * id is answered only to the task running the handler, so no other task
+ * ever reads s_put_request_id, which therefore needs no lock. */
+static const char *s_put_request_id;
+static _Atomic(TaskHandle_t) s_put_task;
+
+const char *espos_sk_put_request_id(void)
+{
+    TaskHandle_t self = xTaskGetCurrentTaskHandle();
+    if (!self || atomic_load(&s_put_task) != self) {
+        return NULL;
+    }
+    return s_put_request_id;
+}
+
 static bool dispatch_put(const espos_sk_update_t *u, void *arg)
 {
     bool *answered = arg;
@@ -803,7 +820,11 @@ static bool dispatch_put(const espos_sk_update_t *u, void *arg)
         return true;
     }
 
+    s_put_request_id = u->request_id;
+    atomic_store(&s_put_task, xTaskGetCurrentTaskHandle());
     esp_err_t err = cb(u->path, u->value_json ? u->value_json : "null", cb_arg);
+    atomic_store(&s_put_task, NULL);
+    s_put_request_id = NULL;
     if (!u->request_id) {
         return true;   /* nothing to answer to */
     }

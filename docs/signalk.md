@@ -437,6 +437,14 @@ What your handler returns becomes the answer:
 | `ESPOS_SK_PUT_PENDING` | `PENDING` 202; you call `espos_sk_put_respond()` later |
 | *(no handler for the path)* | `COMPLETED` 405 |
 
+A handler runs on the stream task and must not block. When the work takes
+time (a relay that waits out a reversal pause, a motor that has to reach a
+position), answer once it is done: copy `espos_sk_put_request_id()` inside
+the handler, return `ESPOS_SK_PUT_PENDING`, and call
+`espos_sk_put_respond(id, "COMPLETED", 200, NULL)` from the task that does
+the work. Answering 200 before the change happened tells the client it is
+in effect while it is not.
+
 ### Three things that are easy to get wrong
 
 **The device must publish the path first.** signalk-server sends a PUT to a
