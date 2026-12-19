@@ -441,6 +441,11 @@ What your handler returns becomes the answer:
 A request that names several paths gets one answer, after all of them
 ran: the first failure, else the deferred answer, else 200.
 
+When the outgoing queue has no room for the answer, the handler is not
+called at all: a change the client never hears about would make it retry
+something already done. The request times out on the server, or gets 503
+if a slot frees in time.
+
 A handler runs on the stream task and must not block. When the work takes
 time (a relay that waits out a reversal pause, a motor that has to reach a
 position), answer once it is done: call `espos_sk_put_defer()` in the

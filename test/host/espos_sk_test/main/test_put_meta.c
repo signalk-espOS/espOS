@@ -459,6 +459,39 @@ TEST_CASE("no deferring without room for the answer", "[inbound][putmeta]")
     stream_down();
 }
 
+static int s_applied;
+
+static esp_err_t on_put_count(const char *path, const char *value_json, void *arg)
+{
+    (void)path;
+    (void)value_json;
+    (void)arg;
+    s_applied++;
+    return ESP_OK;
+}
+
+/* With the queue full the answer could not go out, so the change must not
+ * happen either: the client would read the silence as a failure. */
+TEST_CASE("a PUT with no room for its answer is not applied", "[inbound][putmeta]")
+{
+    stream_up();
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm40.state", on_put_count, NULL));
+    drain();
+    s_applied = 0;
+    while (espos_sk_send_raw("{\"filler\":1}") == ESP_OK) {
+    }
+    TEST_ASSERT_TRUE(put_frame("req-40", "{\"path\":\"pm40.state\",\"value\":true}"));
+    TEST_ASSERT_EQUAL(0, s_applied);
+    drain();
+    TEST_ASSERT_TRUE(put_frame("req-41", "{\"path\":\"pm40.state\",\"value\":true}"));
+    TEST_ASSERT_EQUAL(1, s_applied);
+    drain();
+    TEST_ASSERT_EQUAL(1, frames_with("\"requestId\":\"req-41\""));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm40.state"));
+    drain();
+    stream_down();
+}
+
 static espos_sk_put_token_t s_kept;
 
 static esp_err_t on_put_keep(const char *path, const char *value_json, void *arg)

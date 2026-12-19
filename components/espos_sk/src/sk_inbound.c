@@ -1015,6 +1015,13 @@ static bool dispatch_put(const espos_sk_update_t *u, void *arg)
     if (u->request_id && !s_frame_token && !s.frame_slot && s.raw_n + owed_count_locked() < MAX_RAW) {
         s.frame_slot = true;
     }
+    /* A frame with nothing held for its answer could change the device
+     * and then fail to say so; the client would retry a change already
+     * made. Not acting leaves it a plain timeout. */
+    bool can_answer = !u->request_id || s_frame_token || s.frame_slot;
+    if (!can_answer) {
+        s.puts_rejected++;
+    }
     for (size_t i = 0; s.handlers && i < ESPOS_SK_MAX_PUT_HANDLERS; i++) {
         if (s.handlers[i].used && strcmp(s.handlers[i].path, u->path) == 0) {
             cb = s.handlers[i].cb;
@@ -1023,6 +1030,13 @@ static bool dispatch_put(const espos_sk_update_t *u, void *arg)
         }
     }
     unlock();
+
+    if (!can_answer) {
+        ESP_LOGW(TAG, "PUT %s: no room to answer, not applied", u->path);
+        frame_fail(503, "device busy, not applied");
+        *answered = true;
+        return true;
+    }
 
     if (!cb) {
         /* No handler: 405, the same answer signalk-server gives for a path
