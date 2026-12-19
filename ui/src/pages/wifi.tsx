@@ -66,9 +66,14 @@ export function WifiPage() {
       return "ok";
     } catch (e) {
       if (e instanceof ApiFailure && e.status === 409) {
-        setMsg("This network was changed elsewhere since the page loaded; nothing was changed.");
-        // The refusal's revision comes with the status, which the stream may not have resent.
-        await Promise.all([load(), get<WifiStatus>("/wifi/status").then((d) => wifiStore.set(d), () => undefined)]);
+        // The refusal's revision comes with the status, which the stream may not
+        // have resent; a status the stream sent meanwhile is newer than this answer.
+        const before = wifiStore.value;
+        const fresh = await get<WifiStatus>("/wifi/status").then((d) => { if (wifiStore.value === before) wifiStore.set(d); return true; }, () => false);
+        await load();
+        setMsg(fresh
+          ? "This network was changed elsewhere since the page loaded; nothing was changed."
+          : "This network was changed elsewhere since the page loaded; nothing was changed. Reload the page before trying again.");
         return "conflict";
       }
       setMsg(errText(e));

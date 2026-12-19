@@ -162,7 +162,7 @@ esp_err_t espos_wifi_status_json(char **out_json);
  * SSE event fires when they are ready. While the radio is busy (an
  * association in flight, or the 5 GHz check's scan) the scan is queued and
  * starts once it is free: ESP_OK either way, espos_wifi_scan_queued() tells
- * which. */
+ * which. ESP_ERR_INVALID_STATE while WiFi is stopped or stopping. */
 esp_err_t espos_wifi_scan_start(void);
 /** True while a scan asked for is waiting for the radio. */
 bool espos_wifi_scan_queued(void);

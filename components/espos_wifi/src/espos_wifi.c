@@ -68,6 +68,10 @@ static struct {
      * Only a failed request sets it and only the reload clears it: a request
      * that succeeds must not cancel the debt of one that failed meanwhile. */
     atomic_bool cfg_reload_owed;
+    /* espos_config_write_stamp() before the last read of the config: a write
+     * since, which no notification brought (a full subscriber table, a reset
+     * to the default over an unreadable value), is caught on the stall tick. */
+    uint64_t cfg_read_stamp;
     /* scan_running() wrote a scan off: the stall tick tells the page, which
      * otherwise waits for a wifi_scan event that never comes. */
     bool scan_lost;
@@ -428,10 +432,12 @@ static void stall_timer_cb(TimerHandle_t t)
     if (!s.lock || !s.sm_ready) {
         return;
     }
-    if (atomic_load(&s.cfg_reload_owed) && s.started && s.cfg_debounce) {
-        request_cfg_reload();
-    }
+    const uint64_t stamp = espos_config_write_stamp();
     lock();
+    bool behind = stamp != s.cfg_read_stamp;
+    if ((atomic_load(&s.cfg_reload_owed) || behind) && s.started && s.cfg_debounce) {
+        request_cfg_reload(); /* never waits, so the lock may be held */
+    }
     queue_stall_report_locked();
     espos_wifi_sm_expire_idle(&s.sm);
     /* A queued scan behind a band scan that never reported back: band_running()
@@ -793,6 +799,7 @@ static void cfg_debounce_cb(TimerHandle_t t)
     espos_wifi_cfg_t c;
     uint8_t slot[ESPOS_WIFI_MAX_NETWORKS] = { 0 };
     char rev[ESPOS_CONFIG_REVISION_LEN] = { 0 };
+    const uint64_t read_stamp = espos_config_write_stamp();
     (void)espos_config_revision(rev, sizeof(rev)); /* before the read: a write in between makes it older, never newer */
     load_cfg(&c, slot);
     uint32_t stall_ms = load_stall_ms();
@@ -802,6 +809,7 @@ static void cfg_debounce_cb(TimerHandle_t t)
     bool rev_moved = strcmp(s.cfg_rev, rev) != 0;
     memcpy(s.net_slot, slot, sizeof(s.net_slot));
     memcpy(s.cfg_rev, rev, sizeof(s.cfg_rev));
+    s.cfg_read_stamp = read_stamp;
     s.stall.ms = stall_ms;
     /* Applied at once, through the drainer like every other driver call. */
     if (s.drv->set_tx_power && s.sm_ready && espos_wifi_txp_request(&s.txp, tx_power_dbm)) {
@@ -1083,6 +1091,11 @@ esp_err_t espos_wifi_scan_start(void)
         return ESP_ERR_INVALID_STATE;
     }
     lock();
+    /* The endpoints outlive a stop; a scan accepted then would never run. */
+    if (!s.started || s.stopping || !s.sm_ready) {
+        unlock();
+        return ESP_ERR_INVALID_STATE;
+    }
     if (scan_running()) {
         queue_scan_locked(); /* a queued one may be free to go by now */
         unlock();
@@ -1464,6 +1477,7 @@ esp_err_t espos_wifi_start(void)
     espos_wifi_sm_init(&s.sm, &port, NULL, &cfg);
     memcpy(s.net_slot, slot, sizeof(s.net_slot));
     memcpy(s.cfg_rev, rev, sizeof(s.cfg_rev));
+    s.cfg_read_stamp = read_stamp;
     s.sm.verifying = s.verifying;
     espos_wifi_stall_reset(&s.stall.tracker);
     s.stall.ms = stall_ms;
@@ -1477,7 +1491,9 @@ esp_err_t espos_wifi_start(void)
         espos_httpd_sse_on_connect(sse_hello, NULL);
         s.api_registered = true;
     }
-    espos_config_subscribe(on_config_change, NULL);
+    if (espos_config_subscribe(on_config_change, NULL) != ESP_OK) {
+        ESP_LOGW(TAG, "no config subscription: WiFi settings apply on the stall tick, up to 10 s late");
+    }
     s.started = true;
     /* A write between the read above and here notified nobody listening:
      * read again, or the machine runs on it with an older revision than
