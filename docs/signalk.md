@@ -450,7 +450,9 @@ An answer that finds the queue full (that 503, a 400 for a malformed
 request, an `espos_sk_put_respond()`) is kept and sent once there is room,
 in the order the answers were given. Up to four wait at a time, each for
 about 65 s; past that an answer is dropped and logged, and the client times
-out.
+out. Slots held for answers come on top of the 16 the queue has for
+everything else, so they never cost `espos_sk_put()` or
+`espos_sk_send_raw()` room.
 
 A handler runs on the stream task and must not block. When the work takes
 time (a relay that waits out a reversal pause, a motor that has to reach a
@@ -517,9 +519,11 @@ espos_sk_flush(2000);      /* send what is buffered, then deep-sleep */
 Values are batched (`sk.batch_ms`), so a value published a millisecond
 before `esp_deep_sleep_start()` is still waiting when the radio goes off.
 `espos_sk_flush()` closes the batch and waits. It returns `ESP_OK` when
-nothing is left, `supportsPut` withdrawals included, `ESP_ERR_TIMEOUT` when
+nothing is left, `supportsPut` withdrawals, outgoing PUTs, raw frames and
+PUT answers already given included, `ESP_ERR_TIMEOUT` when
 the deadline passed, and `ESP_ERR_INVALID_STATE` when the stream is down and
-nothing can be sent.
+nothing can be sent. A deferred PUT whose worker has not answered yet is
+not waited for: finish that work, then flush.
 Never call it from the stream task or a subscription callback.
 
 The message being written at that moment counts as pending until the write

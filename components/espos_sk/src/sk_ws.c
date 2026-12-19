@@ -1451,8 +1451,11 @@ esp_err_t espos_sk_flush(uint32_t timeout_ms)
             return ESP_ERR_INVALID_STATE;
         }
         /* A supportsPut withdrawal lives in RAM only: one still owed when
-         * the device sleeps is lost, and the path stays writable to clients. */
-        if (st.pending == 0 && st.buffered == 0 && !espos_sk_inbound_put_meta_owed()) {
+         * the device sleeps is lost, and the path stays writable to clients.
+         * So is a PUT answer: a change made and never confirmed reads to the
+         * client as one that failed. */
+        if (st.pending == 0 && st.buffered == 0 && !espos_sk_inbound_put_meta_owed() &&
+            !espos_sk_inbound_frames_owed()) {
             return ESP_OK;
         }
         if ((int32_t)(now_ms() - deadline) >= 0) {

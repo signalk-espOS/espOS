@@ -29,9 +29,15 @@ static const char *TAG = "espos_skin";
 #define MAX_RAW        16
 #define MAX_OWED       4
 #define MAX_LATE       4 /* kept answers without a reservation */
-/* Answers that keep a reservation always find a place behind those: there
- * are never more reservations than queue slots. */
-#define LATE_RING   (MAX_LATE + MAX_RAW)
+/* Reservations for answers: the owed ones, the frame being handled, and
+ * those kept while they wait for room. Never more than MAX_HELD. */
+#define MAX_HELD (MAX_OWED + 1)
+/* The queue has a slot for every reservation on top of MAX_RAW, so
+ * whatever answers hold, other frames always get the MAX_RAW slots they
+ * had before answers were reserved. */
+#define RAW_RING (MAX_RAW + MAX_HELD)
+/* Answers that keep a reservation always find a place behind those. */
+#define LATE_RING   (MAX_LATE + MAX_HELD)
 #define OWED_ID_MAX 64
 /* signalk-server answers a PUT itself after 60 s; past that nobody waits. */
 #define OWED_TTL_MS 65000
@@ -167,8 +173,9 @@ static struct {
     size_t late_head, late_n, late_unreserved;
     espos_sk_put_token_t next_token;
     uint32_t now_ms; /* as of the last espos_sk_inbound_tick() */
-    char *raw[MAX_RAW];        /* outbound frames waiting for the stream task */
+    char *raw[RAW_RING];       /* outbound frames waiting for the stream task */
     size_t raw_head, raw_n;
+    bool raw_inflight; /* a frame taken from raw[] that may still be being written */
     bool connected;
     /* A queue slot kept for the answer of the PUT frame being handled, so
      * frames from other tasks cannot crowd it out while its paths run. */
@@ -292,10 +299,10 @@ static void uuid4(char out[40])
  * answer always finds room, even while the stream task is busy. */
 static esp_err_t enqueue_raw_reserved_locked(char *frame)
 {
-    if (s.raw_n >= MAX_RAW) {
+    if (s.raw_n >= RAW_RING) {
         return ESP_ERR_NO_MEM;
     }
-    s.raw[(s.raw_head + s.raw_n) % MAX_RAW] = frame;
+    s.raw[(s.raw_head + s.raw_n) % RAW_RING] = frame;
     s.raw_n++;
     return ESP_OK;
 }
@@ -373,10 +380,10 @@ static esp_err_t owed_send_locked(int k)
 
 static esp_err_t enqueue_raw_locked(char *frame)
 {
-    if (s.raw_n + owed_count_locked() >= MAX_RAW) {
+    if (s.raw_n + owed_count_locked() >= RAW_RING) {
         return ESP_ERR_NO_MEM;
     }
-    s.raw[(s.raw_head + s.raw_n) % MAX_RAW] = frame;
+    s.raw[(s.raw_head + s.raw_n) % RAW_RING] = frame;
     s.raw_n++;
     return ESP_OK;
 }
@@ -408,7 +415,7 @@ static void late_send_locked(void)
              * outside this ring: the reserved answers behind it wait for it
              * anyway, and counting them could block it for good. */
             size_t held = owed_count_locked() - (s.late_n - s.late_unreserved);
-            if (!reserved && s.raw_n + held >= MAX_RAW) {
+            if (!reserved && s.raw_n + held >= RAW_RING) {
                 return;
             }
             if (enqueue_raw_reserved_locked(s.late[k].frame) != ESP_OK) {
@@ -673,6 +680,15 @@ bool espos_sk_inbound_put_meta_owed(void)
     return owed;
 }
 
+bool espos_sk_inbound_frames_owed(void)
+{
+    ensure_init();
+    lock();
+    bool owed = s.raw_n || s.late_n || s.raw_inflight;
+    unlock();
+    return owed;
+}
+
 bool espos_sk_inbound_owns_put_meta(const char *path)
 {
     if (!path) {
@@ -768,6 +784,7 @@ void espos_sk_inbound_set_connected(bool connected)
             owed_free_locked(i);
         }
         late_clear_locked();
+        s.raw_inflight = false;
         s.frame_slot = false;
         s.dirty = s.n_subs > 0;
         for (size_t i = 0; s.handlers && i < ESPOS_SK_MAX_PUT_HANDLERS; i++) {
@@ -788,7 +805,7 @@ void espos_sk_inbound_set_connected(bool connected)
             }
         }
         for (size_t i = 0; i < s.raw_n; i++) {
-            free(s.raw[(s.raw_head + i) % MAX_RAW]);
+            free(s.raw[(s.raw_head + i) % RAW_RING]);
         }
         s.raw_n = 0;
     }
@@ -859,11 +876,13 @@ char *espos_sk_inbound_take_frame(void)
             s.withdraws[i].inflight = false;
         }
     }
+    s.raw_inflight = false;
     char *out = NULL;
     if (s.raw_n) {
         out = s.raw[s.raw_head];
-        s.raw_head = (s.raw_head + 1) % MAX_RAW;
+        s.raw_head = (s.raw_head + 1) % RAW_RING;
         s.raw_n--;
+        s.raw_inflight = true;
         late_send_locked();
         unlock();
         return out;
@@ -1053,7 +1072,8 @@ espos_sk_put_token_t espos_sk_put_defer(void)
         slot = s.owed[i].used ? -1 : i;
     }
     bool queued = slot >= 0 && !owed_has_id_locked(s_put_request_id) && s.connected &&
-                  s.raw_n + owed_count_locked() - s.frame_slot + 2 <= MAX_RAW;
+                  owed_count_locked() - s.frame_slot < MAX_HELD &&
+                  s.raw_n + owed_count_locked() - s.frame_slot + 2 <= RAW_RING;
     if (queued) {
         s.frame_slot = false; /* the deferred answer keeps its own */
         queued = enqueue_raw_locked(pending) == ESP_OK;
@@ -1096,7 +1116,8 @@ static bool dispatch_put(const espos_sk_update_t *u, void *arg)
     void *cb_arg = NULL;
     lock();
     s.puts_in++;
-    if (u->request_id && !s_frame_token && !s.frame_slot && s.raw_n + owed_count_locked() < MAX_RAW) {
+    if (u->request_id && !s_frame_token && !s.frame_slot && owed_count_locked() < MAX_HELD &&
+        s.raw_n + owed_count_locked() < RAW_RING) {
         s.frame_slot = true;
     }
     /* A frame with nothing held for its answer could change the device

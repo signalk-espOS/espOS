@@ -29,6 +29,10 @@ static void clear(void)
     s_n = 0;
 }
 
+/* What an empty queue takes: 16 frames, plus the 5 slots held for answers
+ * when nothing holds them. */
+#define QUEUE_FREE 21
+
 static void drain(void)
 {
     clear();
@@ -544,7 +548,7 @@ TEST_CASE("kept answers go out in order and expire", "[inbound][putmeta]")
     espos_sk_inbound_tick(5000 + 66000); /* still no room when it expires */
     drain();
     TEST_ASSERT_EQUAL(0, frames_with("\"requestId\":\"req-44\""));
-    TEST_ASSERT_EQUAL(16, frames_with("\"filler\""));
+    TEST_ASSERT_EQUAL(QUEUE_FREE, frames_with("\"filler\""));
     stream_down();
 }
 
@@ -798,7 +802,7 @@ TEST_CASE("a later path's failure answers a deferred request", "[inbound][putmet
     while (espos_sk_send_raw("{\"filler\":1}") == ESP_OK) {
         n++;
     }
-    TEST_ASSERT_EQUAL(16, n); /* no slot stays kept for the dropped answer */
+    TEST_ASSERT_EQUAL(QUEUE_FREE, n); /* no slot stays kept for the dropped answer */
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm28.a"));
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm28.b"));
     drain();
@@ -872,5 +876,63 @@ TEST_CASE("a deferred answer's message keeps whole characters", "[inbound][putme
     TEST_ASSERT_NOT_NULL(strstr(s_frames[s_n - 1], "aaaaaaaa\""));
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm32.state"));
     drain();
+    stream_down();
+}
+
+/* Answers owed by workers hold slots, but never the 16 that outgoing PUTs
+ * and raw sends had before answers were held. */
+TEST_CASE("held answers leave other frames their room", "[inbound][putmeta]")
+{
+    stream_up();
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm33.a", on_put_keep, NULL));
+    drain();
+    espos_sk_put_token_t tok[4];
+    for (int i = 0; i < 4; i++) {
+        char id[16];
+        snprintf(id, sizeof(id), "req-33%d", i);
+        TEST_ASSERT_TRUE(put_frame(id, "{\"path\":\"pm33.a\",\"value\":true}"));
+        TEST_ASSERT_NOT_EQUAL(0, s_kept);
+        tok[i] = s_kept;
+    }
+    drain();
+    int n = 0;
+    while (espos_sk_send_raw("{\"filler\":1}") == ESP_OK) {
+        n++;
+    }
+    TEST_ASSERT_GREATER_OR_EQUAL(16, n);
+    for (int i = 0; i < 4; i++) {
+        TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_complete(tok[i], 200, NULL));
+    }
+    drain();
+    TEST_ASSERT_EQUAL(4, frames_with("\"statusCode\":200"));
+    s_kept = 0;
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm33.a"));
+    drain();
+    stream_down();
+}
+
+/* espos_sk_flush() waits on this: an answer given and not yet written is
+ * still owed, whether queued, kept for room or being written. */
+TEST_CASE("an answer counts as owed until it was written", "[inbound][putmeta]")
+{
+    stream_up();
+    drain();
+    TEST_ASSERT_FALSE(espos_sk_inbound_frames_owed());
+    while (espos_sk_send_raw("{\"filler\":1}") == ESP_OK) {
+    }
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_respond("req-34", "COMPLETED", 200, NULL));
+    TEST_ASSERT_TRUE(espos_sk_inbound_frames_owed());
+    char *f;
+    int left = QUEUE_FREE;
+    while (left-- > 0 && (f = espos_sk_inbound_take_frame()) != NULL) {
+        free(f);
+    }
+    f = espos_sk_inbound_take_frame(); /* the kept answer, now being written */
+    TEST_ASSERT_NOT_NULL(f);
+    TEST_ASSERT_NOT_NULL(strstr(f, "req-34"));
+    free(f);
+    TEST_ASSERT_TRUE(espos_sk_inbound_frames_owed());
+    TEST_ASSERT_NULL(espos_sk_inbound_take_frame()); /* asked again: it went */
+    TEST_ASSERT_FALSE(espos_sk_inbound_frames_owed());
     stream_down();
 }

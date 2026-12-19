@@ -281,6 +281,9 @@ uint32_t espos_sk_inbound_put_gen(void);
 espos_sk_put_touch_t espos_sk_inbound_put_touched(const char *path, uint32_t since);
 /* True while a supportsPut withdrawal is owed to the server or being sent. */
 bool espos_sk_inbound_put_meta_owed(void);
+/* True while a control frame (a PUT answer, an outbound PUT, a raw send)
+ * waits in the queue, is kept for room, or is being written. */
+bool espos_sk_inbound_frames_owed(void);
 
 /* The declared-meta table and its reconciliation bookkeeping (sk_meta.c,
  * pure: sk_ws.c holds one under its lock, the host tests drive it). */

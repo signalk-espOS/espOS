@@ -263,13 +263,16 @@ esp_err_t espos_sk_unsubscribe(int handle);
  * be NULL) gets the server's response — state COMPLETED/FAILED with
  * statusCode — or state "TIMEOUT" after 10 s. Queued if the stream is
  * momentarily busy; ESP_ERR_INVALID_STATE when not connected, ESP_ERR_NO_MEM
- * when 8 requests are already in flight.
+ * when 8 requests are already in flight or the stream's queue of 16 frames
+ * is full. Slots held for answers to PUTs from the server come on top of
+ * those 16.
  */
 typedef void (*espos_sk_put_cb_t)(const char *request_id, const char *state, int status_code, const char *message, void *arg);
 esp_err_t espos_sk_put(const char *path, const char *value_json, espos_sk_put_cb_t cb, void *arg);
 
 /** Send an arbitrary text frame on the stream (e.g. an inbound delta the
- * server should ingest as-is). ESP_ERR_INVALID_STATE when not connected. */
+ * server should ingest as-is). ESP_ERR_INVALID_STATE when not connected,
+ * ESP_ERR_NO_MEM when the queue of 16 frames is full (as for espos_sk_put). */
 esp_err_t espos_sk_send_raw(const char *json);
 
 /* -------------------------------------------------- inbound PUT (control) */
@@ -385,10 +388,13 @@ esp_err_t espos_sk_put_respond(const char *request_id, const char *state, int st
  * the batch buffer when the radio goes down.
  *
  * Returns ESP_OK when nothing is left to send (a supportsPut withdrawal owed
- * by espos_sk_put_handler_unregister() included), ESP_ERR_TIMEOUT when the
+ * by espos_sk_put_handler_unregister(), queued control frames and every
+ * PUT answer already given to espos_sk_put_respond() or
+ * espos_sk_put_complete() included), ESP_ERR_TIMEOUT when the
  * deadline passed with data still pending, ESP_ERR_INVALID_STATE when the
  * stream is not connected (nothing can drain, so the caller should not
- * wait). Blocks the calling task; never call it from the stream task or a
+ * wait). A deferred PUT whose worker has not answered yet is not waited
+ * for: finish that work before flushing. Blocks the calling task; never call it from the stream task or a
  * subscription callback.
  *
  * A message being written counts as pending until the write returns, so
