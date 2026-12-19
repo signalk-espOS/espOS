@@ -228,6 +228,16 @@ TEST_CASE("put response frame shape", "[parse]")
     espos_sk_frame_free(&info);
     free(f);
 
+    /* a quote in the id must not break the frame either */
+    f = espos_sk_put_response_frame("a\"b", "COMPLETED", 200, NULL);
+    TEST_ASSERT_NOT_NULL(f);
+    acc_t b = { 0 };
+    espos_sk_frame_parse(f, strlen(f), &info, collect, &b);
+    TEST_ASSERT_EQUAL(ESPOS_SK_FRAME_RESPONSE, info.kind);
+    TEST_ASSERT_EQUAL_STRING("a\"b", info.request_id);
+    espos_sk_frame_free(&info);
+    free(f);
+
     TEST_ASSERT_NULL(espos_sk_put_response_frame(NULL, "COMPLETED", 200, NULL));
     TEST_ASSERT_NULL(espos_sk_put_response_frame("r", NULL, 200, NULL));
 }
