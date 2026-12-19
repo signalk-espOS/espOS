@@ -154,6 +154,9 @@ static struct {
     char *raw[MAX_RAW];        /* outbound frames waiting for the stream task */
     size_t raw_head, raw_n;
     bool connected;
+    /* A queue slot kept for the answer of the PUT frame being handled, so
+     * frames from other tasks cannot crowd it out while its paths run. */
+    bool frame_slot;
     uint32_t received, frames, puts_sent, puts_failed;
 } s;
 
@@ -283,7 +286,7 @@ static esp_err_t enqueue_raw_reserved_locked(char *frame)
 
 static size_t owed_count_locked(void)
 {
-    size_t n = 0;
+    size_t n = s.frame_slot;
     for (size_t i = 0; i < MAX_OWED; i++) {
         n += s.owed[i].used;
     }
@@ -635,6 +638,7 @@ void espos_sk_inbound_set_connected(bool connected)
         for (int i = 0; i < MAX_OWED; i++) {
             owed_free_locked(i);
         }
+        s.frame_slot = false;
         s.dirty = s.n_subs > 0;
         for (size_t i = 0; s.handlers && i < ESPOS_SK_MAX_PUT_HANDLERS; i++) {
             s.handlers[i].announced = false;
@@ -921,7 +925,11 @@ char *espos_sk_put_defer(void)
         slot = s.owed[i].used ? -1 : i;
     }
     bool queued = slot >= 0 && owed_find_locked(id) < 0 && s.connected &&
-                  s.raw_n + owed_count_locked() + 2 <= MAX_RAW && enqueue_raw_locked(pending) == ESP_OK;
+                  s.raw_n + owed_count_locked() - s.frame_slot + 2 <= MAX_RAW;
+    if (queued) {
+        s.frame_slot = false; /* the deferred answer keeps its own */
+        queued = enqueue_raw_locked(pending) == ESP_OK;
+    }
     if (queued) {
         s.owed[slot].used = true;
         s.owed[slot].frame_open = true;
@@ -956,6 +964,9 @@ static bool dispatch_put(const espos_sk_update_t *u, void *arg)
     void *cb_arg = NULL;
     lock();
     s.puts_in++;
+    if (u->request_id && !s_frame_deferred && !s.frame_slot && s.raw_n + owed_count_locked() < MAX_RAW) {
+        s.frame_slot = true;
+    }
     for (size_t i = 0; s.handlers && i < ESPOS_SK_MAX_PUT_HANDLERS; i++) {
         if (s.handlers[i].used && strcmp(s.handlers[i].path, u->path) == 0) {
             cb = s.handlers[i].cb;
@@ -1082,10 +1093,24 @@ static void answer_frame(const char *request_id)
         unlock();
         free(drop);
         free(fail);
-    } else if (s_frame_fail_code) {
-        err = respond(request_id, "COMPLETED", s_frame_fail_code, s_frame_fail_msg, false);
     } else {
-        err = respond(request_id, "COMPLETED", 200, NULL, false);
+        char *frame = s_frame_fail_code
+                          ? espos_sk_put_response_frame(request_id, "COMPLETED", s_frame_fail_code, s_frame_fail_msg)
+                          : espos_sk_put_response_frame(request_id, "COMPLETED", 200, NULL);
+        lock();
+        bool kept = s.frame_slot;
+        s.frame_slot = false;
+        if (!frame) {
+            err = ESP_ERR_NO_MEM;
+        } else if (!s.connected) {
+            err = ESP_ERR_INVALID_STATE;
+        } else {
+            err = kept ? enqueue_raw_reserved_locked(frame) : enqueue_raw_locked(frame);
+        }
+        unlock();
+        if (err != ESP_OK) {
+            free(frame);
+        }
     }
     if (err != ESP_OK) {
         /* The handlers have already acted; only the answer is lost, and the
@@ -1122,6 +1147,9 @@ bool espos_sk_inbound_handle_frame(const char *json, size_t len, char *err_out, 
     }
     s_frame_deferred = false;
     s_frame_fail_code = 0;
+    lock();
+    s.frame_slot = false;
+    unlock();
     bool is_error = false;
     switch (info.kind) {
     case ESPOS_SK_FRAME_HELLO: {

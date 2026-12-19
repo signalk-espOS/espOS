@@ -634,6 +634,9 @@ static esp_err_t on_put_fail(const char *path, const char *value_json, void *arg
     (void)path;
     (void)value_json;
     (void)arg;
+    /* other tasks fill the queue while the paths run */
+    while (espos_sk_send_raw("{\"filler\":1}") == ESP_OK) {
+    }
     return ESP_FAIL;
 }
 
@@ -650,8 +653,6 @@ TEST_CASE("a later path's failure answers a deferred request", "[inbound][putmet
     char err[64];
     TEST_ASSERT_TRUE(espos_sk_inbound_handle_frame(put, strlen(put), err, sizeof(err)));
     TEST_ASSERT_NOT_NULL(s_kept_id);
-    while (espos_sk_send_raw("{\"filler\":1}") == ESP_OK) {
-    }
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_respond(s_kept_id, "COMPLETED", 200, NULL));
     free(s_kept_id);
     s_kept_id = NULL;
@@ -686,6 +687,37 @@ TEST_CASE("answered deferrals free their slots", "[inbound][putmeta]")
         drain();
     }
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm29.state"));
+    drain();
+    stream_down();
+}
+
+static esp_err_t on_put_fill(const char *path, const char *value_json, void *arg)
+{
+    (void)path;
+    (void)value_json;
+    (void)arg;
+    while (espos_sk_send_raw("{\"filler\":1}") == ESP_OK) {
+    }
+    return ESP_OK;
+}
+
+/* The answer is sent after every path ran; frames from other tasks that
+ * fill the queue meanwhile cannot take its slot. */
+TEST_CASE("a PUT's answer keeps its slot while its paths run", "[inbound][putmeta]")
+{
+    stream_up();
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm30.a", on_put_fill, NULL));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm30.b", on_put_ok, NULL));
+    drain();
+    const char *put = "{\"requestId\":\"req-30\",\"context\":\"vessels.self\","
+                      "\"put\":[{\"path\":\"pm30.a\",\"value\":true},{\"path\":\"pm30.b\",\"value\":true}]}";
+    char err[64];
+    TEST_ASSERT_TRUE(espos_sk_inbound_handle_frame(put, strlen(put), err, sizeof(err)));
+    drain();
+    TEST_ASSERT_EQUAL(1, frames_with("\"requestId\":\"req-30\""));
+    TEST_ASSERT_EQUAL(1, frames_with("\"statusCode\":200"));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm30.a"));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm30.b"));
     drain();
     stream_down();
 }
