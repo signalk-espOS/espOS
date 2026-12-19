@@ -438,6 +438,9 @@ What your handler returns becomes the answer:
 | `ESPOS_SK_PUT_PENDING` without it | `COMPLETED` 502: nobody could answer |
 | *(no handler for the path)* | `COMPLETED` 405 |
 
+A request that names several paths gets one answer, after all of them
+ran: the first failure, else the deferred answer, else 200.
+
 A handler runs on the stream task and must not block. When the work takes
 time (a relay that waits out a reversal pause, a motor that has to reach a
 position), answer once it is done: call `espos_sk_put_defer()` in the
