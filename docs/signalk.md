@@ -443,8 +443,9 @@ ran: the first failure, else the deferred answer, else 200.
 
 When the outgoing queue has no room for the answer, the handler is not
 called at all: a change the client never hears about would make it retry
-something already done. The request times out on the server, or gets 503
-if a slot frees in time.
+something already done. The server then waits out its timeout: the
+queue cannot drain while the device handles the request, so a refusal
+would find no room either.
 
 A handler runs on the stream task and must not block. When the work takes
 time (a relay that waits out a reversal pause, a motor that has to reach a
