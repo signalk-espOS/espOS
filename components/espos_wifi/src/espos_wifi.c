@@ -1069,10 +1069,14 @@ esp_err_t espos_wifi_scan_start(void)
     }
     if (err != ESP_OK) {
         lock();
-        if (s.scan_gen == gen) {
+        bool mine = s.scan_gen == gen;
+        if (mine) {
             scan_failed_locked(); /* GET /wifi/scan says so too, beside the old results */
         }
         unlock();
+        if (mine) {
+            scan_publish(); /* other pages waiting on this scan */
+        }
     }
     return err;
 }

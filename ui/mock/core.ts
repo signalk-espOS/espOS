@@ -32,6 +32,8 @@ interface SchemaProperty {
   pattern?: string;
   "x-espos-secret"?: boolean;
   "x-espos-restartRequired"?: boolean;
+  "x-espos-type"?: string;
+  "x-espos-maxBytes"?: number;
 }
 export interface Schema {
   properties: Record<string, { properties: Record<string, SchemaProperty> }>;
@@ -574,6 +576,13 @@ export function createMock(opts: MockOptions): Mock {
     if (p.enum && !p.enum.some((e) => e === v)) return `not one of ${p.enum.join(", ")}`;
     // The generator puts a pattern on string keys only, and a non-string was refused above.
     if (p.pattern && typeof v === "string" && !new RegExp(p.pattern).test(v)) return `does not match ${p.pattern}`;
+    if (p["x-espos-type"] === "blob" && typeof v === "string") {
+      // The device decodes the base64 and checks its size.
+      if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(v)) return "invalid base64";
+      const bytes = (v.length / 4) * 3 - (v.endsWith("==") ? 2 : v.endsWith("=") ? 1 : 0);
+      const max = p["x-espos-maxBytes"];
+      if (max !== undefined && bytes > max) return `longer than ${max} bytes`;
+    }
     return null;
   }
 
@@ -707,8 +716,13 @@ export function createMock(opts: MockOptions): Mock {
       const skippedDoc = { skipped: listed, ...(more ? { skipped_more: more } : {}) };
       const before = effective();
       for (const [ns, k, v] of expects) {
-        const want = v === null ? (schema.properties[ns]?.properties[k]?.default ?? null) : v;
-        if (JSON.stringify(before[ns]?.[k]) !== JSON.stringify(want)) return err(409, "conflict", "has changed", { path: `${ns}.${k}` });
+        const p = schema.properties[ns]?.properties[k];
+        const want = v === null ? (p?.default ?? null) : v;
+        const have = before[ns]?.[k];
+        // A float key holds a 32-bit float on the device: compared at that precision.
+        const same = p?.type === "number" && typeof want === "number" && typeof have === "number"
+          ? Math.fround(want) === Math.fround(have) : JSON.stringify(have) === JSON.stringify(want);
+        if (!same) return err(409, "conflict", "has changed", { path: `${ns}.${k}` });
       }
       const saved = JSON.stringify(stored);
       const changed = [];

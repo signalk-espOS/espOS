@@ -450,9 +450,12 @@ esp_err_t espos_config_read_effective(const espos_cfg_ns_t *nd, const espos_cfg_
 
 /* Compare a candidate value against the current effective value. Lock held.
  * Returns ESP_ERR_NO_MEM if the comparison could not be made — callers must
- * NOT guess "changed" in that case (spurious notifications). */
-static esp_err_t value_equals_effective(const espos_cfg_ns_t *nd, const espos_cfg_key_t *key,
-                                        const espos_cfg_value_t *val, bool *eq)
+ * NOT guess "changed" in that case (spurious notifications). `strict`: a
+ * store that cannot be read is an error, not its default -- for a
+ * precondition, where the default standing in could match and let a write
+ * through that the stored value would have refused. */
+static esp_err_t value_equals_cmp(const espos_cfg_ns_t *nd, const espos_cfg_key_t *key,
+                                  const espos_cfg_value_t *val, bool *eq, bool strict)
 {
     espos_cfg_value_t cur;
     char *sbuf = NULL;
@@ -475,7 +478,7 @@ static esp_err_t value_equals_effective(const espos_cfg_ns_t *nd, const espos_cf
      * still replaces it, and one that equals it notifies no one, so a
      * subscriber never reloads defaults over its live settings. */
     esp_err_t err = espos_config_read_effective(nd, key, &cur, sbuf, bbuf, &blen, NULL);
-    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE && !strict) {
         err = ESP_OK;
     }
     if (err == ESP_OK) {
@@ -493,6 +496,12 @@ static esp_err_t value_equals_effective(const espos_cfg_ns_t *nd, const espos_cf
     free(sbuf);
     free(bbuf);
     return err;
+}
+
+static esp_err_t value_equals_effective(const espos_cfg_ns_t *nd, const espos_cfg_key_t *key,
+                                        const espos_cfg_value_t *val, bool *eq)
+{
+    return value_equals_cmp(nd, key, val, eq, false);
 }
 
 /* When each key was last written, so a caller can ask whether a key was
@@ -1668,7 +1677,7 @@ static esp_err_t check_expect_locked(const espos_config_plan_entry_t *plan, size
             v = &def;
         }
         bool eq = false;
-        esp_err_t e = value_equals_effective(nss->desc, plan[i].key, v, &eq);
+        esp_err_t e = value_equals_cmp(nss->desc, plan[i].key, v, &eq, true);
         if (e != ESP_OK) {
             return e;
         }

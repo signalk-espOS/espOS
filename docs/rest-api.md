@@ -155,7 +155,9 @@ as the write; otherwise nothing is written and the answer is `409`
 (a dry run answers the same). An unknown namespace or key, a value of the
 wrong type or a secret key in `_expect` is `400` in every mode: a
 precondition is never skipped, and one on a secret would let a client
-guess the secret. The web UI's password repair uses it, so it cannot
+guess the secret. Firmware older than `_expect` refuses it as an unknown
+namespace in strict mode but skips it with `mode=fit`, so send a
+conditional write in strict mode. The web UI's password repair uses it, so it cannot
 write over a network another session has put in that slot meanwhile.
 
 Query:

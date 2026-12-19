@@ -395,6 +395,18 @@ TEST_CASE("import: _expect preconditions are checked before any write", "[json]"
         TEST_ASSERT_NOT_NULL_MESSAGE(strstr(r.error_path, "_expect"), r.error_path);
     }
 
+    /* A store that cannot be read fails the check: its default standing in
+     * must not satisfy a precondition the stored value would refuse. */
+    TEST_ESP_OK(espos_config_set_i32(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, 7));
+    espos_config_mem_set_read_fault(m, ESP_FAIL);
+    const char *unread = "{\"_expect\":{\"t1\":{\"count\":null}},\"t1\":{\"count\":8}}";
+    TEST_ASSERT_NOT_EQUAL(ESP_OK, espos_config_import_json_ex(unread, strlen(unread), NULL, &r, NULL));
+    TEST_ASSERT_NOT_EQUAL(ESP_OK, espos_config_import_json_ex(unread, strlen(unread), &dry, &r, NULL));
+    espos_config_mem_set_read_fault(m, ESP_OK);
+    int32_t count = 0;
+    TEST_ESP_OK(espos_config_get_i32(ESPOS_CFG_NS_T1, ESPOS_CFG_T1_COUNT, &count));
+    TEST_ASSERT_EQUAL(7, count);
+
     /* The same key as precondition and write: both kept. */
     const char *both = "{\"_expect\":{\"t1\":{\"name\":\"yacht\"}},\"t1\":{\"name\":\"ketch\"}}";
     TEST_ESP_OK(espos_config_import_json_ex(both, strlen(both), NULL, &r, NULL));

@@ -446,7 +446,8 @@ static bool portal_in_use(const espos_wifi_sm_t *sm, uint32_t t)
     if (sm->st.portal_clients > 0) {
         return true;
     }
-    return sm->portal_idle_since_ms && (int32_t)(t - (sm->portal_idle_since_ms + ESPOS_WIFI_PORTAL_IDLE_MS)) < 0;
+    /* Elapsed time, unsigned: a departure long ago never reads as recent. */
+    return sm->portal_idle_since_ms && (uint32_t)(t - sm->portal_idle_since_ms) < ESPOS_WIFI_PORTAL_IDLE_MS;
 }
 
 /* When a running hold ends at the latest: its cap, or the idle window after
@@ -477,6 +478,9 @@ static void arm_hold(espos_wifi_sm_t *sm)
 static void backoff_over(espos_wifi_sm_t *sm)
 {
     uint32_t t = now(sm);
+    if (sm->portal_idle_since_ms && (uint32_t)(t - sm->portal_idle_since_ms) >= ESPOS_WIFI_PORTAL_IDLE_MS) {
+        sm->portal_idle_since_ms = 0; /* the window is over: forgotten before the clock can wrap back into it */
+    }
     if (!sm->hold_released && portal_in_use(sm, t)) {
         if (!sm->st.portal_hold) {
             sm->st.portal_hold = true;
