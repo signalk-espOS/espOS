@@ -1832,6 +1832,19 @@ class WifiTests(unittest.TestCase):
         self.assertEqual(js["connect_count"], 2)
 
 
+    def test_05_unreadable_pin_skips_the_slot_and_says_so(self):
+        # Tried unpinned, the slot could join another access point of that name.
+        st, _, _, js = req("PUT", "/api/v1/config", {"wifi": {"ssid2": "Boat", "psk2": "longenough", "bssid2": "aa:bb:cc:dd:e:f x"}})
+        self.assertEqual(st, 200)
+        js = wait_for(lambda: (lambda r: r[3] if r[3].get("bad_pin") == [2] else None)(req("GET", "/api/v1/wifi/status")))
+        self.assertIsNotNone(js)
+        # Blanks around a pin are no reason to skip it.
+        req("PUT", "/api/v1/config", {"wifi": {"bssid2": " aa:bb:c:dd:ee:f "}})
+        js = wait_for(lambda: (lambda r: r[3] if r[3].get("bad_pin") == [] else None)(req("GET", "/api/v1/wifi/status")))
+        self.assertIsNotNone(js)
+        req("PUT", "/api/v1/config", {"wifi": {"ssid2": None, "psk2": None, "bssid2": None}})
+
+
 class UiAndLogsTests(unittest.TestCase):
     """M5 firmware side: static UI from a directory, log ring, coredump (absent on host)."""
 

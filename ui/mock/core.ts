@@ -243,13 +243,14 @@ export function createMock(opts: MockOptions): Mock {
     connect_count: number; disconnect_count: number; attempt: number;
     portal: { active: boolean; ssid: string; force: string; ip: string; clients: number; hold: boolean };
     refused: { ssid: string; slot: number; bssid: string; key: boolean; rev?: string }[];
+    bad_pin: number[];
     ssid?: Scalar | undefined; network_index?: number; backoff_ms?: number;
     ip?: string; gateway?: string; netmask?: string; rssi?: number; channel?: number; bssid?: string;
   }
   const portalSsid = "espOS-" + profile.hostname.replace(/^espos-/, "");
   const wifi: WifiStatus = {
     state: "unconfigured", sta_enabled: true, hostname: profile.hostname, reason: { code: 0, text: "" },
-    connect_count: 0, disconnect_count: 0, attempt: 0, refused: [],
+    connect_count: 0, disconnect_count: 0, attempt: 0, refused: [], bad_pin: [],
     portal: { active: true, ssid: portalSsid, force: "auto", ip: "192.168.4.1", clients: 0, hold: false },
   };
   let wifiTimer: Timer | undefined;

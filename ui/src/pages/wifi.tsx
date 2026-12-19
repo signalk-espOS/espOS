@@ -199,6 +199,12 @@ export function WifiPage() {
                     <td>{n.ssid ? (n.psk ? "••••••••" : <span class="muted">open</span>) : ""}</td>
                     <td>{n.ssid && <ConfirmButton ask={`Forget ${n.ssid}?`} target={`${n.i}\u0000${n.bssid}\u0000${rev ?? ""}`} onConfirm={() => void save({ [`ssid${n.i}`]: null, [`psk${n.i}`]: null, [`bssid${n.i}`]: null }, `Forgot ${n.ssid}.`, slotExpect(n.i, n.ssid, n.bssid, rev), rev)}>Forget</ConfirmButton>}</td>
                   </tr>
+                  {n.ssid && wifi?.bad_pin?.includes(n.i) && (
+                    <tr>
+                      <td />
+                      <td colSpan={3}><Msg kind="warn" text={`The BSSID pin of ${n.ssid} is not a valid aa:bb:cc:dd:ee:ff, so WiFi skips this network. Forget it and add it again.`} /></td>
+                    </tr>
+                  )}
                   {n.ssid && refusedOf(n) && (
                     <tr>
                       <td />

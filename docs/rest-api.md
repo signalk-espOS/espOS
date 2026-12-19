@@ -736,6 +736,7 @@ counters, `refused: [{ssid, slot, bssid, key}]` (the networks whose password was
 it is a 64-digit key, `rev` the config revision taken before the refused password was read;
 a page offers the repair only where slot, SSID and pin still match its config, and sends
 `_expect` with that `rev` so a password changed since is not overwritten),
+`bad_pin: [slot…]` (the `ssidN` slots WiFi skips because their `bssidN` is no pin it can read),
 `portal: {active, ssid, force, hold, ip?, clients?}`.
 
 `portal.force` ∈ `auto up down` is what `espos_wifi_portal_open()` last asked

@@ -114,6 +114,8 @@ export interface WifiStatus {
   network_index?: number; backoff_ms?: number; attempt?: number; connect_count?: number; disconnect_count?: number;
   /** saved networks whose password was refused (key: it is a 64-digit key); absent before espOS 0.44 */
   refused?: { ssid: string; slot: number; bssid?: string; key: boolean; rev?: string }[];
+  /** config slots WiFi skips because their BSSID pin cannot be read; absent before espOS 0.44 */
+  bad_pin?: number[];
   portal: {
     active: boolean;
     ssid: string;

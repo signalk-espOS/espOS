@@ -63,6 +63,7 @@ static struct {
     uint32_t scan_gen;
     /* The config slot each of sm.cfg.nets came from (load_cfg). */
     uint8_t net_slot[ESPOS_WIFI_MAX_NETWORKS];
+    uint8_t bad_pin_slots; /* load_cfg's, published with net_slot */
     char cfg_rev[ESPOS_CONFIG_REVISION_LEN]; /* taken before the machine's credentials were read */
     /* A config reload the timer queue would not take: the stall tick asks
      * again, or WiFi keeps old credentials and the refusal revision with them.
@@ -173,9 +174,12 @@ const char *espos_wifi_short_id(void)
 /* ---------------------------------------------------------- config load */
 
 /* `slot[i]`: the config slot (ssidN) nets[i] came from; empty and invalid
- * slots are skipped, so the index alone does not name one. */
-static void load_cfg(espos_wifi_cfg_t *c, uint8_t slot[ESPOS_WIFI_MAX_NETWORKS])
+ * slots are skipped, so the index alone does not name one. False: a pin could
+ * not be read and its slot was left out for now; the caller reads again. */
+static bool load_cfg(espos_wifi_cfg_t *c, uint8_t slot[ESPOS_WIFI_MAX_NETWORKS], uint8_t *bad_pin_slots)
 {
+    bool complete = true;
+    *bad_pin_slots = 0;
     memset(c, 0, sizeof(*c));
     static const char *const ssid_keys[] = { ESPOS_CFG_WIFI_SSID0, ESPOS_CFG_WIFI_SSID1, ESPOS_CFG_WIFI_SSID2, ESPOS_CFG_WIFI_SSID3 };
     static const char *const psk_keys[] = { ESPOS_CFG_WIFI_PSK0, ESPOS_CFG_WIFI_PSK1, ESPOS_CFG_WIFI_PSK2, ESPOS_CFG_WIFI_PSK3 };
@@ -202,9 +206,13 @@ static void load_cfg(espos_wifi_cfg_t *c, uint8_t slot[ESPOS_WIFI_MAX_NETWORKS])
         espos_wifi_bssid_parse_t pinned = berr == ESP_OK || berr == ESP_ERR_NOT_FOUND
                                               ? espos_wifi_parse_bssid(bssid, pin)
                                               : ESPOS_WIFI_BSSID_BAD;
+        if (berr != ESP_OK && berr != ESP_ERR_NOT_FOUND && berr != ESP_ERR_INVALID_SIZE) {
+            complete = false; /* a read error, not a value: it may pass */
+        }
         if (pinned == ESPOS_WIFI_BSSID_BAD) {
             /* Unpinned it could join another AP of that name, which the pin was there to prevent. */
             ESP_LOGW(TAG, "%s: '%s' is no BSSID; slot skipped", bssid_keys[i], bssid);
+            *bad_pin_slots |= (uint8_t)(1u << i);
             continue;
         }
         slot[c->net_count] = (uint8_t)i;
@@ -261,6 +269,7 @@ static void load_cfg(espos_wifi_cfg_t *c, uint8_t slot[ESPOS_WIFI_MAX_NETWORKS])
     }
     strcpy(s.portal_psk, appsk);
     unlock();
+    return complete;
 }
 
 void espos_wifi_portal_credentials(char ssid[33], char psk[65])
@@ -801,15 +810,20 @@ static void cfg_debounce_cb(TimerHandle_t t)
     char rev[ESPOS_CONFIG_REVISION_LEN] = { 0 };
     const uint64_t read_stamp = espos_config_write_stamp();
     (void)espos_config_revision(rev, sizeof(rev)); /* before the read: a write in between makes it older, never newer */
-    load_cfg(&c, slot);
+    uint8_t bad_pins = 0;
+    bool complete = load_cfg(&c, slot, &bad_pins);
     uint32_t stall_ms = load_stall_ms();
     int tx_power_dbm = load_tx_power_dbm();
     lock();
-    bool slots_moved = memcmp(s.net_slot, slot, sizeof(s.net_slot)) != 0;
+    bool slots_moved = memcmp(s.net_slot, slot, sizeof(s.net_slot)) != 0 || s.bad_pin_slots != bad_pins;
     bool rev_moved = strcmp(s.cfg_rev, rev) != 0;
     memcpy(s.net_slot, slot, sizeof(s.net_slot));
+    s.bad_pin_slots = bad_pins;
     memcpy(s.cfg_rev, rev, sizeof(s.cfg_rev));
     s.cfg_read_stamp = read_stamp;
+    if (!complete) {
+        atomic_store(&s.cfg_reload_owed, true); /* the stall tick reads again */
+    }
     s.stall.ms = stall_ms;
     /* Applied at once, through the drainer like every other driver call. */
     if (s.drv->set_tx_power && s.sm_ready && espos_wifi_txp_request(&s.txp, tx_power_dbm)) {
@@ -882,6 +896,7 @@ static void snapshot_locked(espos_wifi_status_t *out)
             strcpy(out->refused_ssid[out->refused_count++], s.sm.cfg.nets[i].ssid);
         }
     }
+    out->bad_pin_slots = s.bad_pin_slots;
     _Static_assert(sizeof(out->cfg_rev) == sizeof(s.cfg_rev), "cfg_rev holds a config revision");
     memcpy(out->cfg_rev, s.cfg_rev, sizeof(out->cfg_rev));
     strcpy(out->hostname, s.hostname);
@@ -1003,6 +1018,14 @@ static char *status_to_json(const espos_wifi_status_t *st)
         /* The page cannot tell: GET /config masks the password. */
         cJSON_AddBoolToObject(r, "key", st->refused_key[i]);
         cJSON_AddItemToArray(refused, r);
+    }
+    /* Saved networks WiFi skips for a pin it cannot read: Config takes any
+     * text there, so the page is where the operator learns of it. */
+    cJSON *bad_pin = cJSON_AddArrayToObject(root, "bad_pin");
+    for (int i = 0; bad_pin && i < 8; i++) {
+        if (st->bad_pin_slots & (1u << i)) {
+            cJSON_AddItemToArray(bad_pin, cJSON_CreateNumber(i));
+        }
     }
     cJSON_AddNumberToObject(root, "attempt", st->sm.attempt);
     cJSON_AddNumberToObject(root, "round", st->sm.round);
@@ -1437,7 +1460,8 @@ esp_err_t espos_wifi_start(void)
     atomic_store(&s.cfg_reload_owed, false); /* a reload owed by the last run: this read below pays it */
     const uint64_t read_stamp = espos_config_write_stamp();
     (void)espos_config_revision(rev, sizeof(rev));
-    load_cfg(&cfg, slot);
+    uint8_t bad_pins = 0;
+    const bool complete = load_cfg(&cfg, slot, &bad_pins);
     if (s.drv->set_ps) {
         char ps[8] = "none";
         espos_config_get_str(ESPOS_CFG_NS_WIFI, ESPOS_CFG_WIFI_PS_MODE, ps, sizeof(ps), NULL);
@@ -1476,8 +1500,12 @@ esp_err_t espos_wifi_start(void)
     lock();
     espos_wifi_sm_init(&s.sm, &port, NULL, &cfg);
     memcpy(s.net_slot, slot, sizeof(s.net_slot));
+    s.bad_pin_slots = bad_pins;
     memcpy(s.cfg_rev, rev, sizeof(s.cfg_rev));
     s.cfg_read_stamp = read_stamp;
+    if (!complete) {
+        atomic_store(&s.cfg_reload_owed, true);
+    }
     s.sm.verifying = s.verifying;
     espos_wifi_stall_reset(&s.stall.tracker);
     s.stall.ms = stall_ms;
