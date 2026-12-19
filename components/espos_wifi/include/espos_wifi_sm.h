@@ -175,9 +175,11 @@ typedef struct {
      * (ESPOS_WIFI_PORTAL_IDLE_MS); backoff_until_ms is when it goes at the
      * latest. */
     bool portal_hold;
-    /* Bit i: the last attempt on cfg.nets[i] failed on its credentials
+    /* Bit i: an attempt on cfg.nets[i] failed on its credentials
      * (espos_wifi_reason_is_auth). Cleared by a connection to it, or by a
-     * config change that touches it. */
+     * config change that touches it; a later attempt that fails otherwise
+     * (no AP in range, a weak link) says nothing about the password and
+     * leaves it set. */
     uint8_t refused_mask;
 } espos_wifi_sm_status_t;
 

@@ -39,8 +39,9 @@ typedef struct {
     /* A precondition, not a write: the key's effective value must equal val
      * (its default when reset), or nothing in the plan is written. */
     bool expect;
-    /* With expect: instead of a value, the key must not have been written
-     * since `since` (a secret, whose value a precondition must not test). */
+    /* With expect: instead of a value, the key's effective value must not
+     * have changed since `since` (a secret, whose value a precondition must
+     * not test). */
     bool unchanged;
     uint64_t since;
     espos_cfg_value_t val;    /* used if !reset; strings/blobs point into caller memory */

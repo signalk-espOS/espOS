@@ -766,11 +766,17 @@ export function createMock(opts: MockOptions): Mock {
         if (isSecret(ns, k) && v === "********") continue;
         const dst = (stored[ns] ??= {});
         if (v === null) delete dst[k]; else dst[k] = v as Scalar;
-        if (!dry) writtenAt.set(`${ns}.${k}`, ++writeStamp); // a write of the same value counts too
-        if (JSON.stringify(effective()[ns]?.[k]) !== JSON.stringify(before[ns]?.[k])) {
+        if (!dry) ++writeStamp;
+        const differs = JSON.stringify(effective()[ns]?.[k]) !== JSON.stringify(before[ns]?.[k]);
+        // A secret written with a value is reported either way: "changed" must
+        // not tell whether a guess was the stored secret.
+        if (differs || (isSecret(ns, k) && v !== null && v !== (schema.properties[ns]?.properties[k]?.default ?? ""))) {
           changed.push(`${ns}.${k}`);
           if (schema.properties[ns]?.properties[k]?.["x-espos-restartRequired"]) restart = true;
-          if (!dry) { emit("config", { ns, key: k }); logAndMark("I", "espos_config", `changed ${ns}.${k}`); }
+        }
+        if (differs && !dry) {
+          writtenAt.set(`${ns}.${k}`, writeStamp); // a write of the same value is no change
+          emit("config", { ns, key: k }); logAndMark("I", "espos_config", `changed ${ns}.${k}`);
         }
       }
       if (dry) {

@@ -19,8 +19,10 @@ export function WifiPage() {
   const [scanning, setScanning] = useState(false);
   const [join, setJoin] = useState({ ssid: "", psk: "", slot: 0 });
   // Drafts keyed by slot, SSID and BSSID pin: a slot that now holds another network
-  // must not show, or save, the password typed for the one before.
-  const [fix, setFix] = useState<Record<string, string>>({});
+  // must not show, or save, the password typed for the one before. Each keeps
+  // the revision of the refusal it was started for, so a password changed
+  // since is not overwritten, while other WiFi settings may change freely.
+  const [fix, setFix] = useState<Record<string, { psk: string; rev: string | null }>>({});
 
   // The revision comes with the config it was taken before: a write that
   // asks for a password unchanged since then is refused once it was changed.
@@ -52,19 +54,21 @@ export function WifiPage() {
     try { await post("/wifi/scan"); } catch (e) { setScanning(false); setMsg(errText(e)); }
     // A queued scan ("status": "queued") stays "Scanning…" until its result comes.
   }
-  async function save(patch: Record<string, unknown>, done: string, expect?: Record<string, unknown>, expRev?: string | null): Promise<boolean> {
+  async function save(patch: Record<string, unknown>, done: string, expect?: Record<string, unknown>, expRev?: string | null): Promise<"ok" | "conflict" | "error"> {
     setMsg(""); setOk("");
     try {
       const r = await put<PutResult>("/config", expect ? { wifi: patch, _expect: { ...(expRev ? { _rev: expRev } : {}), wifi: expect } } : { wifi: patch });
       setOk(r.changed.length ? done : "No change.");
       await load();
-      return true;
+      return "ok";
     } catch (e) {
       if (e instanceof ApiFailure && e.status === 409) {
         setMsg("This network was changed elsewhere since the page loaded; nothing was changed.");
         await load();
-      } else setMsg(errText(e));
-      return false;
+        return "conflict";
+      }
+      setMsg(errText(e));
+      return "error";
     }
   }
   function submitJoin(e: Event) {
@@ -81,30 +85,33 @@ export function WifiPage() {
   const refusedOf = (n: { i: number; ssid: string; bssid: string }) =>
     (wifi?.refused ?? []).find((r) => r.slot === n.i && r.ssid === n.ssid && (r.bssid ?? "") === macKey(n.bssid));
   const refusedSsids = new Set((wifi?.refused ?? []).map((r) => r.ssid));
-  // With the revision WiFi read the refused password at: once it reads another,
-  // a draft typed for the old refusal is gone, like one for another network.
-  const draftKey = (n: { i: number; ssid: string; bssid: string }) => `${n.i}\u0000${n.ssid}\u0000${n.bssid}\u0000${refusedOf(n)?.rev ?? ""}`;
+  const draftKey = (n: { i: number; ssid: string; bssid: string }) => `${n.i}\u0000${n.ssid}\u0000${n.bssid}`;
+  function typeFix(n: { i: number; ssid: string; bssid: string }, psk: string) {
+    const k = draftKey(n);
+    // Unchanged since WiFi read the password it tried: not since the page's
+    // own read, which may already hold a newer one WiFi has not tried yet.
+    setFix((f) => ({ ...f, [k]: { psk, rev: f[k]?.rev ?? refusedOf(n)?.rev ?? rev } }));
+  }
   const authOf = (ssid: string) => scan?.results.find((r) => r.ssid === ssid)?.auth;
   const KEY_HINT = "This is the 64-digit key, not the password. WPA3 networks need the password itself.";
   const keyHint = (ssid: string, psk: string) => isKey(psk) && (wpa3(authOf(ssid)) || refusedSsids.has(ssid)) ? KEY_HINT : "";
   // The slot still holds the network shown, and its password was not
-  // written since `r` (another admin's fix must not be lost).
+  // changed since `r` (another admin's fix must not be lost).
   const slotExpect = (i: number, ssid: string, bssid: string, r: string | null): Record<string, unknown> => ({
     [`ssid${i}`]: ssid, [`bssid${i}`]: bssid || null, ...(r ? { [`psk${i}`]: "********" } : {}),
   });
   async function savePsk(n: { i: number; ssid: string; bssid: string }) {
     const { i, ssid, bssid } = n;
     const k = draftKey(n);
-    const psk = fix[k] ?? "";
-    // Unchanged since WiFi read the password it tried: not since the page's
-    // own read, which may already hold a newer one WiFi has not tried yet.
-    const r = refusedOf(n)?.rev ?? rev;
+    const psk = fix[k]?.psk ?? "";
+    const r = fix[k]?.rev ?? null;
     // Only if the slot still holds the network shown here, checked by the
     // device as it writes: someone else may have replaced it meanwhile, and
     // their network keeps its password.
-    const saved = await save({ [`psk${i}`]: psk }, `New password for ${ssid} saved; connecting…`, slotExpect(i, ssid, bssid, r), r);
-    // The draft is cleared only once saved, and only if nothing newer was typed meanwhile.
-    if (saved) setFix((f) => { if (f[k] !== psk) return f; const o = { ...f }; delete o[k]; return o; });
+    const res = await save({ [`psk${i}`]: psk }, `New password for ${ssid} saved; connecting…`, slotExpect(i, ssid, bssid, r), r);
+    // The draft is cleared once saved, and after a conflict too: it was typed
+    // for a password that is no longer there. Not if something newer was typed meanwhile.
+    if (res !== "error") setFix((f) => { if (f[k]?.psk !== psk) return f; const o = { ...f }; delete o[k]; return o; });
   }
   const kind = wifi?.state === "connected" ? "ok" : wifi?.state === "backoff" || (wifi?.reason.code ?? 0) ? "bad" : "warn";
 
@@ -185,8 +192,8 @@ export function WifiPage() {
                       <td colSpan={3}>
                         <Msg kind="warn" text={refusedOf(n)?.key ? `${n.ssid} refused the saved key. ${KEY_HINT}` : `${n.ssid} refused the password. Enter the right one:`} />
                         <form class="row" autocomplete="off" onSubmit={(e) => { e.preventDefault(); void savePsk(n); }}>
-                          <input type="password" autocomplete="new-password" placeholder={`Password for ${n.ssid}`} value={fix[draftKey(n)] ?? ""} onInput={(e) => setFix({ ...fix, [draftKey(n)]: (e.target as HTMLInputElement).value })} />
-                          <button class="primary" type="submit" disabled={!fix[draftKey(n)]}>Save &amp; connect</button>
+                          <input type="password" autocomplete="new-password" placeholder={`Password for ${n.ssid}`} value={fix[draftKey(n)]?.psk ?? ""} onInput={(e) => typeFix(n, (e.target as HTMLInputElement).value)} />
+                          <button class="primary" type="submit" disabled={!fix[draftKey(n)]?.psk}>Save &amp; connect</button>
                         </form>
                       </td>
                     </tr>

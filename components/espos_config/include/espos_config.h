@@ -133,7 +133,7 @@ esp_err_t espos_config_set_blob(const char *ns, const char *key, const void *buf
 /** The store's revision, "<boot>-<stamp>": a write stamp tagged with an id
  * this boot drew at random, since stamps start over at every boot. A client
  * that read the config after taking it can ask, in "_expect", that a key was
- * not written since (espos_config_import_json_ex()). buf needs
+ * not changed since (espos_config_import_json_ex()). buf needs
  * ESPOS_CONFIG_REVISION_LEN bytes. */
 #define ESPOS_CONFIG_REVISION_LEN 30
 esp_err_t espos_config_revision(char *buf, size_t len);
@@ -270,7 +270,10 @@ esp_err_t espos_config_unsubscribe(espos_config_change_cb_t cb, void *arg);
 esp_err_t espos_config_export_json(const char *only_ns, bool include_secrets, char **out_json);
 
 typedef struct {
-    size_t changed;          /* keys whose effective value changed */
+    /* Keys whose effective value changed, and every secret written with a
+     * value other than its default: whether it held that value already is
+     * not told. */
+    size_t changed;
     bool restart_required;   /* at least one changed key is flagged restart_required */
     /* On validation failure: the first offending "ns.key" and a reason. */
     char error_path[40];
@@ -332,8 +335,9 @@ typedef struct {
  * Its unknown keys refuse the document in every mode, and so does a secret
  * key with a value, which a precondition would let a client guess at. A
  * secret can only be expected unchanged: "_expect":{"_rev":"<revision>",
- * "wifi":{"psk0":"********"}} holds while psk0 was not written since that
- * revision (espos_config_revision()), and a revision from another boot never
+ * "wifi":{"psk0":"********"}} holds while psk0 has not changed since that
+ * revision (espos_config_revision()); a write of the value already there is
+ * no change, a change and back is two. A revision from another boot never
  * holds. A top-level "_rev", which GET /config?rev=1 adds, is ignored.
  * opts == NULL behaves as espos_config_import_json(..., false, ...).
  */

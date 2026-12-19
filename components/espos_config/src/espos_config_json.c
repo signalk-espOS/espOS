@@ -247,6 +247,58 @@ static bool add_problems(cJSON *root, const char *name, const char *more_name, c
     return true;
 }
 
+/* The key's default: what an export shows for an unset secret, so writing it
+ * back tells nothing a client did not know. */
+static bool is_default_value(const espos_cfg_key_t *key, const espos_cfg_value_t *v)
+{
+    switch (key->type) {
+    case ESPOS_CFG_TYPE_BOOL: return v->v.b == key->def.b;
+    case ESPOS_CFG_TYPE_INT: return v->v.i == key->def.i;
+    case ESPOS_CFG_TYPE_FLOAT: return memcmp(&v->v.f, &key->def.f, sizeof(float)) == 0;
+    case ESPOS_CFG_TYPE_STRING: return strcmp(v->v.s ? v->v.s : "", key->def.s ? key->def.s : "") == 0;
+    case ESPOS_CFG_TYPE_BLOB: return v->v.blob.len == 0;
+    }
+    return false;
+}
+
+static bool reported_secret_write(const espos_config_plan_entry_t *e)
+{
+    return !e->expect && !e->reset && (e->key->flags & ESPOS_CFG_FLAG_SECRET) && !is_default_value(e->key, &e->val);
+}
+
+/* A secret written with a value other than its default is reported as
+ * changed whether or not it held that value already: otherwise "changed" (a
+ * dry run's above all) tells a client whether its guess is the stored
+ * secret. Only the report: what was notified stays what changed.
+ * changed_idx is ascending and has room for every plan entry; the merged
+ * list keeps plan order. */
+static size_t report_secret_writes(const espos_config_plan_entry_t *plan, size_t nplan, size_t *changed_idx,
+                                   size_t nchanged, bool *restart)
+{
+    size_t extra = 0;
+    for (size_t i = 0, j = 0; i < nplan; i++) {
+        if (j < nchanged && changed_idx[j] == i) {
+            j++;
+        } else if (reported_secret_write(&plan[i])) {
+            extra++;
+        }
+    }
+    size_t w = nchanged + extra;
+    size_t j = nchanged;
+    for (size_t i = nplan; i-- > 0 && w > 0;) {
+        if (j > 0 && changed_idx[j - 1] == i) {
+            changed_idx[--w] = i;
+            j--;
+        } else if (reported_secret_write(&plan[i])) {
+            changed_idx[--w] = i;
+            if (plan[i].key->flags & ESPOS_CFG_FLAG_RESTART_REQUIRED) {
+                *restart = true;
+            }
+        }
+    }
+    return nchanged + extra;
+}
+
 static char *make_report(bool ok, bool dry_run, const espos_config_import_result_t *r,
                          const espos_config_plan_entry_t *plan, const size_t *changed_idx, size_t nchanged,
                          const problems_t *skipped, const problems_t *errors)
@@ -653,6 +705,9 @@ esp_err_t espos_config_import_json_ex(const char *json, size_t json_len, const e
         size_t conflict = 0;
         err = opts->dry_run ? espos_config_preview_plan(plan, nplan, changed_idx, &nchanged, &restart, &conflict)
                             : espos_config_apply_plan(plan, nplan, changed_idx, &nchanged, &restart, &conflict);
+        if (err == ESP_OK) {
+            nchanged = report_secret_writes(plan, nplan, changed_idx, nchanged, &restart);
+        }
         result->changed = nchanged;
         result->restart_required = restart;
         if (err == ESP_ERR_INVALID_VERSION) {

@@ -43,6 +43,9 @@ typedef struct {
     /* When each key was last written, by index into desc->keys: see
      * note_write_locked(). */
     uint64_t *written;
+    /* When each key's effective value last changed (same stamps): what a
+     * notification reports, so what a subscriber's view of a key goes by. */
+    uint64_t *changed_at;
 } ns_state_t;
 
 typedef struct {
@@ -530,6 +533,7 @@ static void ns_restamp(ns_state_t *nss)
     const uint64_t at = ++s_wlog_stamp;
     for (size_t i = 0; i < nss->desc->key_count; i++) {
         nss->written[i] = at;
+        nss->changed_at[i] = at;
     }
 }
 
@@ -537,7 +541,12 @@ static esp_err_t ns_stamps_alloc(ns_state_t *nss)
 {
     size_t n = nss->desc->key_count ? nss->desc->key_count : 1;
     nss->written = malloc(n * sizeof(uint64_t));
-    if (!nss->written) {
+    nss->changed_at = malloc(n * sizeof(uint64_t));
+    if (!nss->written || !nss->changed_at) {
+        free(nss->written);
+        free(nss->changed_at);
+        nss->written = NULL;
+        nss->changed_at = NULL;
         return ESP_ERR_NO_MEM;
     }
     ns_restamp(nss);
@@ -548,7 +557,9 @@ static esp_err_t ns_stamps_alloc(ns_state_t *nss)
 static void ns_slot_clear(ns_state_t *nss)
 {
     free(nss->written);
+    free(nss->changed_at);
     nss->written = NULL;
+    nss->changed_at = NULL;
     nss->desc = NULL;
     nss->h = NULL;
 }
@@ -558,6 +569,7 @@ static void free_static_ns(void)
 {
     for (size_t i = 0; s.ns && i < s.ns_count; i++) {
         free(s.ns[i].written);
+        free(s.ns[i].changed_at);
     }
     free(s.ns);
     s.ns = NULL;
@@ -573,18 +585,38 @@ static void note_write_locked(ns_state_t *nss, const espos_cfg_key_t *key)
     nss->written[key - nss->desc->keys] = s_wlog_stamp;
 }
 
+/* Right after the note_write_locked() of a write that changed the effective
+ * value: it shares that write's stamp. */
+static void note_change_locked(ns_state_t *nss, const espos_cfg_key_t *key)
+{
+    nss->changed_at[key - nss->desc->keys] = s_wlog_stamp;
+}
+
 /* ESP_OK: not written since. ESP_ERR_INVALID_STATE: written since.
  * ESP_ERR_INVALID_VERSION: `since` is no stamp the store has handed out, so
  * it cannot tell. */
-static esp_err_t written_since_locked(const ns_state_t *nss, const espos_cfg_key_t *key, uint64_t since)
+static esp_err_t stamp_since_locked(const uint64_t *stamps, const ns_state_t *nss, const espos_cfg_key_t *key,
+                                    uint64_t since)
 {
     if (since > s_wlog_stamp) {
         return ESP_ERR_INVALID_VERSION;
     }
-    if (s_reset_stamp > since || nss->written[key - nss->desc->keys] > since) {
+    if (s_reset_stamp > since || stamps[key - nss->desc->keys] > since) {
         return ESP_ERR_INVALID_STATE;
     }
     return ESP_OK;
+}
+
+static esp_err_t written_since_locked(const ns_state_t *nss, const espos_cfg_key_t *key, uint64_t since)
+{
+    return stamp_since_locked(nss->written, nss, key, since);
+}
+
+/* As written_since_locked(), for a change of the effective value: a write of
+ * the value already there is no change. */
+static esp_err_t changed_since_locked(const ns_state_t *nss, const espos_cfg_key_t *key, uint64_t since)
+{
+    return stamp_since_locked(nss->changed_at, nss, key, since);
 }
 
 /* Store one validated value and commit it. Lock held. */
@@ -642,6 +674,9 @@ static esp_err_t write_locked(ns_state_t *nss, const espos_cfg_key_t *key,
     }
     err = store_locked(nss, key, val);
     *changed = err == ESP_OK && !eq;
+    if (*changed) {
+        note_change_locked(nss, key);
+    }
     return err;
 }
 
@@ -685,6 +720,9 @@ static esp_err_t reset_locked(ns_state_t *nss, const espos_cfg_key_t *key, bool 
         *changed = false;
     } else {
         note_write_locked(nss, key);
+        if (*changed) {
+            note_change_locked(nss, key);
+        }
     }
     return err;
 }
@@ -1741,9 +1779,12 @@ static esp_err_t check_expect_locked(const espos_config_plan_entry_t *plan, size
             return ESP_ERR_INVALID_VERSION;
         }
         if (plan[i].unchanged) {
-            /* Written since, or a revision this store never handed out
-             * (another boot, or made up): either way it does not hold. */
-            if (written_since_locked(nss, plan[i].key, plan[i].since) != ESP_OK) {
+            /* Changed since, or a revision this store never handed out
+             * (another boot, or made up): either way it does not hold. A
+             * write of the same value is no change: it sends no notification,
+             * so a subscriber that took a revision (WiFi's refusal) keeps it,
+             * and that revision must stay good. */
+            if (changed_since_locked(nss, plan[i].key, plan[i].since) != ESP_OK) {
                 *conflict_idx = i;
                 return ESP_ERR_INVALID_VERSION;
             }

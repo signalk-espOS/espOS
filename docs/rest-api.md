@@ -161,8 +161,9 @@ wrong type or a value for a secret key in `_expect` is `400` in every mode: a
 precondition is never skipped, and one on a secret's value would let a client
 guess the secret. A secret can only be expected unchanged: with
 `"_expect": {"_rev": "<revision>", "wifi": {"psk1": "********"}}` the write
-goes through only if `psk1` was not written since that revision, whatever
-was written (even the same password). A revision from before a reboot, or
+goes through only if `psk1` has not changed since that revision. Saving the
+same password again is no change (it notifies nobody, so WiFi keeps the
+revision it reported); changing it and back is. A revision from before a reboot, or
 one the device never handed out, is `409`; `"********"` without `_rev` is
 `400`. Firmware older than `_expect` refuses it as an unknown
 namespace in strict mode but skips it with `mode=fit`, so send a
@@ -185,7 +186,9 @@ Success `200`:
 {"changed": ["app.interval_ms", "httpd.port"], "skipped": [], "restart_required": true}
 ```
 `changed` lists keys whose *effective* value changed (writing the current
-value is not a change). `restart_required` is true if any changed key is
+value is not a change), and every secret written with a value other than
+its default, changed or not: otherwise a dry run would tell whether a guessed
+secret is the stored one. `restart_required` is true if any changed key is
 flagged `restart_required` in its descriptor. `skipped` lists what
 `mode=fit` left out, `{"path": "sk.scheme", "message": "not an allowed value"}`
 per entry; past 64 entries the rest are only counted, in `skipped_more`.
@@ -729,7 +732,7 @@ counters, `refused: [{ssid, slot, bssid, key}]` (the networks whose password was
 `slot` the `ssidN` they are saved in, `bssid` its pin in lower case or `""`, `key` when
 it is a 64-digit key, `rev` the config revision taken before the refused password was read;
 a page offers the repair only where slot, SSID and pin still match its config, and sends
-`_expect` with that `rev` so a password written since is not overwritten),
+`_expect` with that `rev` so a password changed since is not overwritten),
 `portal: {active, ssid, force, hold, ip?, clients?}`.
 
 `portal.force` ∈ `auto up down` is what `espos_wifi_portal_open()` last asked

@@ -424,6 +424,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(js["path"], "_expect.app.nope")
         req("PUT", "/api/v1/config", {"app": {"label": None}})
         # A secret, expected unchanged since the revision read with the config.
+        req("PUT", "/api/v1/config", {"app": {"api_key": "s3cret"}})
         st, _, _, plain = req("GET", "/api/v1/config?ns=app")
         self.assertNotIn("_rev", plain)
         st, _, _, got = req("GET", "/api/v1/config?ns=app&rev=1")
@@ -431,6 +432,16 @@ class ApiTests(unittest.TestCase):
         self.assertRegex(got["_rev"], r"^[0-9a-f]{8}-[0-9]+$")
         self.assertIn("app", got)
         fix = {"_expect": {"_rev": got["_rev"], "app": {"api_key": "********"}}, "app": {"api_key": "s3cret"}}
+        st, _, _, js = req("PUT", "/api/v1/config", fix)
+        self.assertEqual(st, 200, js)
+        self.assertEqual(js["changed"], ["app.api_key"], js)   # a secret is reported either way
+        st, _, _, js = req("PUT", "/api/v1/config", fix)
+        self.assertEqual(st, 200, js)                  # s3cret already: no change, the revision holds
+        # A dry run does not tell whether a guess is the stored secret.
+        for guess in ("s3cret", "wrong"):
+            st, _, _, js = req("PUT", "/api/v1/config?dry_run=1", {"app": {"api_key": guess}})
+            self.assertEqual((st, js["changed"]), (200, ["app.api_key"]), js)
+        fix["app"]["api_key"] = "n3w"
         st, _, _, js = req("PUT", "/api/v1/config", fix)
         self.assertEqual(st, 200, js)
         st, _, _, js = req("PUT", "/api/v1/config", fix)
@@ -2598,6 +2609,13 @@ class WifiFailureTests(unittest.TestCase):
         self.assertEqual(st, 409, rj)
         self.assertEqual(rj["path"], "wifi.psk0")
         self.assertNotEqual(js3["refused"][0]["rev"], old_rev)
+        # Saving the refused password again changes nothing, so WiFi keeps its
+        # refusal and the repair bound to it still goes through.
+        st, _, _, _ = req("PUT", "/api/v1/config", {"wifi": {"psk0": "anotherpw"}})
+        self.assertEqual(st, 200)
+        boat_rev = next(r["rev"] for r in js3["refused"] if r["ssid"] == "Boat")
+        st, _, _, rj = req("PUT", "/api/v1/config", {"_expect": {"_rev": boat_rev, "wifi": {"ssid0": "Boat", "psk0": "********"}}, "wifi": {"psk0": "repaired"}})
+        self.assertEqual(st, 200, rj)
         # A 64-digit key is reported as one: WPA3 cannot use it.
         st, _, _, _ = req("PUT", "/api/v1/config", {"wifi": {"psk1": "0123456789abcdef" * 4}})
         self.assertEqual(st, 200)

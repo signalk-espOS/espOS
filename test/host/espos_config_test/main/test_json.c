@@ -440,9 +440,19 @@ TEST_CASE("import: a secret can be expected unchanged since a revision", "[json]
     TEST_ESP_OK(espos_config_get_str(ESPOS_CFG_NS_SEC, ESPOS_CFG_SEC_PASSWORD, s, sizeof(s), NULL));
     TEST_ASSERT_EQUAL_STRING("fixed", s);
 
-    /* A write of the same value counts too: the value cannot tell. */
+    /* A write of the same value is no change: it notifies nobody, so a
+     * subscriber's revision (WiFi's refusal) must still hold after it. */
     TEST_ESP_OK(espos_config_revision(rev, sizeof(rev)));
     TEST_ESP_OK(espos_config_set_str(ESPOS_CFG_NS_SEC, ESPOS_CFG_SEC_PASSWORD, "fixed"));
+    snprintf(doc, sizeof(doc), "{\"_expect\":{\"_rev\":\"%s\",\"sec\":{\"password\":\"********\"}}}", rev);
+    TEST_ESP_OK(espos_config_import_json_ex(doc, strlen(doc), NULL, &r, NULL));
+    /* A change and back is two changes, though the value ends where it was. */
+    TEST_ESP_OK(espos_config_set_str(ESPOS_CFG_NS_SEC, ESPOS_CFG_SEC_PASSWORD, "other"));
+    TEST_ESP_OK(espos_config_set_str(ESPOS_CFG_NS_SEC, ESPOS_CFG_SEC_PASSWORD, "fixed"));
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_VERSION, espos_config_import_json_ex(doc, strlen(doc), NULL, &r, NULL));
+    /* So is a reset to the default. */
+    TEST_ESP_OK(espos_config_revision(rev, sizeof(rev)));
+    TEST_ESP_OK(espos_config_reset_key(ESPOS_CFG_NS_SEC, ESPOS_CFG_SEC_PASSWORD));
     snprintf(doc, sizeof(doc), "{\"_expect\":{\"_rev\":\"%s\",\"sec\":{\"password\":\"********\"}}}", rev);
     TEST_ASSERT_EQUAL(ESP_ERR_INVALID_VERSION, espos_config_import_json_ex(doc, strlen(doc), NULL, &r, NULL));
 
@@ -473,6 +483,32 @@ TEST_CASE("import: a secret can be expected unchanged since a revision", "[json]
     /* A top-level "_rev" (GET /config?rev=1) is ignored, also in strict mode. */
     const char *exported = "{\"_rev\":\"00000001-1\",\"sec\":{\"public\":\"again\"}}";
     TEST_ESP_OK(espos_config_import_json_ex(exported, strlen(exported), NULL, &r, NULL));
+    fixture_teardown(m);
+}
+
+TEST_CASE("import: a secret written with a value is reported either way", "[json]")
+{
+    espos_config_mem_t *m = fixture_setup();
+    TEST_ESP_OK(espos_config_set_str(ESPOS_CFG_NS_SEC, ESPOS_CFG_SEC_PASSWORD, "hunter2"));
+    espos_config_import_result_t r;
+    char *rep = NULL;
+    /* Right guess or wrong, a dry run answers the same: no oracle. */
+    const espos_config_import_opts_t dry = { .dry_run = true };
+    const char *guesses[] = { "{\"sec\":{\"password\":\"hunter2\"}}",
+                              "{\"sec\":{\"password\":\"wrong\"}}" };
+    for (size_t i = 0; i < 2; i++) {
+        TEST_ESP_OK(espos_config_import_json_ex(guesses[i], strlen(guesses[i]), &dry, &r, &rep));
+        TEST_ASSERT_EQUAL(1, r.changed);
+        TEST_ASSERT_NOT_NULL_MESSAGE(strstr(rep, "\"changed\":[\"sec.password\"]"), rep);
+        free(rep);
+        rep = NULL;
+    }
+    /* A real write of the same value too, in plan order beside real changes. */
+    const char *doc = "{\"sec\":{\"public\":\"x\",\"password\":\"hunter2\"}}";
+    TEST_ESP_OK(espos_config_import_json_ex(doc, strlen(doc), NULL, &r, &rep));
+    TEST_ASSERT_EQUAL(2, r.changed);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(rep, "\"changed\":[\"sec.public\",\"sec.password\"]"), rep);
+    free(rep);
     fixture_teardown(m);
 }
 

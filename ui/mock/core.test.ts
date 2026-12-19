@@ -93,6 +93,12 @@ void test("a write with _expect goes through only while the precondition holds",
     const again = await put(fix);
     assert.equal(again.status, 409);
     assert.deepEqual(JSON.parse(again.body), { error: "conflict", message: "has changed", path: "wifi.psk1" });
+    // Writing the same password again is no change: a revision taken before it holds.
+    const now = JSON.parse((await mock.handle({ method: "GET", path: "/config?ns=wifi&rev=1", headers: {}, body: "" })).body) as { _rev: string };
+    const same = await put({ wifi: { psk1: "fixed-pw" } });
+    assert.equal(same.status, 200);
+    assert.deepEqual((JSON.parse(same.body) as { changed: string[] }).changed, ["wifi.psk1"]);   // a guess is not told
+    assert.equal((await put({ _expect: { _rev: now._rev, wifi: { psk1: "********" } } })).status, 200);
     const otherBoot = `${rev[0] === "0" ? "1" : "0"}${rev.slice(1)}`;
     assert.equal((await put({ _expect: { _rev: otherBoot, wifi: { psk1: "********" } } })).status, 409);
     // A factory reset counts as a write of every key.

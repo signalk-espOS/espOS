@@ -505,9 +505,11 @@ Some fields only appear in some states:
   the latest the next attempt goes, and a client leaving brings it closer;
 * `portal.ip` and `portal.clients` only while the setup network is up.
 
-`refused` lists the saved networks whose last attempt was refused on the
-password, with the config slot they are in (`ssidN`), and `key: true` when that password is a 64-digit key (1006); a connection to one, or a config change to it,
-takes it off. `portal.hold` is true while the station waits for the setup
+`refused` lists the saved networks whose password was refused, with the
+config slot they are in (`ssidN`), and `key: true` when that password is a
+64-digit key (1006); a connection to one, or a config change to it, takes it
+off. An attempt that fails for another reason since (no AP in range, a weak
+link) says nothing about the password and leaves it listed. `portal.hold` is true while the station waits for the setup
 network's user ([above](#while-someone-uses-the-setup-network)).
 
 `portal.force` is always there, because it says what was asked for, which
