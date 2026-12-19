@@ -685,6 +685,11 @@ bool espos_sk_inbound_frames_owed(void)
     ensure_init();
     lock();
     bool owed = s.raw_n || s.late_n || s.raw_inflight;
+    /* answered by its worker but not queued yet: held while its frame is
+     * still being handled, or retried after a failed allocation */
+    for (int i = 0; i < MAX_OWED && !owed; i++) {
+        owed = s.owed[i].used && (s.owed[i].answered || s.owed[i].ready);
+    }
     unlock();
     return owed;
 }

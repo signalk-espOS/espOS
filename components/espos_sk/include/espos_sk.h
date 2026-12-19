@@ -393,7 +393,7 @@ esp_err_t espos_sk_put_respond(const char *request_id, const char *state, int st
  * espos_sk_put_complete() included), ESP_ERR_TIMEOUT when the
  * deadline passed with data still pending, ESP_ERR_INVALID_STATE when the
  * stream is not connected (nothing can drain, so the caller should not
- * wait). A deferred PUT whose worker has not answered yet is not waited
+ * wait) or dropped while waiting (what had not gone out by then may be lost). A deferred PUT whose worker has not answered yet is not waited
  * for: finish that work before flushing. Blocks the calling task; never call it from the stream task or a
  * subscription callback.
  *

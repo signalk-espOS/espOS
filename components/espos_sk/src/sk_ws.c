@@ -1425,6 +1425,9 @@ esp_err_t espos_sk_flush(uint32_t timeout_ms)
     }
     lock();
     bool connected = s.st.connected;
+    /* A drop clears what was queued: empty then means lost, not sent. So
+     * any connection but this one fails the flush. */
+    uint32_t conn = s.st.reconnects;
     /* Close the current batch so what was just published becomes a message
      * the stream task can take, instead of waiting out sk.batch_ms. */
     if (s.delta && connected) {
@@ -1447,7 +1450,7 @@ esp_err_t espos_sk_flush(uint32_t timeout_ms)
         if (espos_sk_ws_get_status(&st) != ESP_OK) {
             return ESP_ERR_INVALID_STATE;
         }
-        if (!st.connected) {
+        if (!st.connected || st.reconnects != conn) {
             return ESP_ERR_INVALID_STATE;
         }
         /* A supportsPut withdrawal lives in RAM only: one still owed when
@@ -1456,6 +1459,10 @@ esp_err_t espos_sk_flush(uint32_t timeout_ms)
          * client as one that failed. */
         if (st.pending == 0 && st.buffered == 0 && !espos_sk_inbound_put_meta_owed() &&
             !espos_sk_inbound_frames_owed()) {
+            /* the queues may have emptied because the stream dropped since */
+            if (espos_sk_ws_get_status(&st) != ESP_OK || !st.connected || st.reconnects != conn) {
+                return ESP_ERR_INVALID_STATE;
+            }
             return ESP_OK;
         }
         if ((int32_t)(now_ms() - deadline) >= 0) {

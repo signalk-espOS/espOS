@@ -522,7 +522,8 @@ before `esp_deep_sleep_start()` is still waiting when the radio goes off.
 nothing is left, `supportsPut` withdrawals, outgoing PUTs, raw frames and
 PUT answers already given included, `ESP_ERR_TIMEOUT` when
 the deadline passed, and `ESP_ERR_INVALID_STATE` when the stream is down and
-nothing can be sent. A deferred PUT whose worker has not answered yet is
+nothing can be sent, or dropped while it waited, so what had not gone out
+by then may be lost. A deferred PUT whose worker has not answered yet is
 not waited for: finish that work, then flush.
 Never call it from the stream task or a subscription callback.
 
