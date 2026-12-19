@@ -732,3 +732,25 @@ TEST_CASE("a PUT's answer keeps its slot while its paths run", "[inbound][putmet
     drain();
     stream_down();
 }
+
+/* A long message is cut at a whole character, never inside one. */
+TEST_CASE("a deferred answer's message keeps whole characters", "[inbound][putmeta]")
+{
+    stream_up();
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm32.state", on_put_keep, NULL));
+    drain();
+    TEST_ASSERT_TRUE(put_frame("req-32", "{\"path\":\"pm32.state\",\"value\":true}"));
+    TEST_ASSERT_NOT_EQUAL(0, s_kept);
+    char msg[80];
+    memset(msg, 'a', 62);
+    strcpy(msg + 62, "\xc3\xa9tail"); /* é straddles the 63-byte limit */
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_complete(s_kept, 500, msg));
+    s_kept = 0;
+    drain();
+    TEST_ASSERT_EQUAL(1, frames_with("\"statusCode\":500"));
+    TEST_ASSERT_NULL(strstr(s_frames[s_n - 1], "\xc3"));
+    TEST_ASSERT_NOT_NULL(strstr(s_frames[s_n - 1], "aaaaaaaa\""));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm32.state"));
+    drain();
+    stream_down();
+}

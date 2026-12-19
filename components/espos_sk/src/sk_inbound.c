@@ -296,6 +296,23 @@ static size_t owed_count_locked(void)
     return n;
 }
 
+/* Copies at most n-1 bytes, cut back to a whole UTF-8 character so the
+ * answer never carries a broken one. */
+static void copy_msg(char *dst, size_t n, const char *src)
+{
+    size_t len = src ? strlen(src) : 0;
+    if (len >= n) {
+        len = n - 1;
+        while (len > 0 && ((unsigned char)src[len] & 0xC0) == 0x80) {
+            len--; /* src[len] continues a character: drop that character */
+        }
+    }
+    if (len) {
+        memcpy(dst, src, len);
+    }
+    dst[len] = '\0';
+}
+
 static void owed_free_locked(int k)
 {
     memset(&s.owed[k], 0, sizeof(s.owed[k]));
@@ -638,7 +655,7 @@ esp_err_t espos_sk_put_complete(espos_sk_put_token_t token, int status_code, con
     } else {
         s.owed[k].answered = true;
         s.owed[k].code = status_code;
-        snprintf(s.owed[k].msg, sizeof(s.owed[k].msg), "%s", message ? message : "");
+        copy_msg(s.owed[k].msg, sizeof(s.owed[k].msg), message);
         /* while the frame is still being handled, its end sends this */
         err = s.owed[k].frame_open ? ESP_OK : owed_send_locked(k);
         if (err != ESP_OK) {
@@ -1084,7 +1101,7 @@ static void answer_frame(const char *request_id)
             s.owed[k].frame_open = false;
             if (s_frame_fail_code) {
                 s.owed[k].fail_code = s_frame_fail_code;
-                snprintf(s.owed[k].fail_msg, sizeof(s.owed[k].fail_msg), "%s", s_frame_fail_msg);
+                copy_msg(s.owed[k].fail_msg, sizeof(s.owed[k].fail_msg), s_frame_fail_msg);
             }
             /* a failure answers now; the worker's answer only once it came */
             if (s.owed[k].fail_code || s.owed[k].answered) {

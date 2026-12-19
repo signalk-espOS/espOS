@@ -322,6 +322,10 @@ typedef uint32_t espos_sk_put_token_t;
  * can never arrive ahead of it. Calling it again in the same handler
  * returns the same token.
  *
+ * A token stops the answer, not the work: a worker whose token is spent
+ * may still be acting on an older command, so serialize work on one
+ * actuator (one task, latest command wins) rather than relying on it.
+ *
  * After a successful defer the handler must return ESPOS_SK_PUT_PENDING;
  * any other result is logged and not sent, since the worker answers. An
  * answer not given within about 65 s (counted from the stream's last
@@ -340,7 +344,8 @@ espos_sk_put_token_t espos_sk_put_defer(void);
 
 /**
  * The final answer to a deferred PUT: COMPLETED with status_code (200 when
- * the work is done) and an optional message. It goes out in the queue slot
+ * the work is done) and an optional message (at most 63 bytes are kept,
+ * cut at a whole UTF-8 character). It goes out in the queue slot
  * kept for it; if it cannot be queued at once, espOS tries again itself.
  * ESP_ERR_NOT_FOUND when the request needs no answer any more: it was
  * answered (a token is spent once its answer is queued), another path
