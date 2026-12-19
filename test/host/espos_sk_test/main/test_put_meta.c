@@ -482,10 +482,7 @@ TEST_CASE("a PUT with no room for its answer is not applied", "[inbound][putmeta
     }
     TEST_ASSERT_TRUE(put_frame("req-40", "{\"path\":\"pm40.state\",\"value\":true}"));
     TEST_ASSERT_EQUAL(0, s_applied);
-    drain();
-    TEST_ASSERT_EQUAL(0, frames_with("\"requestId\":\"req-40\""));
-    espos_sk_inbound_tick(2000); /* the queue has room again: the refusal goes out */
-    drain();
+    drain(); /* the refusal goes out as soon as there is room */
     TEST_ASSERT_EQUAL(1, frames_with("\"requestId\":\"req-40\""));
     TEST_ASSERT_EQUAL(1, frames_with("\"statusCode\":503"));
     TEST_ASSERT_TRUE(put_frame("req-41", "{\"path\":\"pm40.state\",\"value\":true}"));
@@ -507,9 +504,7 @@ TEST_CASE("a refusal that finds the queue full goes out later", "[inbound][putme
     while (espos_sk_send_raw("{\"filler\":1}") == ESP_OK) {
     }
     TEST_ASSERT_TRUE(put_frame("req-42", "{\"value\":true}"));
-    drain();
-    TEST_ASSERT_EQUAL(0, frames_with("\"requestId\":\"req-42\""));
-    espos_sk_inbound_tick(4000);
+    TEST_ASSERT_EQUAL(ESP_ERR_NO_MEM, espos_sk_send_raw("{\"filler\":1}"));
     drain();
     TEST_ASSERT_EQUAL(1, frames_with("\"requestId\":\"req-42\""));
     TEST_ASSERT_EQUAL(1, frames_with("\"statusCode\":400"));
@@ -526,15 +521,22 @@ TEST_CASE("kept answers go out in order and expire", "[inbound][putmeta]")
     while (espos_sk_send_raw("{\"filler\":1}") == ESP_OK) {
     }
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_respond("req-43", "PENDING", 202, NULL));
-    drain(); /* room again, but the PENDING has not gone yet */
+    free(espos_sk_inbound_take_frame()); /* one slot: the PENDING moves in */
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_respond("req-43", "COMPLETED", 200, NULL));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_respond("req-45", "COMPLETED", 200, NULL));
     drain();
-    TEST_ASSERT_EQUAL(0, s_n); /* the COMPLETED waits behind the PENDING */
-    espos_sk_inbound_tick(6000);
-    drain();
-    TEST_ASSERT_EQUAL(2, s_n);
-    TEST_ASSERT_NOT_NULL(strstr(s_frames[0], "\"state\":\"PENDING\""));
-    TEST_ASSERT_NOT_NULL(strstr(s_frames[1], "\"state\":\"COMPLETED\""));
+    TEST_ASSERT_EQUAL(1, frames_with("\"requestId\":\"req-45\""));
+    int pending = -1, completed = -1;
+    for (int i = 0; i < s_n; i++) {
+        if (strstr(s_frames[i], "\"req-43\"")) {
+            if (strstr(s_frames[i], "PENDING")) {
+                pending = i;
+            } else {
+                completed = i;
+            }
+        }
+    }
+    TEST_ASSERT_TRUE(pending >= 0 && completed > pending);
 
     while (espos_sk_send_raw("{\"filler\":1}") == ESP_OK) {
     }

@@ -298,7 +298,7 @@ static esp_err_t enqueue_raw_reserved_locked(char *frame)
 
 static size_t owed_count_locked(void)
 {
-    size_t n = s.frame_slot;
+    size_t n = s.frame_slot + s.late_n; /* a kept answer holds its room too */
     for (size_t i = 0; i < MAX_OWED; i++) {
         n += s.owed[i].used;
     }
@@ -350,12 +350,14 @@ static bool owed_has_id_locked(const char *id)
 /* Queues the answer entry k has decided on -- a later path's failure over
  * the worker's -- in the slot kept for it, and frees the entry. On failure
  * the tick tries again. */
+static esp_err_t enqueue_answer_locked(char *frame, bool reserved);
+
 static esp_err_t owed_send_locked(int k)
 {
     int code = s.owed[k].fail_code ? s.owed[k].fail_code : s.owed[k].code;
     const char *msg = s.owed[k].fail_code ? s.owed[k].fail_msg : s.owed[k].msg;
     char *frame = espos_sk_put_response_frame(s.owed[k].id, "COMPLETED", code, *msg ? msg : NULL);
-    esp_err_t err = frame ? enqueue_raw_reserved_locked(frame) : ESP_ERR_NO_MEM;
+    esp_err_t err = frame ? enqueue_answer_locked(frame, true) : ESP_ERR_NO_MEM;
     if (err == ESP_OK) {
         owed_free_locked(k);
     } else {
@@ -384,16 +386,35 @@ static void late_clear_locked(void)
     s.late_n = 0;
 }
 
-/* Takes the frame: queued now if there is room, else kept for the tick.
- * Kept answers go out in order, and a new one waits behind them, so a
- * PENDING never arrives after the COMPLETED of the same request. */
+/* Kept answers hold reserved room, so they move into the queue as soon as
+ * a slot is free physically: here, after each frame the stream task takes,
+ * and before a new answer. */
+static void late_send_locked(void)
+{
+    while (s.late_n) {
+        size_t k = s.late_head;
+        if ((int32_t)(s.now_ms - (s.late[k].since_ms + OWED_TTL_MS)) >= 0) {
+            ESP_LOGW(TAG, "a PUT answer waited too long for room and was dropped");
+            free(s.late[k].frame);
+        } else if (enqueue_raw_reserved_locked(s.late[k].frame) != ESP_OK) {
+            return;
+        }
+        s.late[k].frame = NULL;
+        s.late_head = (s.late_head + 1) % MAX_LATE;
+        s.late_n--;
+    }
+}
+
+/* Takes the frame: queued now if there is room, else kept. Every answer
+ * waits behind the ones kept before it, so a PENDING never arrives after
+ * the COMPLETED of the same request. `reserved` is an answer with a slot
+ * held for it, which it hands on to its kept place. */
 static esp_err_t enqueue_answer_locked(char *frame, bool reserved)
 {
+    late_send_locked();
     esp_err_t err = ESP_ERR_NO_MEM;
-    if (reserved) {
-        err = enqueue_raw_reserved_locked(frame); /* its request's only answer */
-    } else if (s.late_n == 0) {
-        err = enqueue_raw_locked(frame);
+    if (s.late_n == 0) {
+        err = reserved ? enqueue_raw_reserved_locked(frame) : enqueue_raw_locked(frame);
     }
     if (err != ESP_ERR_NO_MEM) {
         return err;
@@ -406,22 +427,6 @@ static esp_err_t enqueue_answer_locked(char *frame, bool reserved)
     s.late[k].since_ms = s.now_ms;
     s.late_n++;
     return ESP_OK;
-}
-
-static void late_send_locked(void)
-{
-    while (s.late_n) {
-        size_t k = s.late_head;
-        if ((int32_t)(s.now_ms - (s.late[k].since_ms + OWED_TTL_MS)) >= 0) {
-            ESP_LOGW(TAG, "a PUT answer waited too long for room and was dropped");
-            free(s.late[k].frame);
-        } else if (enqueue_raw_locked(s.late[k].frame) != ESP_OK) {
-            return;
-        }
-        s.late[k].frame = NULL;
-        s.late_head = (s.late_head + 1) % MAX_LATE;
-        s.late_n--;
-    }
 }
 
 esp_err_t espos_sk_send_raw(const char *json)
@@ -840,6 +845,7 @@ char *espos_sk_inbound_take_frame(void)
         out = s.raw[s.raw_head];
         s.raw_head = (s.raw_head + 1) % MAX_RAW;
         s.raw_n--;
+        late_send_locked();
         unlock();
         return out;
     }
