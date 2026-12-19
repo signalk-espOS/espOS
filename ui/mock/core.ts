@@ -236,7 +236,7 @@ export function createMock(opts: MockOptions): Mock {
     state: string; sta_enabled: boolean; hostname: string; reason: { code: number; text: string };
     connect_count: number; disconnect_count: number; attempt: number;
     portal: { active: boolean; ssid: string; force: string; ip: string; clients: number; hold: boolean };
-    refused: { ssid: string; slot: number; key: boolean }[];
+    refused: { ssid: string; slot: number; bssid: string; key: boolean }[];
     ssid?: Scalar | undefined; network_index?: number; backoff_ms?: number;
     ip?: string; gateway?: string; netmask?: string; rssi?: number; channel?: number; bssid?: string;
   }

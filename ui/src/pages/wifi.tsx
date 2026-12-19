@@ -66,7 +66,9 @@ export function WifiPage() {
   }
 
   const nets = SLOTS.map((i) => ({ i, ssid: (cfg?.[`ssid${i}`] as string) || "", psk: (cfg?.[`psk${i}`] as string) || "", bssid: (cfg?.[`bssid${i}`] as string) || "" }));
-  const refusedSlots = new Map((wifi?.refused ?? []).map((r) => [r.slot, r.key]));
+  // The status may still describe the entry a newer config row replaced: match all of it.
+  const refusedOf = (n: { i: number; ssid: string; bssid: string }) =>
+    (wifi?.refused ?? []).find((r) => r.slot === n.i && r.ssid === n.ssid && (r.bssid ?? "") === n.bssid.toLowerCase());
   const refusedSsids = new Set((wifi?.refused ?? []).map((r) => r.ssid));
   const draftKey = (i: number, ssid: string, bssid: string) => `${i}\u0000${ssid}\u0000${bssid}`;
   const authOf = (ssid: string) => scan?.results.find((r) => r.ssid === ssid)?.auth;
@@ -156,11 +158,11 @@ export function WifiPage() {
                     <td>{n.ssid ? (n.psk ? "••••••••" : <span class="muted">open</span>) : ""}</td>
                     <td>{n.ssid && <ConfirmButton ask={`Forget ${n.ssid}?`} target={`${n.i}\u0000${n.bssid}`} onConfirm={() => void save({ [`ssid${n.i}`]: null, [`psk${n.i}`]: null, [`bssid${n.i}`]: null }, `Forgot ${n.ssid}.`, { [`ssid${n.i}`]: n.ssid, [`bssid${n.i}`]: n.bssid || null })}>Forget</ConfirmButton>}</td>
                   </tr>
-                  {n.ssid && refusedSlots.has(n.i) && (
+                  {n.ssid && refusedOf(n) && (
                     <tr>
                       <td />
                       <td colSpan={3}>
-                        <Msg kind="warn" text={refusedSlots.get(n.i) ? `${n.ssid} refused the saved key. ${KEY_HINT}` : `${n.ssid} refused the password. Enter the right one:`} />
+                        <Msg kind="warn" text={refusedOf(n)?.key ? `${n.ssid} refused the saved key. ${KEY_HINT}` : `${n.ssid} refused the password. Enter the right one:`} />
                         <form class="row" autocomplete="off" onSubmit={(e) => { e.preventDefault(); void savePsk(n.i, n.ssid, n.bssid); }}>
                           <input type="password" autocomplete="new-password" placeholder={`Password for ${n.ssid}`} value={fix[draftKey(n.i, n.ssid, n.bssid)] ?? ""} onInput={(e) => setFix({ ...fix, [draftKey(n.i, n.ssid, n.bssid)]: (e.target as HTMLInputElement).value })} />
                           <button class="primary" type="submit" disabled={!fix[draftKey(n.i, n.ssid, n.bssid)]}>Save &amp; connect</button>

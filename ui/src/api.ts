@@ -113,7 +113,7 @@ export interface WifiStatus {
   ssid?: string; bssid?: string; rssi?: number; channel?: number; ip?: string; gateway?: string; netmask?: string;
   network_index?: number; backoff_ms?: number; attempt?: number; connect_count?: number; disconnect_count?: number;
   /** saved networks whose password was refused (key: it is a 64-digit key); absent before espOS 0.44 */
-  refused?: { ssid: string; slot: number; key: boolean }[];
+  refused?: { ssid: string; slot: number; bssid?: string; key: boolean }[];
   portal: {
     active: boolean;
     ssid: string;

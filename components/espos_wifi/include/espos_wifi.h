@@ -124,6 +124,10 @@ typedef struct {
     char refused_ssid[ESPOS_WIFI_MAX_NETWORKS][33];
     bool refused_key[ESPOS_WIFI_MAX_NETWORKS]; /* its password is a 64-digit key (espos_wifi_psk_is_key) */
     uint8_t refused_slot[ESPOS_WIFI_MAX_NETWORKS]; /* the config slot (ssidN) it is saved in */
+    /* Its BSSID pin ("aa:bb:cc:dd:ee:ff", "" for none): with slot and SSID it
+     * names the saved entry, so a page whose config already shows another
+     * entry in that slot does not offer it the repair. */
+    char refused_bssid[ESPOS_WIFI_MAX_NETWORKS][18];
     uint8_t refused_count;
 } espos_wifi_status_t;
 

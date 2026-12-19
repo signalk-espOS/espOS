@@ -2561,6 +2561,7 @@ class WifiFailureTests(unittest.TestCase):
         self.assertEqual(js["network_index"], 0)
         self.assertEqual(sorted(r["ssid"] for r in js["refused"]), ["Boat", "Other"])
         self.assertFalse(any(r["key"] for r in js["refused"]))
+        self.assertEqual({r["ssid"]: r["bssid"] for r in js["refused"]}, {"Boat": "", "Other": ""})   # not pinned
         self.assertFalse(js["portal"]["hold"])
         # A new password starts the next attempt at once, and that network is
         # no longer reported as refused until it is tried again.
@@ -2578,6 +2579,12 @@ class WifiFailureTests(unittest.TestCase):
         self.assertIsNotNone(js4, "a refused 64-digit key was not reported as one")
         self.assertEqual({r["ssid"]: r["key"] for r in js4["refused"]}, {"Boat": False, "Other": True})
         self.assertEqual(js4["reason"]["code"], 1006)                  # Other is tried last
+        # A pinned entry is reported with its pin, in lower case.
+        st, _, _, _ = req("PUT", "/api/v1/config", {"wifi": {"bssid0": "AA:BB:CC:DD:EE:01"}})
+        self.assertEqual(st, 200)
+        js5 = wait_for(lambda: (lambda r: r[3] if any(x["bssid"] for x in r[3]["refused"]) else None)(req("GET", "/api/v1/wifi/status")), timeout=6)
+        self.assertIsNotNone(js5, "a refused pinned entry was not reported with its pin")
+        self.assertEqual({r["ssid"]: r["bssid"] for r in js5["refused"]}["Boat"], "aa:bb:cc:dd:ee:01")
 
 
 def sk_status():

@@ -835,6 +835,11 @@ static void snapshot_locked(espos_wifi_status_t *out)
         if (out->sm.refused_mask & (1u << i)) {
             out->refused_key[out->refused_count] = espos_wifi_psk_is_key(s.sm.cfg.nets[i].psk);
             out->refused_slot[out->refused_count] = s.net_slot[i];
+            if (s.sm.cfg.nets[i].has_bssid) {
+                const uint8_t *b = s.sm.cfg.nets[i].bssid;
+                snprintf(out->refused_bssid[out->refused_count], sizeof(out->refused_bssid[0]),
+                         "%02x:%02x:%02x:%02x:%02x:%02x", b[0], b[1], b[2], b[3], b[4], b[5]);
+            }
             strcpy(out->refused_ssid[out->refused_count++], s.sm.cfg.nets[i].ssid);
         }
     }
@@ -949,6 +954,7 @@ static char *status_to_json(const espos_wifi_status_t *st)
         }
         cJSON_AddStringToObject(r, "ssid", st->refused_ssid[i]);
         cJSON_AddNumberToObject(r, "slot", st->refused_slot[i]); /* ssidN: two slots may share an SSID */
+        cJSON_AddStringToObject(r, "bssid", st->refused_bssid[i]);
         /* The page cannot tell: GET /config masks the password. */
         cJSON_AddBoolToObject(r, "key", st->refused_key[i]);
         cJSON_AddItemToArray(refused, r);
