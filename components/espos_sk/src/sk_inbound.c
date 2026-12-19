@@ -144,6 +144,7 @@ static struct {
      * history is gone, so a GET begun before it counts every path touched. */
     uint32_t put_evicted_gen;
     uint32_t puts_in, puts_rejected;
+    uint32_t answers_lost; /* given, then dropped unsent (no room, no memory) */
     /* Answers deferred PUTs still owe (espos_sk_put_defer), each with a
      * queue slot kept for it until it is sent, the connection ends or the
      * server has given up on the request. */
@@ -165,6 +166,9 @@ static struct {
         char msg[64];
         char id[OWED_ID_MAX];
         uint32_t since_ms;
+        /* when it was deferred, on a clock that runs between ticks:
+         * espos_sk_put_live() must not lag the server's deadline */
+        TickType_t deferred_at;
     } owed[MAX_OWED];
     /* Answers to PUTs that found the queue full, sent once it has room:
      * without them the client waits out its timeout and cannot tell a
@@ -413,6 +417,7 @@ static void late_send_locked(void)
         bool reserved = s.late[k].reserved;
         if ((int32_t)(s.now_ms - (s.late[k].since_ms + OWED_TTL_MS)) >= 0) {
             ESP_LOGW(TAG, "a PUT answer waited too long for room and was dropped");
+            s.answers_lost++;
             free(s.late[k].frame);
         } else {
             /* An unreserved head leaves alone only the slots still held
@@ -689,13 +694,22 @@ bool espos_sk_inbound_frames_owed(void)
     ensure_init();
     lock();
     bool owed = s.raw_n || s.late_n || s.raw_inflight;
-    /* answered by its worker but not queued yet: held while its frame is
-     * still being handled, or retried after a failed allocation */
+    /* every answer still owed: a worker still at work, one answered while
+     * its frame is handled, one waiting to be built again */
     for (int i = 0; i < MAX_OWED && !owed; i++) {
-        owed = s.owed[i].used && (s.owed[i].answered || s.owed[i].ready);
+        owed = s.owed[i].used;
     }
     unlock();
     return owed;
+}
+
+uint32_t espos_sk_inbound_answers_lost(void)
+{
+    ensure_init();
+    lock();
+    uint32_t n = s.answers_lost;
+    unlock();
+    return n;
 }
 
 bool espos_sk_inbound_owns_put_meta(const char *path)
@@ -751,7 +765,8 @@ bool espos_sk_put_live(espos_sk_put_token_t token)
     lock();
     int k = owed_find_locked(token);
     bool live = k >= 0 && !s.owed[k].fail_code && !s.owed[k].answered &&
-                (int32_t)(s.now_ms - (s.owed[k].since_ms + LIVE_TTL_MS)) < 0;
+                (int32_t)(s.now_ms - (s.owed[k].since_ms + LIVE_TTL_MS)) < 0 &&
+                xTaskGetTickCount() - s.owed[k].deferred_at < pdMS_TO_TICKS(LIVE_TTL_MS);
     unlock();
     return live;
 }
@@ -1110,6 +1125,7 @@ espos_sk_put_token_t espos_sk_put_defer(void)
         s.owed[slot].frame_open = true;
         snprintf(s.owed[slot].id, sizeof(s.owed[slot].id), "%s", s_put_request_id);
         s.owed[slot].since_ms = s.now_ms;
+        s.owed[slot].deferred_at = xTaskGetTickCount();
     }
     unlock();
     if (!queued) {
@@ -1126,6 +1142,15 @@ static void frame_fail(int code, const char *msg)
     if (!s_frame_fail_code) {
         s_frame_fail_code = code;
         snprintf(s_frame_fail_msg, sizeof(s_frame_fail_msg), "%s", msg);
+        /* Decided now, answered once every path ran: a worker asking
+         * espos_sk_put_live() meanwhile must already see it given up. */
+        lock();
+        int k = owed_find_locked(s_frame_token);
+        if (k >= 0 && !s.owed[k].fail_code) {
+            s.owed[k].fail_code = code;
+            copy_msg(s.owed[k].fail_msg, sizeof(s.owed[k].fail_msg), msg);
+        }
+        unlock();
     }
 }
 
@@ -1230,6 +1255,33 @@ static bool dispatch_put(const espos_sk_update_t *u, void *arg)
  * signalk-server drops a reply whose state is anything but COMPLETED,
  * PENDING or null (isWsRequestReply in src/interfaces/ws.ts), so a
  * "FAILED" state would read as no answer at all. */
+/* An answer whose frame could not be built (no memory), kept in an owed
+ * slot with no token so the tick builds and sends it later. It takes over
+ * the slot the frame kept, else needs a free reservation. */
+static esp_err_t keep_unbuilt_locked(const char *request_id, bool kept, int code, const char *msg)
+{
+    if (!s.connected) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    int k = -1;
+    for (int i = 0; i < MAX_OWED && k < 0; i++) {
+        k = s.owed[i].used ? -1 : i;
+    }
+    if (k < 0 || strlen(request_id) >= OWED_ID_MAX || (!kept && owed_count_locked() >= MAX_HELD)) {
+        return ESP_ERR_NO_MEM;
+    }
+    owed_free_locked(k);
+    s.owed[k].used = true;
+    s.owed[k].answered = true;
+    s.owed[k].ready = true;
+    s.owed[k].code = code;
+    copy_msg(s.owed[k].msg, sizeof(s.owed[k].msg), msg);
+    snprintf(s.owed[k].id, sizeof(s.owed[k].id), "%s", request_id);
+    s.owed[k].since_ms = s.now_ms;
+    s.owed[k].deferred_at = xTaskGetTickCount();
+    return ESP_OK;
+}
+
 static void answer_frame(const char *request_id)
 {
     esp_err_t err = ESP_OK;
@@ -1256,7 +1308,11 @@ static void answer_frame(const char *request_id)
         bool kept = s.frame_slot;
         s.frame_slot = false;
         if (!frame) {
-            err = ESP_ERR_NO_MEM;
+            /* The handler has acted: keep the answer and build it again
+             * from the tick, as for a deferred one, or the client retries
+             * a change already made. */
+            err = keep_unbuilt_locked(request_id, kept, s_frame_fail_code ? s_frame_fail_code : 200,
+                                      s_frame_fail_code ? s_frame_fail_msg : NULL);
         } else if (!s.connected) {
             err = ESP_ERR_INVALID_STATE;
         } else {
@@ -1370,7 +1426,12 @@ void espos_sk_inbound_tick(uint32_t now_ms)
     s.now_ms = now_ms;
     for (size_t i = 0; i < MAX_OWED; i++) {
         if (s.owed[i].used && (int32_t)(now_ms - (s.owed[i].since_ms + OWED_TTL_MS)) >= 0) {
-            ESP_LOGW(TAG, "deferred PUT %s never answered", s.owed[i].id);
+            if (s.owed[i].answered || s.owed[i].fail_code) {
+                ESP_LOGW(TAG, "PUT %s: answer dropped, it could not be sent in time", s.owed[i].id);
+                s.answers_lost++;
+            } else {
+                ESP_LOGW(TAG, "deferred PUT %s never answered", s.owed[i].id);
+            }
             owed_free_locked((int)i);
         } else if (s.owed[i].used && s.owed[i].ready && s.connected) {
             (void)owed_send_locked((int)i);

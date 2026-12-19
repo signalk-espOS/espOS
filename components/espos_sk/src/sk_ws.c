@@ -903,7 +903,8 @@ static void ws_task(void *arg)
                 ESP_LOGI(TAG, "closing stream (%s)", why);
                 esp_transport_close(ws);
                 connected = false;
-                set_stream_connected(false);
+                /* the status first: espos_sk_flush() must see the drop
+                 * before the queues it waits on are cleared */
                 lock();
                 s.st.connected = false;
                 espos_sk_delta_set_online(s.delta, false);
@@ -911,6 +912,7 @@ static void ws_task(void *arg)
                     espos_sk_delta_flush(s.delta, now_ms());
                 }
                 unlock();
+                set_stream_connected(false);
                 publish_status();
             }
         }
@@ -1428,6 +1430,9 @@ esp_err_t espos_sk_flush(uint32_t timeout_ms)
     /* A drop clears what was queued: empty then means lost, not sent. So
      * any connection but this one fails the flush. */
     uint32_t conn = s.st.reconnects;
+    /* answers dropped after waiting too long for room: a flush that saw
+     * one go did not deliver everything it was asked to */
+    uint32_t lost = espos_sk_inbound_answers_lost();
     /* Close the current batch so what was just published becomes a message
      * the stream task can take, instead of waiting out sk.batch_ms. */
     if (s.delta && connected) {
@@ -1459,11 +1464,14 @@ esp_err_t espos_sk_flush(uint32_t timeout_ms)
          * client as one that failed. */
         if (st.pending == 0 && st.buffered == 0 && !espos_sk_inbound_put_meta_owed() &&
             !espos_sk_inbound_frames_owed()) {
-            /* the queues may have emptied because the stream dropped since */
+            /* the queues may have emptied because the stream dropped since,
+             * and a worker that just finished may have published again */
             if (espos_sk_ws_get_status(&st) != ESP_OK || !st.connected || st.reconnects != conn) {
                 return ESP_ERR_INVALID_STATE;
             }
-            return ESP_OK;
+            if (st.pending == 0 && st.buffered == 0) {
+                return espos_sk_inbound_answers_lost() == lost ? ESP_OK : ESP_FAIL;
+            }
         }
         if ((int32_t)(now_ms() - deadline) >= 0) {
             return ESP_ERR_TIMEOUT;

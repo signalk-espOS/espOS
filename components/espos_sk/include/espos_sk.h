@@ -407,9 +407,12 @@ esp_err_t espos_sk_put_respond(const char *request_id, const char *state, int st
  * espos_sk_put_complete() included), ESP_ERR_TIMEOUT when the
  * deadline passed with data still pending, ESP_ERR_INVALID_STATE when the
  * stream is not connected (nothing can drain, so the caller should not
- * wait) or dropped while waiting (what had not gone out by then may be lost). A deferred PUT whose worker has not answered yet is not waited
- * for: finish that work before flushing. Blocks the calling task; never call it from the stream task or a
- * subscription callback.
+ * wait) or dropped while waiting (what had not gone out by then may be
+ * lost), and ESP_FAIL when a PUT answer given meanwhile was dropped
+ * unsent after waiting about 65 s for room or memory. A deferred PUT
+ * counts as pending until its answer went out or it expired, its
+ * worker's time included. Blocks the calling task; never call it from the
+ * stream task or a subscription callback.
  *
  * A message being written counts as pending until the write returns, so
  * ESP_OK means every message was handed to the socket. It does not mean the

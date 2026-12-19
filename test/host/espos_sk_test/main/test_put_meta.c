@@ -545,7 +545,9 @@ TEST_CASE("kept answers go out in order and expire", "[inbound][putmeta]")
     while (espos_sk_send_raw("{\"filler\":1}") == ESP_OK) {
     }
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_respond("req-44", "COMPLETED", 200, NULL));
+    uint32_t lost = espos_sk_inbound_answers_lost();
     espos_sk_inbound_tick(5000 + 66000); /* still no room when it expires */
+    TEST_ASSERT_EQUAL(lost + 1, espos_sk_inbound_answers_lost());
     drain();
     TEST_ASSERT_EQUAL(0, frames_with("\"requestId\":\"req-44\""));
     TEST_ASSERT_EQUAL(QUEUE_FREE, frames_with("\"filler\""));
@@ -976,6 +978,58 @@ TEST_CASE("a deferred request is live until answered or given up", "[inbound][pu
     stream_up();
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm35.a"));
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm35.b"));
+    drain();
+    stream_down();
+}
+
+static bool s_seen_live;
+
+static esp_err_t on_put_invalid(const char *path, const char *value_json, void *arg)
+{
+    (void)path;
+    (void)value_json;
+    (void)arg;
+    return ESP_ERR_INVALID_ARG;
+}
+
+static esp_err_t on_put_peek(const char *path, const char *value_json, void *arg)
+{
+    (void)path;
+    (void)value_json;
+    (void)arg;
+    s_seen_live = espos_sk_put_live(s_kept);
+    return ESP_OK;
+}
+
+/* A worker asking while the request's later paths still run already sees
+ * a failure of an earlier one; a deferral still at work counts for flush. */
+TEST_CASE("a path's failure ends the deferral at once", "[inbound][putmeta]")
+{
+    stream_up();
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm36.a", on_put_keep, NULL));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm36.b", on_put_invalid, NULL));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm36.c", on_put_peek, NULL));
+    drain();
+    s_seen_live = true;
+    s_kept = 0;
+    TEST_ASSERT_TRUE(put_frame("req-36a", "{\"path\":\"pm36.a\",\"value\":true},{\"path\":\"pm36.b\",\"value\":true},"
+                                          "{\"path\":\"pm36.c\",\"value\":true}"));
+    TEST_ASSERT_NOT_EQUAL(0, s_kept); /* the first path did defer */
+    TEST_ASSERT_FALSE(s_seen_live);
+    drain();
+    TEST_ASSERT_EQUAL(1, frames_with("\"statusCode\":400"));
+    TEST_ASSERT_FALSE(espos_sk_inbound_frames_owed());
+
+    TEST_ASSERT_TRUE(put_frame("req-36b", "{\"path\":\"pm36.a\",\"value\":true}"));
+    drain();
+    TEST_ASSERT_TRUE(espos_sk_inbound_frames_owed()); /* the worker is still at it */
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_complete(s_kept, 200, NULL));
+    s_kept = 0;
+    drain();
+    TEST_ASSERT_FALSE(espos_sk_inbound_frames_owed());
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm36.a"));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm36.b"));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm36.c"));
     drain();
     stream_down();
 }
