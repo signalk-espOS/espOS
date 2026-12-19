@@ -466,7 +466,11 @@ nothing it should not: after about 65 s, a reconnect, or a failure on another
 path of the same request, completing it returns `ESP_ERR_NOT_FOUND` and
 sends nothing. Answering 200 before the change happened tells the client
 it is in effect while it is not. When `espos_sk_put_defer()` returns 0,
-answer by returning the result as usual.
+answer by returning the result as usual. A token ends the answer, not the
+work, so a worker that may lag behind newer commands asks
+`espos_sk_put_live(token)` just before the change: false means the request
+was given up and the change is better left undone. It is a check, not a
+lock; one actuator still wants one task that applies the latest command.
 
 ### Three things that are easy to get wrong
 

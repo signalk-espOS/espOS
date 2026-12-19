@@ -936,3 +936,46 @@ TEST_CASE("an answer counts as owed until it was written", "[inbound][putmeta]")
     TEST_ASSERT_FALSE(espos_sk_inbound_frames_owed());
     stream_down();
 }
+
+/* A worker asks before it acts: a request given up is no longer live. */
+TEST_CASE("a deferred request is live until answered or given up", "[inbound][putmeta]")
+{
+    stream_up();
+    espos_sk_inbound_tick(1000);
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm35.a", on_put_keep, NULL));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm35.b", on_put_fail, NULL));
+    drain();
+    TEST_ASSERT_FALSE(espos_sk_put_live(0));
+
+    TEST_ASSERT_TRUE(put_frame("req-35a", "{\"path\":\"pm35.a\",\"value\":true}"));
+    espos_sk_put_token_t answered = s_kept;
+    TEST_ASSERT_TRUE(espos_sk_put_live(answered));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_complete(answered, 200, NULL));
+    TEST_ASSERT_FALSE(espos_sk_put_live(answered));
+
+    TEST_ASSERT_TRUE(put_frame("req-35b", "{\"path\":\"pm35.a\",\"value\":true},{\"path\":\"pm35.b\",\"value\":true}"));
+    TEST_ASSERT_FALSE(espos_sk_put_live(s_kept)); /* the other path failed */
+    drain(); /* on_put_fail filled the queue */
+
+    TEST_ASSERT_TRUE(put_frame("req-35c", "{\"path\":\"pm35.a\",\"value\":true}"));
+    espos_sk_put_token_t expiring = s_kept;
+    TEST_ASSERT_NOT_EQUAL(0, expiring);
+    espos_sk_inbound_tick(1000 + 59000);
+    TEST_ASSERT_TRUE(espos_sk_put_live(expiring));
+    /* the server gave up at 60 s; the answer is still kept until 65 s */
+    espos_sk_inbound_tick(1000 + 61000);
+    TEST_ASSERT_FALSE(espos_sk_put_live(expiring));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_complete(expiring, 200, NULL));
+    drain();
+
+    TEST_ASSERT_TRUE(put_frame("req-35d", "{\"path\":\"pm35.a\",\"value\":true}"));
+    espos_sk_put_token_t dropped = s_kept;
+    espos_sk_inbound_set_connected(false);
+    TEST_ASSERT_FALSE(espos_sk_put_live(dropped));
+    s_kept = 0;
+    stream_up();
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm35.a"));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm35.b"));
+    drain();
+    stream_down();
+}

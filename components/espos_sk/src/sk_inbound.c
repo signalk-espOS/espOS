@@ -41,6 +41,10 @@ static const char *TAG = "espos_skin";
 #define OWED_ID_MAX 64
 /* signalk-server answers a PUT itself after 60 s; past that nobody waits. */
 #define OWED_TTL_MS 65000
+/* espos_sk_put_live() gives up at the server's own deadline instead: the
+ * clock here is the last tick's, and a late tick must not let a worker
+ * act after the server stopped waiting. */
+#define LIVE_TTL_MS 60000
 /* Unsubscribes by id that one frame carries. More than this before the
  * stream task gets to them, and it ends them all and subscribes the rest
  * again, which is just as correct. */
@@ -739,6 +743,17 @@ static esp_err_t respond(const char *request_id, const char *state, int status_c
 esp_err_t espos_sk_put_respond(const char *request_id, const char *state, int status_code, const char *message)
 {
     return respond(request_id, state, status_code, message);
+}
+
+bool espos_sk_put_live(espos_sk_put_token_t token)
+{
+    ensure_init();
+    lock();
+    int k = owed_find_locked(token);
+    bool live = k >= 0 && !s.owed[k].fail_code && !s.owed[k].answered &&
+                (int32_t)(s.now_ms - (s.owed[k].since_ms + LIVE_TTL_MS)) < 0;
+    unlock();
+    return live;
 }
 
 esp_err_t espos_sk_put_complete(espos_sk_put_token_t token, int status_code, const char *message)

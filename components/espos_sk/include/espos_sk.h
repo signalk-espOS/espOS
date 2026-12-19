@@ -328,6 +328,10 @@ typedef uint32_t espos_sk_put_token_t;
  * A token stops the answer, not the work: a worker whose token is spent
  * may still be acting on an older command, so serialize work on one
  * actuator (one task, latest command wins) rather than relying on it.
+ * Just before the change itself, the worker can ask
+ * espos_sk_put_live(): false means the request was given up (another path
+ * failed, it expired, or the connection ended), and the change is better
+ * left undone, answered or not.
  *
  * After a successful defer the handler must return ESPOS_SK_PUT_PENDING;
  * any other result is logged and not sent, since the worker answers. An
@@ -357,6 +361,16 @@ espos_sk_put_token_t espos_sk_put_defer(void);
  * Any task.
  */
 esp_err_t espos_sk_put_complete(espos_sk_put_token_t token, int status_code, const char *message);
+
+/**
+ * True while a deferred PUT still waits for its worker's answer: not
+ * answered yet, no other path of its request failed, its connection still
+ * up, and less than about 60 s since the defer (when the server stops
+ * waiting, a little before the answer itself expires). Any task. A check, not a lock: the request may be
+ * given up right after it returns true, so a worker still serializes the
+ * actuator itself.
+ */
+bool espos_sk_put_live(espos_sk_put_token_t token);
 
 #define ESPOS_SK_MAX_PUT_HANDLERS 16
 esp_err_t espos_sk_put_handler_register(const char *path, espos_sk_put_handler_t cb, void *arg);
