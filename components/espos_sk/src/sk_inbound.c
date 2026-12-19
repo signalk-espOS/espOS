@@ -126,6 +126,11 @@ static struct {
      * history is gone, so a GET begun before it counts every path touched. */
     uint32_t put_evicted_gen;
     uint32_t puts_in, puts_rejected;
+    /* The PUT whose handler runs now, and a terminal answer to it that
+     * arrived before the handler returned: held until the PENDING it
+     * returns has gone out, so a client never sees PENDING after COMPLETED. */
+    const char *handling_id;
+    char *held_answer;
     char *raw[MAX_RAW];        /* outbound frames waiting for the stream task */
     size_t raw_head, raw_n;
     bool connected;
@@ -508,6 +513,15 @@ esp_err_t espos_sk_put_respond(const char *request_id, const char *state, int st
         return ESP_ERR_NO_MEM;
     }
     lock();
+    if (s.handling_id && strcmp(s.handling_id, request_id) == 0 && strcmp(state, "PENDING") != 0) {
+        /* Its handler has not returned yet (the work finished on another
+         * task first, or the handler answered itself): goes out behind the
+         * PENDING in dispatch_put. */
+        free(s.held_answer);
+        s.held_answer = frame;
+        unlock();
+        return ESP_OK;
+    }
     esp_err_t err = s.connected ? enqueue_raw_locked(frame) : ESP_ERR_INVALID_STATE;
     unlock();
     if (err != ESP_OK) {
@@ -822,20 +836,51 @@ static bool dispatch_put(const espos_sk_update_t *u, void *arg)
 
     s_put_request_id = u->request_id;
     atomic_store(&s_put_task, xTaskGetCurrentTaskHandle());
+    lock();
+    s.handling_id = u->request_id;
+    unlock();
     esp_err_t err = cb(u->path, u->value_json ? u->value_json : "null", cb_arg);
     atomic_store(&s_put_task, NULL);
     s_put_request_id = NULL;
-    if (!u->request_id) {
-        return true;   /* nothing to answer to */
-    }
     if (err == ESPOS_SK_PUT_PENDING) {
         /* The handler owns the answer from here; tell the server to keep
          * waiting so it does not resolve the request on the 60 s timeout
-         * without ever hearing why. */
-        espos_sk_put_respond(u->request_id, "PENDING", 202, NULL);
+         * without ever hearing why. The window that holds an early answer
+         * closes in the same locked step that queues the PENDING, so an
+         * answer can come neither between the two nor ahead of it. */
+        char *pending = espos_sk_put_response_frame(u->request_id, "PENDING", 202, NULL);
+        lock();
+        s.handling_id = NULL;
+        char *held = s.held_answer;
+        s.held_answer = NULL;
+        size_t room = s.connected ? MAX_RAW - s.raw_n : 0;
+        if (held && room >= 1) {
+            /* Short of room for both, the answer goes alone: it is the one
+             * the client is waiting for, a PENDING only says "wait". */
+            if (pending && room >= 2) {
+                enqueue_raw_locked(pending);
+                pending = NULL;
+            }
+            enqueue_raw_locked(held);
+            held = NULL;
+        } else if (!held && pending && room >= 1) {
+            enqueue_raw_locked(pending);
+            pending = NULL;
+        }
+        unlock();
+        free(pending);
+        free(held);
         *answered = true;
         return true;
     }
+    lock();
+    s.handling_id = NULL;
+    char *held = s.held_answer;
+    s.held_answer = NULL;
+    unlock();
+    /* The handler returned its result: that is the answer, not one it
+     * also sent itself. */
+    free(held);
     /* Every terminal answer is state COMPLETED with an HTTP-style code:
      * signalk-server drops a reply whose state is anything but COMPLETED,
      * PENDING or null (isWsRequestReply in src/interfaces/ws.ts), so a

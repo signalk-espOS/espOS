@@ -431,3 +431,58 @@ TEST_CASE("a handler sees its request id and answers later", "[inbound][putmeta]
     drain();
     stream_down();
 }
+
+static esp_err_t on_put_fast(const char *path, const char *value_json, void *arg)
+{
+    (void)path;
+    (void)value_json;
+    (void)arg;
+    /* the work finished before the handler returned */
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_respond(espos_sk_put_request_id(), "COMPLETED", 200, NULL));
+    return ESPOS_SK_PUT_PENDING;
+}
+
+/* A worker task can finish before the handler that queued the work returns.
+ * PENDING after COMPLETED would leave the client waiting for an answer it
+ * already had. */
+TEST_CASE("an answer sent before the handler returns follows its PENDING", "[inbound][putmeta]")
+{
+    stream_up();
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm21.state", on_put_fast, NULL));
+    drain();
+    const char *put = "{\"requestId\":\"req-21\",\"context\":\"vessels.self\","
+                      "\"put\":[{\"path\":\"pm21.state\",\"value\":true}]}";
+    char err[64];
+    TEST_ASSERT_TRUE(espos_sk_inbound_handle_frame(put, strlen(put), err, sizeof(err)));
+    drain();
+    TEST_ASSERT_EQUAL(2, s_n);
+    TEST_ASSERT_NOT_NULL(strstr(s_frames[0], "\"state\":\"PENDING\""));
+    TEST_ASSERT_NOT_NULL(strstr(s_frames[1], "\"state\":\"COMPLETED\""));
+    TEST_ASSERT_NOT_NULL(strstr(s_frames[1], "\"requestId\":\"req-21\""));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm21.state"));
+    drain();
+    stream_down();
+}
+
+/* With room for one frame only, the answer goes and the PENDING does not:
+ * the answer is what the client waits for. */
+TEST_CASE("an early answer keeps the last free slot", "[inbound][putmeta]")
+{
+    stream_up();
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm22.state", on_put_fast, NULL));
+    drain();
+    while (espos_sk_send_raw("{\"filler\":1}") == ESP_OK) {
+    }
+    free(espos_sk_inbound_take_frame()); /* one slot free */
+    const char *put = "{\"requestId\":\"req-22\",\"context\":\"vessels.self\","
+                      "\"put\":[{\"path\":\"pm22.state\",\"value\":true}]}";
+    char err[64];
+    TEST_ASSERT_TRUE(espos_sk_inbound_handle_frame(put, strlen(put), err, sizeof(err)));
+    drain();
+    TEST_ASSERT_EQUAL(0, frames_with("\"state\":\"PENDING\""));
+    TEST_ASSERT_EQUAL(1, frames_with("\"requestId\":\"req-22\""));
+    TEST_ASSERT_NOT_NULL(strstr(s_frames[s_n - 1], "\"state\":\"COMPLETED\""));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm22.state"));
+    drain();
+    stream_down();
+}

@@ -443,7 +443,8 @@ position), answer once it is done: copy `espos_sk_put_request_id()` inside
 the handler, return `ESPOS_SK_PUT_PENDING`, and call
 `espos_sk_put_respond(id, "COMPLETED", 200, NULL)` from the task that does
 the work. Answering 200 before the change happened tells the client it is
-in effect while it is not.
+in effect while it is not. An answer that comes before the handler has
+returned (the worker was quicker) is held and goes out after the PENDING.
 
 ### Three things that are easy to get wrong
 
