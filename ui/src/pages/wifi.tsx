@@ -26,6 +26,8 @@ export function WifiPage() {
   // The draft being saved: not editable until the save is through, since the
   // revision its next text needs comes only with the refusal of this one.
   const [savingFix, setSavingFix] = useState<ReadonlySet<string>>(new Set());
+  // A pin typed to replace one WiFi cannot read, per entry like `fix`.
+  const [pinFix, setPinFix] = useState<Record<string, string>>({});
 
   // The revision comes with the config it was taken before: a write that
   // asks for a password unchanged since then is refused once it was changed.
@@ -126,6 +128,15 @@ export function WifiPage() {
     setSavingFix((p) => { const o = new Set(p); o.delete(k); return o; });
     if (res !== "error") setFix((f) => { if (f[k]?.psk !== psk) return f; const o = { ...f }; delete o[k]; return o; });
   }
+  // A pin WiFi cannot read is fixed in place: Forget and Join again would
+  // drop it, and the slot would then join any AP of that name.
+  async function savePin(n: { i: number; ssid: string; bssid: string }, pin: string | null, done: string) {
+    const k = draftKey(n);
+    setSavingFix((p) => new Set(p).add(k));
+    const res = await save({ [`bssid${n.i}`]: pin }, done, slotExpect(n.i, n.ssid, n.bssid, null));
+    setSavingFix((p) => { const o = new Set(p); o.delete(k); return o; });
+    if (res !== "error") setPinFix((f) => { const o = { ...f }; delete o[k]; return o; });
+  }
   const kind = wifi?.state === "connected" ? "ok" : wifi?.state === "backoff" || (wifi?.reason.code ?? 0) ? "bad" : "warn";
 
   return (
@@ -202,7 +213,14 @@ export function WifiPage() {
                   {n.ssid && wifi?.bad_pin?.includes(n.i) && (
                     <tr>
                       <td />
-                      <td colSpan={3}><Msg kind="warn" text={`The BSSID pin of ${n.ssid} is not a valid aa:bb:cc:dd:ee:ff, so WiFi skips this network. Forget it and add it again.`} /></td>
+                      <td colSpan={3}>
+                        <Msg kind="warn" text={`The BSSID pin of ${n.ssid} is not a valid aa:bb:cc:dd:ee:ff, so WiFi skips this network. Enter the access point's BSSID:`} />
+                        <form class="row" autocomplete="off" onSubmit={(e) => { e.preventDefault(); const pin = macKey(pinFix[draftKey(n)] ?? ""); if (pin) void savePin(n, pin, `Pin of ${n.ssid} saved; connecting…`); }}>
+                          <input class="mono" placeholder="aa:bb:cc:dd:ee:ff" value={pinFix[draftKey(n)] ?? ""} disabled={savingFix.has(draftKey(n))} onInput={(e) => { const v = (e.target as HTMLInputElement).value; setPinFix((f) => ({ ...f, [draftKey(n)]: v })); }} />
+                          <button class="primary" type="submit" disabled={!macKey(pinFix[draftKey(n)] ?? "") || savingFix.has(draftKey(n))}>Save pin</button>
+                          <ConfirmButton ask={`Join any access point named ${n.ssid}?`} target={`pin\u0000${draftKey(n)}\u0000${rev ?? ""}`} onConfirm={() => void savePin(n, null, `Pin of ${n.ssid} removed; connecting…`)}>Join without pin</ConfirmButton>
+                        </form>
+                      </td>
                     </tr>
                   )}
                   {n.ssid && refusedOf(n) && (

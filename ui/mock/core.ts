@@ -266,7 +266,11 @@ export function createMock(opts: MockOptions): Mock {
   function wifiEval() {
     stop(wifiTimer);
     const c = cfg("wifi");
-    const nets = [0, 1, 2, 3].map((i) => c[`ssid${i}`]).filter(Boolean);
+    // As load_cfg: a slot whose pin cannot be read (wifi_bssid.c) is skipped
+    // and listed in bad_pin, so it cannot join another AP of that name.
+    const pinOk = (b: Scalar | undefined) => { const s = typeof b === "string" ? b.trim() : ""; return !s || /^[0-9a-f]{1,2}(:[0-9a-f]{1,2}){5}$/i.test(s); };
+    wifi.bad_pin = [0, 1, 2, 3].filter((i) => c[`ssid${i}`] && !pinOk(c[`bssid${i}`]));
+    const nets = [0, 1, 2, 3].filter((i) => c[`ssid${i}`] && pinOk(c[`bssid${i}`])).map((i) => c[`ssid${i}`]);
     if (!c["sta_enabled"]) {
       Object.assign(wifi, { state: "disabled", reason: { code: 1005, text: "station disabled by configuration" } });
       wifi.portal.active = true; delete wifi.ip; return wifiEmit();
@@ -581,8 +585,8 @@ export function createMock(opts: MockOptions): Mock {
     if (typeof v === "number" && ((p.minimum !== undefined && v < p.minimum) || (p.maximum !== undefined && v > p.maximum))) return `out of range [${p.minimum},${p.maximum}]`;
     if (typeof v === "string" && p.maxLength !== undefined && v.length > p.maxLength) return `longer than ${p.maxLength}`;
     if (p.enum && !p.enum.some((e) => e === v)) return `not one of ${p.enum.join(", ")}`;
-    // The generator puts a pattern on string keys only, and a non-string was refused above.
-    if (p.pattern && typeof v === "string" && !new RegExp(p.pattern).test(v)) return `does not match ${p.pattern}`;
+    // No pattern check: the device enforces none (espos_config checks type,
+    // range, length and enum), and the component reading the key decides.
     if (p["x-espos-type"] === "blob" && typeof v === "string") {
       // The device decodes the base64 and checks its size.
       // Like b64.c: padding optional, only a length of 1 mod 4 impossible.

@@ -38,6 +38,9 @@ if the new one doesn't come up properly.
      `ota.confirm_tmo_s`). Such a device may never get a network, and its
      setup network ([the portal](wifi.md#portal-softap-provisioning)) still
      can take the next update.
+     A network WiFi skips because it cannot read its BSSID pin (`bad_pin`
+     in the WiFi status) still counts as configured, so an image that
+     cannot load it rolls back like one that cannot reach it.
    * **No WiFi in the firmware:** a firmware built with
      `CONFIG_ESPOS_WIFI=n`, such as an Ethernet-only device, has no setup
      network to fall back on and gets no grace. It keeps the image only once

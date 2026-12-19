@@ -109,8 +109,11 @@ order; empty slots are skipped.
   reconnects from the top of the list.
 * `bssidN` (`aa:bb:cc:dd:ee:ff`) pins one access point and turns off roaming
   for that slot. Each octet takes one or two hex digits; a value that is no
-  such pin skips the slot (logged), since trying it unpinned could join
-  another access point of that name.
+  such pin skips the slot, since trying it unpinned could join another
+  access point of that name. The status lists such slots in `bad_pin`, and
+  the WiFi page asks for the right pin there or offers to join without one;
+  an OTA image that skips a slot this way does not count as having no
+  network.
 
 With a password set, the device refuses open and WEP networks. The minimum
 is WPA-PSK; WPA2 and WPA3-SAE/H2E are used when the access point offers

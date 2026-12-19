@@ -899,7 +899,10 @@ static void tick_confirm(void)
 #if ESPOS_OTA_HAVE_WIFI
     espos_wifi_status_t w;
     if (espos_wifi_get_status(&w) == ESP_OK) {
-        no_station = w.sm.state == ESPOS_WIFI_ST_UNCONFIGURED || w.sm.state == ESPOS_WIFI_ST_DISABLED;
+        /* A slot skipped for a pin it cannot use is a station network after
+         * all, one this image fails to load: that must not pass for none. */
+        no_station = (w.sm.state == ESPOS_WIFI_ST_UNCONFIGURED && !w.bad_pin_slots) ||
+                     w.sm.state == ESPOS_WIFI_ST_DISABLED;
     }
 #endif
     if (connected || (no_station && up >= NO_STA_GRACE_S)) {
