@@ -89,7 +89,8 @@ export function WifiPage() {
 
   const nets = SLOTS.map((i) => ({ i, ssid: (cfg?.[`ssid${i}`] as string) || "", psk: (cfg?.[`psk${i}`] as string) || "", bssid: (cfg?.[`bssid${i}`] as string) || "" }));
   // As the firmware prints a pin: lower case, two digits an octet.
-  const macKey = (b: string) => (b ? b.split(":").map((o) => o.padStart(2, "0")).join(":").toLowerCase() : "");
+  // A pin the firmware cannot read is no pin to it (espos_wifi.c parse_bssid).
+  const macKey = (b: string) => (/^[0-9a-f]{1,2}(:[0-9a-f]{1,2}){5}$/i.test(b) ? b.split(":").map((o) => o.padStart(2, "0")).join(":").toLowerCase() : "");
   // The status may still describe the entry a newer config row replaced: match all of it.
   const refusedOf = (n: { i: number; ssid: string; bssid: string }) =>
     (wifi?.refused ?? []).find((r) => r.slot === n.i && r.ssid === n.ssid && (r.bssid ?? "") === macKey(n.bssid));

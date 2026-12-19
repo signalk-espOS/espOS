@@ -169,7 +169,8 @@ the client gives it, so send the one read with the config, not a made-up one; `"
 `400`. Firmware older than `_expect` refuses it as an unknown
 namespace in strict mode but skips it with `mode=fit`, so send a
 conditional write in strict mode; the Config page's import does so for a
-file that has `_expect`, and never treats a fit-mode preview as the check. The web UI's password repair and Forget use it, so they cannot
+file that has `_expect`, and never treats a fit-mode preview as the check. The Config page of older firmware imports with `mode=fit` and so would skip the
+conditions: after a rollback, send a conditional file to the API in strict mode, not through that page. The web UI's password repair and Forget use it, so they cannot
 write over a network another session has put in that slot meanwhile, nor
 over a password it has changed there.
 

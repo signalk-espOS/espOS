@@ -171,19 +171,45 @@ const char *espos_wifi_short_id(void)
 
 /* ---------------------------------------------------------- config load */
 
+static int hex_digit(char ch)
+{
+    if (ch >= '0' && ch <= '9') {
+        return ch - '0';
+    }
+    if (ch >= 'a' && ch <= 'f') {
+        return ch - 'a' + 10;
+    }
+    if (ch >= 'A' && ch <= 'F') {
+        return ch - 'A' + 10;
+    }
+    return -1;
+}
+
+/* Six octets of one or two hex digits, colon-separated, nothing else: the
+ * page matches a refusal's pin by the same rule (wifi.tsx macKey), and a pin
+ * one side reads and the other does not would hide its repair form. */
 static bool parse_bssid(const char *str, uint8_t out[6])
 {
-    unsigned b[6];
-    if (!str || !*str) {
-        return false;
-    }
-    if (sscanf(str, "%2x:%2x:%2x:%2x:%2x:%2x", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) != 6) {
+    if (!str) {
         return false;
     }
     for (int i = 0; i < 6; i++) {
-        out[i] = (uint8_t)b[i];
+        if (i && *str++ != ':') {
+            return false;
+        }
+        int v = hex_digit(*str);
+        if (v < 0) {
+            return false;
+        }
+        str++;
+        int d = hex_digit(*str);
+        if (d >= 0) {
+            v = v * 16 + d;
+            str++;
+        }
+        out[i] = (uint8_t)v;
     }
-    return true;
+    return *str == '\0';
 }
 
 /* `slot[i]`: the config slot (ssidN) nets[i] came from; empty and invalid
