@@ -559,6 +559,37 @@ static esp_err_t on_put_keep(const char *path, const char *value_json, void *arg
     return s_kept ? ESPOS_SK_PUT_PENDING : ESP_OK;
 }
 
+/* Answers kept for want of room never take the slot a deferred answer
+ * holds, and do not crowd that answer out of the place it waits in. */
+TEST_CASE("kept answers leave a deferred answer its slot", "[inbound][putmeta]")
+{
+    stream_up();
+    espos_sk_inbound_tick(7000);
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm46.state", on_put_keep, NULL));
+    drain();
+    TEST_ASSERT_TRUE(put_frame("req-46", "{\"path\":\"pm46.state\",\"value\":true}"));
+    TEST_ASSERT_NOT_EQUAL(0, s_kept);
+    while (espos_sk_send_raw("{\"filler\":1}") == ESP_OK) {
+    }
+    for (int i = 0; i < 4; i++) {
+        TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_respond("req-47", "COMPLETED", 200, NULL));
+    }
+    TEST_ASSERT_EQUAL(ESP_ERR_NO_MEM, espos_sk_put_respond("req-48", "COMPLETED", 200, NULL));
+    free(espos_sk_inbound_take_frame()); /* a slot frees: a kept answer moves in, not into the reserved one */
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_complete(s_kept, 200, NULL));
+    s_kept = 0;
+    drain();
+    TEST_ASSERT_EQUAL(4, frames_with("\"requestId\":\"req-47\""));
+    int done = 0;
+    for (int i = 0; i < s_n; i++) {
+        done += strstr(s_frames[i], "\"req-46\"") && strstr(s_frames[i], "COMPLETED");
+    }
+    TEST_ASSERT_EQUAL(1, done);
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm46.state"));
+    drain();
+    stream_down();
+}
+
 /* Frames from other tasks may fill the queue while the work runs; the
  * answer the deferred PUT owes still finds its slot. */
 TEST_CASE("a deferred answer keeps its slot", "[inbound][putmeta]")

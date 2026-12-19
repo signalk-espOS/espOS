@@ -28,8 +28,11 @@ static const char *TAG = "espos_skin";
 #define PUT_TIMEOUT_MS 10000
 #define MAX_RAW        16
 #define MAX_OWED       4
-#define MAX_LATE       4
-#define OWED_ID_MAX    64
+#define MAX_LATE       4 /* kept answers without a reservation */
+/* Answers that keep a reservation always find a place behind those: there
+ * are never more reservations than queue slots. */
+#define LATE_RING   (MAX_LATE + MAX_RAW)
+#define OWED_ID_MAX 64
 /* signalk-server answers a PUT itself after 60 s; past that nobody waits. */
 #define OWED_TTL_MS 65000
 /* Unsubscribes by id that one frame carries. More than this before the
@@ -159,8 +162,9 @@ static struct {
     struct {
         char *frame;
         uint32_t since_ms;
-    } late[MAX_LATE];
-    size_t late_head, late_n;
+        bool reserved; /* still holds the slot its answer was kept for */
+    } late[LATE_RING];
+    size_t late_head, late_n, late_unreserved;
     espos_sk_put_token_t next_token;
     uint32_t now_ms; /* as of the last espos_sk_inbound_tick() */
     char *raw[MAX_RAW];        /* outbound frames waiting for the stream task */
@@ -298,7 +302,7 @@ static esp_err_t enqueue_raw_reserved_locked(char *frame)
 
 static size_t owed_count_locked(void)
 {
-    size_t n = s.frame_slot + s.late_n; /* a kept answer holds its room too */
+    size_t n = s.frame_slot + (s.late_n - s.late_unreserved);
     for (size_t i = 0; i < MAX_OWED; i++) {
         n += s.owed[i].used;
     }
@@ -380,35 +384,40 @@ static esp_err_t enqueue_raw_locked(char *frame)
 static void late_clear_locked(void)
 {
     for (size_t i = 0; i < s.late_n; i++) {
-        free(s.late[(s.late_head + i) % MAX_LATE].frame);
+        free(s.late[(s.late_head + i) % LATE_RING].frame);
     }
     s.late_head = 0;
     s.late_n = 0;
+    s.late_unreserved = 0;
 }
 
-/* Kept answers hold reserved room, so they move into the queue as soon as
- * a slot is free physically: here, after each frame the stream task takes,
- * and before a new answer. */
+/* Moves kept answers into the queue, oldest first, as room allows: one
+ * that kept its reservation needs only a free slot, any other must leave
+ * the reserved slots alone. Called after each frame the stream task takes,
+ * before a new answer, and from the tick. */
 static void late_send_locked(void)
 {
     while (s.late_n) {
         size_t k = s.late_head;
+        bool reserved = s.late[k].reserved;
         if ((int32_t)(s.now_ms - (s.late[k].since_ms + OWED_TTL_MS)) >= 0) {
             ESP_LOGW(TAG, "a PUT answer waited too long for room and was dropped");
             free(s.late[k].frame);
-        } else if (enqueue_raw_reserved_locked(s.late[k].frame) != ESP_OK) {
+        } else if ((reserved ? enqueue_raw_reserved_locked(s.late[k].frame) : enqueue_raw_locked(s.late[k].frame)) !=
+                   ESP_OK) {
             return;
         }
+        s.late_unreserved -= !reserved;
         s.late[k].frame = NULL;
-        s.late_head = (s.late_head + 1) % MAX_LATE;
+        s.late_head = (s.late_head + 1) % LATE_RING;
         s.late_n--;
     }
 }
 
 /* Takes the frame: queued now if there is room, else kept. Every answer
- * waits behind the ones kept before it, so a PENDING never arrives after
- * the COMPLETED of the same request. `reserved` is an answer with a slot
- * held for it, which it hands on to its kept place. */
+ * waits behind those kept before it, so a PENDING never arrives after the
+ * COMPLETED of the same request. A `reserved` answer has a slot held for
+ * it, which it keeps while it waits, so it is never refused. */
 static esp_err_t enqueue_answer_locked(char *frame, bool reserved)
 {
     late_send_locked();
@@ -419,13 +428,15 @@ static esp_err_t enqueue_answer_locked(char *frame, bool reserved)
     if (err != ESP_ERR_NO_MEM) {
         return err;
     }
-    if (s.late_n == MAX_LATE) {
+    if ((!reserved && s.late_unreserved == MAX_LATE) || s.late_n == LATE_RING) {
         return ESP_ERR_NO_MEM;
     }
-    size_t k = (s.late_head + s.late_n) % MAX_LATE;
+    size_t k = (s.late_head + s.late_n) % LATE_RING;
     s.late[k].frame = frame;
     s.late[k].since_ms = s.now_ms;
+    s.late[k].reserved = reserved;
     s.late_n++;
+    s.late_unreserved += !reserved;
     return ESP_OK;
 }
 
