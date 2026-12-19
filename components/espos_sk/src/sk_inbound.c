@@ -27,6 +27,10 @@ static const char *TAG = "espos_skin";
 #define MAX_PUTS       8
 #define PUT_TIMEOUT_MS 10000
 #define MAX_RAW        16
+#define MAX_OWED       4
+#define OWED_ID_MAX    64
+/* signalk-server answers a PUT itself after 60 s; past that nobody waits. */
+#define OWED_TTL_MS 65000
 /* Unsubscribes by id that one frame carries. More than this before the
  * stream task gets to them, and it ends them all and subscribes the rest
  * again, which is just as correct. */
@@ -126,11 +130,15 @@ static struct {
      * history is gone, so a GET begun before it counts every path touched. */
     uint32_t put_evicted_gen;
     uint32_t puts_in, puts_rejected;
-    /* The PUT whose handler runs now, and a terminal answer to it that
-     * arrived before the handler returned: held until the PENDING it
-     * returns has gone out, so a client never sees PENDING after COMPLETED. */
-    const char *handling_id;
-    char *held_answer;
+    /* Answers deferred PUTs still owe (espos_sk_put_defer), each with a
+     * queue slot kept for it until it is sent, the connection ends or the
+     * server has given up on the request. */
+    struct {
+        bool used;
+        char id[OWED_ID_MAX];
+        uint32_t since_ms;
+    } owed[MAX_OWED];
+    uint32_t now_ms; /* as of the last espos_sk_inbound_tick() */
     char *raw[MAX_RAW];        /* outbound frames waiting for the stream task */
     size_t raw_head, raw_n;
     bool connected;
@@ -248,9 +256,41 @@ static void uuid4(char out[40])
              b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
 }
 
-static esp_err_t enqueue_raw_locked(char *frame)
+/* Slots held back for answers that deferred PUTs still owe
+ * (espos_sk_put_defer): every other frame leaves them free, so a worker's
+ * answer always finds room, even while the stream task is busy. */
+static esp_err_t enqueue_raw_reserved_locked(char *frame)
 {
     if (s.raw_n >= MAX_RAW) {
+        return ESP_ERR_NO_MEM;
+    }
+    s.raw[(s.raw_head + s.raw_n) % MAX_RAW] = frame;
+    s.raw_n++;
+    return ESP_OK;
+}
+
+static size_t owed_count_locked(void)
+{
+    size_t n = 0;
+    for (size_t i = 0; i < MAX_OWED; i++) {
+        n += s.owed[i].used;
+    }
+    return n;
+}
+
+static int owed_find_locked(const char *id)
+{
+    for (int i = 0; i < MAX_OWED; i++) {
+        if (s.owed[i].used && strcmp(s.owed[i].id, id) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static esp_err_t enqueue_raw_locked(char *frame)
+{
+    if (s.raw_n + owed_count_locked() >= MAX_RAW) {
         return ESP_ERR_NO_MEM;
     }
     s.raw[(s.raw_head + s.raw_n) % MAX_RAW] = frame;
@@ -499,7 +539,7 @@ bool espos_sk_inbound_owns_put_meta(const char *path)
     return owns;
 }
 
-esp_err_t espos_sk_put_respond(const char *request_id, const char *state, int status_code, const char *message)
+static esp_err_t respond(const char *request_id, const char *state, int status_code, const char *message, bool owed)
 {
     if (!request_id || !*request_id || !state) {
         return ESP_ERR_INVALID_ARG;
@@ -509,25 +549,31 @@ esp_err_t espos_sk_put_respond(const char *request_id, const char *state, int st
      * signalk-server accepts) and queued like any other frame, so it goes
      * out behind whatever the stream task is already sending. */
     char *frame = espos_sk_put_response_frame(request_id, state, status_code, message);
-    if (!frame) {
-        return ESP_ERR_NO_MEM;
-    }
     lock();
-    if (s.handling_id && strcmp(s.handling_id, request_id) == 0 && strcmp(state, "PENDING") != 0) {
-        /* Its handler has not returned yet (the work finished on another
-         * task first, or the handler answered itself): goes out behind the
-         * PENDING in dispatch_put. */
-        free(s.held_answer);
-        s.held_answer = frame;
-        unlock();
-        return ESP_OK;
+    /* The answer a deferred PUT owes takes the slot kept for it; the slot
+     * is given up even when this answer cannot be built. */
+    int k = owed && strcmp(state, "PENDING") != 0 ? owed_find_locked(request_id) : -1;
+    if (k >= 0) {
+        s.owed[k].used = false;
     }
-    esp_err_t err = s.connected ? enqueue_raw_locked(frame) : ESP_ERR_INVALID_STATE;
+    esp_err_t err;
+    if (!frame) {
+        err = ESP_ERR_NO_MEM;
+    } else if (!s.connected) {
+        err = ESP_ERR_INVALID_STATE;
+    } else {
+        err = k >= 0 ? enqueue_raw_reserved_locked(frame) : enqueue_raw_locked(frame);
+    }
     unlock();
     if (err != ESP_OK) {
         free(frame);
     }
     return err;
+}
+
+esp_err_t espos_sk_put_respond(const char *request_id, const char *state, int status_code, const char *message)
+{
+    return respond(request_id, state, status_code, message, true);
 }
 
 /* ------------------------------------------- called by the stream task */
@@ -545,6 +591,10 @@ void espos_sk_inbound_set_connected(bool connected)
         }
         s.n_unsub = 0;
         s.resync = false;
+        /* answers owed on this connection can no longer be sent */
+        for (size_t i = 0; i < MAX_OWED; i++) {
+            s.owed[i].used = false;
+        }
         s.dirty = s.n_subs > 0;
         for (size_t i = 0; s.handlers && i < ESPOS_SK_MAX_PUT_HANDLERS; i++) {
             s.handlers[i].announced = false;
@@ -787,20 +837,55 @@ static bool dispatch(const espos_sk_update_t *u, void *arg)
  * The answer is sent per item, because a request names one path in practice
  * (signalk-server's handlePut writes exactly one) and a per-item answer is
  * the only one that can carry a per-item status. */
-/* The request being handled, for espos_sk_put_request_id(). Handlers run
- * one at a time on the stream task. Any other task asking gets NULL: the
- * id is answered only to the task running the handler, so no other task
- * ever reads s_put_request_id, which therefore needs no lock. */
+/* The request being handled, for espos_sk_put_defer(). Handlers run one
+ * at a time on the stream task, and only that task may defer: any other
+ * gets NULL, so no other task ever reads these, which need no lock. */
 static const char *s_put_request_id;
+static bool s_put_deferred;
 static _Atomic(TaskHandle_t) s_put_task;
 
-const char *espos_sk_put_request_id(void)
+char *espos_sk_put_defer(void)
 {
     TaskHandle_t self = xTaskGetCurrentTaskHandle();
-    if (!self || atomic_load(&s_put_task) != self) {
+    if (!self || atomic_load(&s_put_task) != self || !s_put_request_id) {
         return NULL;
     }
-    return s_put_request_id;
+    if (s_put_deferred) {
+        return strdup(s_put_request_id);
+    }
+    /* PENDING goes out now, before the handler hands the work on, so the
+     * final answer can never overtake it. Only with a slot kept for that
+     * answer too, so frames from other tasks cannot crowd it out. */
+    if (strlen(s_put_request_id) >= OWED_ID_MAX) {
+        return NULL;
+    }
+    char *id = strdup(s_put_request_id);
+    char *pending = espos_sk_put_response_frame(s_put_request_id, "PENDING", 202, NULL);
+    if (!id || !pending) {
+        free(id);
+        free(pending);
+        return NULL;
+    }
+    lock();
+    int slot = -1;
+    for (int i = 0; i < MAX_OWED && slot < 0; i++) {
+        slot = s.owed[i].used ? -1 : i;
+    }
+    bool queued = slot >= 0 && owed_find_locked(id) < 0 && s.connected &&
+                  s.raw_n + owed_count_locked() + 2 <= MAX_RAW && enqueue_raw_locked(pending) == ESP_OK;
+    if (queued) {
+        s.owed[slot].used = true;
+        snprintf(s.owed[slot].id, sizeof(s.owed[slot].id), "%s", id);
+        s.owed[slot].since_ms = s.now_ms;
+    }
+    unlock();
+    if (!queued) {
+        free(id);
+        free(pending);
+        return NULL;
+    }
+    s_put_deferred = true;
+    return id;
 }
 
 static bool dispatch_put(const espos_sk_update_t *u, void *arg)
@@ -828,72 +913,60 @@ static bool dispatch_put(const espos_sk_update_t *u, void *arg)
         unlock();
         ESP_LOGW(TAG, "PUT %s: no handler", u->path);
         if (u->request_id) {
-            espos_sk_put_respond(u->request_id, "COMPLETED", 405, "PUT not supported for this path");
+            respond(u->request_id, "COMPLETED", 405, "PUT not supported for this path", false);
             *answered = true;
         }
         return true;
     }
 
     s_put_request_id = u->request_id;
+    s_put_deferred = false;
     atomic_store(&s_put_task, xTaskGetCurrentTaskHandle());
-    lock();
-    s.handling_id = u->request_id;
-    unlock();
     esp_err_t err = cb(u->path, u->value_json ? u->value_json : "null", cb_arg);
     atomic_store(&s_put_task, NULL);
     s_put_request_id = NULL;
+    bool deferred = s_put_deferred;
+    if (!u->request_id) {
+        return true;   /* nothing to answer to */
+    }
     if (err == ESPOS_SK_PUT_PENDING) {
         /* The handler owns the answer from here; tell the server to keep
          * waiting so it does not resolve the request on the 60 s timeout
-         * without ever hearing why. The window that holds an early answer
-         * closes in the same locked step that queues the PENDING, so an
-         * answer can come neither between the two nor ahead of it. */
-        char *pending = espos_sk_put_response_frame(u->request_id, "PENDING", 202, NULL);
-        lock();
-        s.handling_id = NULL;
-        char *held = s.held_answer;
-        s.held_answer = NULL;
-        size_t room = s.connected ? MAX_RAW - s.raw_n : 0;
-        if (held && room >= 1) {
-            /* Short of room for both, the answer goes alone: it is the one
-             * the client is waiting for, a PENDING only says "wait". */
-            if (pending && room >= 2) {
-                enqueue_raw_locked(pending);
-                pending = NULL;
-            }
-            enqueue_raw_locked(held);
-            held = NULL;
-        } else if (!held && pending && room >= 1) {
-            enqueue_raw_locked(pending);
-            pending = NULL;
+         * without ever hearing why. espos_sk_put_defer() already did. */
+        if (!deferred) {
+            /* Without espos_sk_put_defer() nobody holds the id to answer
+             * with: a bare PENDING would leave the client waiting 60 s. */
+            ESP_LOGE(TAG, "PUT %s: handler returned PENDING without espos_sk_put_defer()", u->path);
+            lock();
+            s.puts_rejected++;
+            unlock();
+            respond(u->request_id, "COMPLETED", 502, "handler did not defer", false);
         }
-        unlock();
-        free(pending);
-        free(held);
         *answered = true;
         return true;
     }
-    lock();
-    s.handling_id = NULL;
-    char *held = s.held_answer;
-    s.held_answer = NULL;
-    unlock();
-    /* The handler returned its result: that is the answer, not one it
-     * also sent itself. */
-    free(held);
+    if (deferred) {
+        /* The id is out and the worker may answer: a second answer from
+         * here would contradict it. The kept slot waits for that answer or
+         * expires with the request. */
+        ESP_LOGE(TAG, "PUT %s: handler deferred, then returned %s; leaving the answer to its worker", u->path,
+                 esp_err_to_name(err));
+        *answered = true;
+        return true;
+    }
     /* Every terminal answer is state COMPLETED with an HTTP-style code:
      * signalk-server drops a reply whose state is anything but COMPLETED,
      * PENDING or null (isWsRequestReply in src/interfaces/ws.ts), so a
      * "FAILED" state would read as no answer at all. */
     if (err == ESP_OK) {
-        espos_sk_put_respond(u->request_id, "COMPLETED", 200, NULL);
+        respond(u->request_id, "COMPLETED", 200, NULL, false);
     } else if (err == ESP_ERR_INVALID_ARG) {
-        espos_sk_put_respond(u->request_id, "COMPLETED", 400, "invalid value");
+        respond(u->request_id, "COMPLETED", 400, "invalid value", false);
     } else {
         lock();
         s.puts_rejected++;
         unlock();
-        espos_sk_put_respond(u->request_id, "COMPLETED", 502, esp_err_to_name(err));
+        respond(u->request_id, "COMPLETED", 502, esp_err_to_name(err), false);
     }
     *answered = true;
     return true;
@@ -935,7 +1008,7 @@ bool espos_sk_inbound_handle_frame(const char *json, size_t len, char *err_out, 
          * gets an answer: silence costs the client a 60 s timeout, and a
          * malformed request is the case where a clear code helps most. */
         if (!answered && info.request_id) {
-            espos_sk_put_respond(info.request_id, "COMPLETED", 400, "no usable path/value in the request");
+            respond(info.request_id, "COMPLETED", 400, "no usable path/value in the request", false);
         }
         break;
     case ESPOS_SK_FRAME_RESPONSE: {
@@ -982,6 +1055,13 @@ void espos_sk_inbound_tick(uint32_t now_ms)
 {
     ensure_init();
     lock();
+    s.now_ms = now_ms;
+    for (size_t i = 0; i < MAX_OWED; i++) {
+        if (s.owed[i].used && (int32_t)(now_ms - (s.owed[i].since_ms + OWED_TTL_MS)) >= 0) {
+            ESP_LOGW(TAG, "deferred PUT %s never answered", s.owed[i].id);
+            s.owed[i].used = false;
+        }
+    }
     for (size_t i = 0; i < MAX_PUTS; i++) {
         if (s.puts[i].used && (int32_t)(now_ms - (s.puts[i].sent_ms + PUT_TIMEOUT_MS)) >= 0) {
             put_t p = s.puts[i];

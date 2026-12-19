@@ -289,8 +289,8 @@ esp_err_t espos_sk_send_raw(const char *json);
  *   ESP_OK              applied -- answered COMPLETED 200,
  *   ESP_ERR_INVALID_ARG the value made no sense -- COMPLETED 400,
  *   anything else       COMPLETED 502.
- * Answer later instead by copying espos_sk_put_request_id(), returning
- * ESPOS_SK_PUT_PENDING and calling espos_sk_put_respond() with that id when
+ * Answer later instead with espos_sk_put_defer(), returning
+ * ESPOS_SK_PUT_PENDING, and calling espos_sk_put_respond() with its id when
  * the work is done; the server waits 60 s.
  *
  * cb runs on the stream task: copy what you need, do not block, and do not
@@ -307,17 +307,26 @@ esp_err_t espos_sk_send_raw(const char *json);
  */
 typedef esp_err_t (*espos_sk_put_handler_t)(const char *path, const char *value_json, void *arg);
 
-/** Returned by a handler that will answer later via espos_sk_put_respond(). */
+/** Returned by a handler that called espos_sk_put_defer() and will answer
+ * later via espos_sk_put_respond(); without the defer it is answered 502. */
 #define ESPOS_SK_PUT_PENDING 1
 
 /**
- * The requestId of the PUT whose handler is running, for a handler that
- * returns ESPOS_SK_PUT_PENDING: copy it before returning, since the string
- * is gone once the handler returns. Never NULL inside a handler (an item
- * without a requestId is a delta, not a PUT); NULL outside one, and on any
- * task other than the one running the handler.
+ * Defer the answer to the PUT whose handler is running: sends PENDING now
+ * and returns a malloc'ed copy of its requestId, for the task that does the
+ * work to pass to espos_sk_put_respond() and then free(). The handler then
+ * returns ESPOS_SK_PUT_PENDING. Because PENDING is queued before the work
+ * is handed on, the final answer can never arrive ahead of it.
+ *
+ * After a successful defer the handler must return ESPOS_SK_PUT_PENDING;
+ * any other result is logged and not sent, since the worker answers. An
+ * answer not sent within 65 s is given up (the server has stopped waiting).
+ *
+ * NULL outside a handler, on any other task, for a second path of the same
+ * request, or when PENDING could not be queued: answer by returning the
+ * result then, as without deferring.
  */
-const char *espos_sk_put_request_id(void);
+char *espos_sk_put_defer(void);
 
 #define ESPOS_SK_MAX_PUT_HANDLERS 16
 esp_err_t espos_sk_put_handler_register(const char *path, espos_sk_put_handler_t cb, void *arg);

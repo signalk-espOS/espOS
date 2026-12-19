@@ -434,17 +434,19 @@ What your handler returns becomes the answer:
 | `ESP_OK` | `COMPLETED` 200 |
 | `ESP_ERR_INVALID_ARG` | `COMPLETED` 400 |
 | anything else | `COMPLETED` 502 |
-| `ESPOS_SK_PUT_PENDING` | `PENDING` 202; you call `espos_sk_put_respond()` later |
+| `ESPOS_SK_PUT_PENDING` after `espos_sk_put_defer()` | `PENDING` 202 (sent by the defer); you call `espos_sk_put_respond()` later |
+| `ESPOS_SK_PUT_PENDING` without it | `COMPLETED` 502: nobody could answer |
 | *(no handler for the path)* | `COMPLETED` 405 |
 
 A handler runs on the stream task and must not block. When the work takes
 time (a relay that waits out a reversal pause, a motor that has to reach a
-position), answer once it is done: copy `espos_sk_put_request_id()` inside
-the handler, return `ESPOS_SK_PUT_PENDING`, and call
-`espos_sk_put_respond(id, "COMPLETED", 200, NULL)` from the task that does
-the work. Answering 200 before the change happened tells the client it is
-in effect while it is not. An answer that comes before the handler has
-returned (the worker was quicker) is held and goes out after the PENDING.
+position), answer once it is done: call `espos_sk_put_defer()` in the
+handler, which sends PENDING and returns a copy of the request id, hand
+that id to the task doing the work, and return `ESPOS_SK_PUT_PENDING`. That
+task calls `espos_sk_put_respond(id, "COMPLETED", 200, NULL)` and frees the
+id. Answering 200 before the change happened tells the client it is in
+effect while it is not. When `espos_sk_put_defer()` returns NULL, answer by
+returning the result as usual.
 
 ### Three things that are easy to get wrong
 
