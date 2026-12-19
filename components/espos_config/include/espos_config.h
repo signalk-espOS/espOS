@@ -41,6 +41,10 @@ extern "C" {
  * migrations (see espos_config_register_migration) and stamps the current
  * version. Must be called before any other function.
  *
+ * The first call draws this boot's id (see espos_config_revision) with the
+ * bootloader's entropy source switched on for a moment, so call it before
+ * the application starts the ADC: espos_init() does, before anything else.
+ *
  * @param backend  NULL for the NVS backend, or an injected backend (tests).
  * @param backend_ctx  passed through to the backend.
  */

@@ -16,6 +16,9 @@
 #include "freertos/semphr.h"
 #include "esp_log.h"
 #include "esp_random.h"
+#if !CONFIG_IDF_TARGET_LINUX
+#include "bootloader_random.h"
+#endif
 #include "sdkconfig.h"
 
 #include "espos_config.h"
@@ -964,6 +967,26 @@ static void close_all_locked(void)
     }
 }
 
+/* Init runs before WiFi starts, when esp_random() alone is only
+ * pseudo-random: a boot that drew the id of an earlier one would let that
+ * boot's revisions pass. The bootloader's entropy source is safe to borrow
+ * while nothing uses the RF or the ADC, which is the case this early
+ * (espos_init() brings config up first). */
+static uint32_t draw_boot_id(void)
+{
+#if !CONFIG_IDF_TARGET_LINUX
+    bootloader_random_enable();
+#endif
+    uint32_t id = 0;
+    while (!id) {
+        id = esp_random();
+    }
+#if !CONFIG_IDF_TARGET_LINUX
+    bootloader_random_disable();
+#endif
+    return id;
+}
+
 esp_err_t espos_config_init(const espos_config_backend_t *backend, void *backend_ctx)
 {
     if (s.inited) {
@@ -977,9 +1000,8 @@ esp_err_t espos_config_init(const espos_config_backend_t *backend, void *backend
     }
     s.be = backend;
     s.be_ctx = backend_ctx;
-    /* Before any other task can ask: two first callers must not draw two ids. */
-    while (!s_boot_id) {
-        s_boot_id = esp_random();
+    if (!s_boot_id) {
+        s_boot_id = draw_boot_id(); /* before any other task can ask for a revision */
     }
     if (!s.lock) {
         s.lock = xSemaphoreCreateMutex();
