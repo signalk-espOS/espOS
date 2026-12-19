@@ -579,12 +579,14 @@ TEST_CASE("a deferral ends with its connection", "[inbound][putmeta]")
 }
 
 static bool s_second_got_token;
+static int s_second_runs;
 
 static esp_err_t on_put_second(const char *path, const char *value_json, void *arg)
 {
     (void)path;
     (void)value_json;
     (void)arg;
+    s_second_runs++;
     s_second_got_token = espos_sk_put_defer() != 0;
     return ESP_OK;
 }
@@ -598,10 +600,12 @@ TEST_CASE("one deferral per request", "[inbound][putmeta]")
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm26.a", on_put_later, NULL));
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm26.b", on_put_second, NULL));
     drain();
+    s_second_runs = 0;
     TEST_ASSERT_TRUE(put_frame("req-26", "{\"path\":\"pm26.a\",\"value\":true},{\"path\":\"pm26.b\",\"value\":true}"));
     TEST_ASSERT_NOT_EQUAL(0, s_deferred);
     s_deferred = 0;
     TEST_ASSERT_FALSE(s_second_got_token);
+    TEST_ASSERT_EQUAL(1, s_second_runs);
     drain();
     TEST_ASSERT_EQUAL(2, frames_with("\"requestId\":\"req-26\""));
     TEST_ASSERT_EQUAL(1, frames_with("\"state\":\"COMPLETED\""));
