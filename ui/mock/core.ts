@@ -760,6 +760,7 @@ export function createMock(opts: MockOptions): Mock {
       }
       const saved = JSON.stringify(stored);
       const changed = [];
+      const effects: string[] = []; // what really changed: what the device notifies about
       let restart = false;
       // Every planned value passed validate(), which admits scalars only.
       for (const [ns, k, v] of plan) {
@@ -774,6 +775,7 @@ export function createMock(opts: MockOptions): Mock {
           changed.push(`${ns}.${k}`);
           if (schema.properties[ns]?.properties[k]?.["x-espos-restartRequired"]) restart = true;
         }
+        if (differs) effects.push(`${ns}.${k}`);
         if (differs && !dry) {
           writtenAt.set(`${ns}.${k}`, writeStamp); // a write of the same value is no change
           emit("config", { ns, key: k }); logAndMark("I", "espos_config", `changed ${ns}.${k}`);
@@ -784,10 +786,10 @@ export function createMock(opts: MockOptions): Mock {
         Object.assign(stored, JSON.parse(saved) as typeof stored);
         return json(200, { changed, ...skippedDoc, restart_required: restart, dry_run: true });
       }
-      if (changed.includes("httpd.api_key")) { auth.sessions.clear(); logAndMark(authRequired() ? "I" : "W", "espos_auth", authRequired() ? "API key set: protected endpoints need Bearer or a login" : "no API key set: the REST API is open to the network"); }
-      if (changed.some((c) => c.startsWith("wifi."))) wifiEval();
-      if (changed.some((c) => c.startsWith("sk."))) skReselect();
-      if (changed.some((c) => c.startsWith("sk."))) { if (!cfg("sk")["ws_enabled"]) wsConnect(); else if (sk.token.has_token) wsConnect(); }
+      if (effects.includes("httpd.api_key")) { auth.sessions.clear(); logAndMark(authRequired() ? "I" : "W", "espos_auth", authRequired() ? "API key set: protected endpoints need Bearer or a login" : "no API key set: the REST API is open to the network"); }
+      if (effects.some((c) => c.startsWith("wifi."))) wifiEval();
+      if (effects.some((c) => c.startsWith("sk."))) skReselect();
+      if (effects.some((c) => c.startsWith("sk."))) { if (!cfg("sk")["ws_enabled"]) wsConnect(); else if (sk.token.has_token) wsConnect(); }
       return json(200, { changed, ...skippedDoc, restart_required: restart });
     }
     // ---- wifi

@@ -463,8 +463,11 @@ esp_err_t espos_config_read_effective(const espos_cfg_ns_t *nd, const espos_cfg_
  * precondition, where the default standing in could match and let a write
  * through that the stored value would have refused. */
 static esp_err_t value_equals_cmp(const espos_cfg_ns_t *nd, const espos_cfg_key_t *key,
-                                  const espos_cfg_value_t *val, bool *eq, bool strict)
+                                  const espos_cfg_value_t *val, bool *eq, bool strict, bool *unread)
 {
+    if (unread) {
+        *unread = false;
+    }
     espos_cfg_value_t cur;
     char *sbuf = NULL;
     uint8_t *bbuf = NULL;
@@ -488,6 +491,9 @@ static esp_err_t value_equals_cmp(const espos_cfg_ns_t *nd, const espos_cfg_key_
     esp_err_t err = espos_config_read_effective(nd, key, &cur, sbuf, bbuf, &blen, NULL);
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE && !strict) {
         err = ESP_OK;
+        if (unread) {
+            *unread = true;
+        }
     }
     if (err == ESP_OK) {
         switch (key->type) {
@@ -506,10 +512,12 @@ static esp_err_t value_equals_cmp(const espos_cfg_ns_t *nd, const espos_cfg_key_
     return err;
 }
 
+/* unread (may be NULL): the stored value could not be read, so eq says
+ * only how the write compares with the default standing in for it. */
 static esp_err_t value_equals_effective(const espos_cfg_ns_t *nd, const espos_cfg_key_t *key,
-                                        const espos_cfg_value_t *val, bool *eq)
+                                        const espos_cfg_value_t *val, bool *eq, bool *unread)
 {
-    return value_equals_cmp(nd, key, val, eq, false);
+    return value_equals_cmp(nd, key, val, eq, false, unread);
 }
 
 /* When each key was last written, so a caller can ask whether a key was
@@ -668,13 +676,16 @@ static esp_err_t write_locked(ns_state_t *nss, const espos_cfg_key_t *key,
 {
     bool eq = false;
     *changed = false;
-    esp_err_t err = value_equals_effective(nss->desc, key, val, &eq);
+    bool unread = false;
+    esp_err_t err = value_equals_effective(nss->desc, key, val, &eq, &unread);
     if (err != ESP_OK) {
         return err;
     }
     err = store_locked(nss, key, val);
     *changed = err == ESP_OK && !eq;
-    if (*changed) {
+    /* What it replaced is not known: a revision from before must not hold,
+     * though nobody is notified (see value_equals_cmp). */
+    if (*changed || (err == ESP_OK && unread)) {
         note_change_locked(nss, key);
     }
     return err;
@@ -703,7 +714,8 @@ static esp_err_t reset_locked(ns_state_t *nss, const espos_cfg_key_t *key, bool 
      * effective value != default. Compute by comparing against the default. */
     espos_cfg_value_t def = default_value(key);
     bool eq = false;
-    esp_err_t err = value_equals_effective(nss->desc, key, &def, &eq);
+    bool unread = false;
+    esp_err_t err = value_equals_effective(nss->desc, key, &def, &eq, &unread);
     if (err != ESP_OK) {
         *changed = false;
         return err;
@@ -720,7 +732,7 @@ static esp_err_t reset_locked(ns_state_t *nss, const espos_cfg_key_t *key, bool 
         *changed = false;
     } else {
         note_write_locked(nss, key);
-        if (*changed) {
+        if (*changed || unread) {
             note_change_locked(nss, key);
         }
     }
@@ -1797,7 +1809,7 @@ static esp_err_t check_expect_locked(const espos_config_plan_entry_t *plan, size
             v = &def;
         }
         bool eq = false;
-        esp_err_t e = value_equals_cmp(nss->desc, plan[i].key, v, &eq, true);
+        esp_err_t e = value_equals_cmp(nss->desc, plan[i].key, v, &eq, true, NULL);
         if (e != ESP_OK) {
             return e;
         }
@@ -1896,7 +1908,7 @@ esp_err_t espos_config_preview_plan(const espos_config_plan_entry_t *plan, size_
             v = &def;
         }
         bool eq = false;
-        esp_err_t e = value_equals_effective(nss->desc, plan[i].key, v, &eq);
+        esp_err_t e = value_equals_effective(nss->desc, plan[i].key, v, &eq, NULL);
         if (e != ESP_OK) {
             if (err == ESP_OK) {
                 err = e;

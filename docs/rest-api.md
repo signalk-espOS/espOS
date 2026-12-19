@@ -167,7 +167,8 @@ revision it reported); changing it and back is. A revision from before a reboot,
 one the device never handed out, is `409`; `"********"` without `_rev` is
 `400`. Firmware older than `_expect` refuses it as an unknown
 namespace in strict mode but skips it with `mode=fit`, so send a
-conditional write in strict mode. The web UI's password repair and Forget use it, so they cannot
+conditional write in strict mode; the Config page's import does so for a
+file that has `_expect`, and never treats a fit-mode preview as the check. The web UI's password repair and Forget use it, so they cannot
 write over a network another session has put in that slot meanwhile, nor
 over a password it has changed there.
 

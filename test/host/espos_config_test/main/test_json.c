@@ -450,6 +450,16 @@ TEST_CASE("import: a secret can be expected unchanged since a revision", "[json]
     TEST_ESP_OK(espos_config_set_str(ESPOS_CFG_NS_SEC, ESPOS_CFG_SEC_PASSWORD, "other"));
     TEST_ESP_OK(espos_config_set_str(ESPOS_CFG_NS_SEC, ESPOS_CFG_SEC_PASSWORD, "fixed"));
     TEST_ASSERT_EQUAL(ESP_ERR_INVALID_VERSION, espos_config_import_json_ex(doc, strlen(doc), NULL, &r, NULL));
+    /* A write over a value that could not be read is a change too, though
+     * it equalled the default standing in for it and notified nobody. */
+    TEST_ESP_OK(espos_config_set_str(ESPOS_CFG_NS_SEC, ESPOS_CFG_SEC_PASSWORD, "fixed"));
+    TEST_ESP_OK(espos_config_revision(rev, sizeof(rev)));
+    espos_config_mem_set_read_fault(m, ESP_FAIL);
+    TEST_ESP_OK(espos_config_set_str(ESPOS_CFG_NS_SEC, ESPOS_CFG_SEC_PASSWORD, ""));
+    espos_config_mem_set_read_fault(m, ESP_OK);
+    snprintf(doc, sizeof(doc), "{\"_expect\":{\"_rev\":\"%s\",\"sec\":{\"password\":\"********\"}}}", rev);
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_VERSION, espos_config_import_json_ex(doc, strlen(doc), NULL, &r, NULL));
+    TEST_ESP_OK(espos_config_set_str(ESPOS_CFG_NS_SEC, ESPOS_CFG_SEC_PASSWORD, "fixed"));
     /* So is a reset to the default. */
     TEST_ESP_OK(espos_config_revision(rev, sizeof(rev)));
     TEST_ESP_OK(espos_config_reset_key(ESPOS_CFG_NS_SEC, ESPOS_CFG_SEC_PASSWORD));

@@ -1385,6 +1385,7 @@ esp_err_t espos_wifi_start(void)
      * pair the last start's refusals with this start's slots. */
     uint8_t slot[ESPOS_WIFI_MAX_NETWORKS] = { 0 };
     char rev[ESPOS_CONFIG_REVISION_LEN] = { 0 };
+    const uint64_t read_stamp = espos_config_write_stamp();
     (void)espos_config_revision(rev, sizeof(rev));
     load_cfg(&cfg, slot);
     if (s.drv->set_ps) {
@@ -1448,6 +1449,12 @@ esp_err_t espos_wifi_start(void)
     }
     espos_config_subscribe(on_config_change, NULL);
     s.started = true;
+    /* A write between the read above and here notified nobody listening:
+     * read again, or the machine runs on it with an older revision than
+     * its credentials, and a repair bound to that refusal could never hold. */
+    if (espos_config_write_stamp() != read_stamp) {
+        xTimerReset(s.cfg_debounce, 0);
+    }
     /* Subscribed before the first reading is taken, not after: a link coming
      * up in between would otherwise be delivered to nobody and the seeded
      * value would stand unchallenged. */
