@@ -727,7 +727,9 @@ The status document described in [wifi.md](wifi.md): `state` ∈
 `reason: {code, text}`, link/IP details, `backoff_ms` while backing off,
 counters, `refused: [{ssid, slot, bssid, key}]` (the networks whose password was refused,
 `slot` the `ssidN` they are saved in, `bssid` its pin in lower case or `""`, `key` when
-it is a 64-digit key; a page offers the repair only where all three still match its config),
+it is a 64-digit key, `rev` the config revision taken before the refused password was read;
+a page offers the repair only where slot, SSID and pin still match its config, and sends
+`_expect` with that `rev` so a password written since is not overwritten),
 `portal: {active, ssid, force, hold, ip?, clients?}`.
 
 `portal.force` ∈ `auto up down` is what `espos_wifi_portal_open()` last asked

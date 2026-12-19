@@ -516,6 +516,9 @@ static esp_err_t value_equals_effective(const espos_cfg_ns_t *nd, const espos_cf
  * what happened to them before, a migration included, is not known. Under
  * the lock. */
 static uint64_t s_wlog_stamp;
+/* Drawn once per boot, at init: stamps start over at every boot, so a
+ * revision from an earlier one must not match a stamp of this one. Never 0. */
+static uint32_t s_boot_id;
 static uint64_t s_reset_stamp;
 
 /* Lock held, or the namespace not yet visible to other tasks. */
@@ -974,6 +977,10 @@ esp_err_t espos_config_init(const espos_config_backend_t *backend, void *backend
     }
     s.be = backend;
     s.be_ctx = backend_ctx;
+    /* Before any other task can ask: two first callers must not draw two ids. */
+    while (!s_boot_id) {
+        s_boot_id = esp_random();
+    }
     if (!s.lock) {
         s.lock = xSemaphoreCreateMutex();
         if (!s.lock) {
@@ -1661,18 +1668,6 @@ esp_err_t espos_config_reset_ns(const char *ns)
 /* Lock held. The plan's preconditions, all before any write, so a client
  * that read a setting and acts on it cannot overwrite what another client
  * put there since. */
-/* Drawn once per boot: stamps start over at every boot, so a revision from
- * an earlier one must not match a stamp of this one. Never 0. */
-static uint32_t s_boot_id;
-
-static uint32_t boot_id(void)
-{
-    while (!s_boot_id) {
-        s_boot_id = esp_random();
-    }
-    return s_boot_id;
-}
-
 esp_err_t espos_config_revision(char *buf, size_t len)
 {
     CHECK_INITED();
@@ -1682,7 +1677,7 @@ esp_err_t espos_config_revision(char *buf, size_t len)
     cfg_lock();
     uint64_t at = s_wlog_stamp;
     cfg_unlock();
-    snprintf(buf, len, "%08" PRIx32 "-%" PRIu64, boot_id(), at);
+    snprintf(buf, len, "%08" PRIx32 "-%" PRIu64, s_boot_id, at);
     return ESP_OK;
 }
 
@@ -1708,7 +1703,7 @@ bool espos_config_revision_parse(const char *rev, uint64_t *since)
         }
         at = at * 10 + (uint64_t)(*p - '0');
     }
-    *since = boot == boot_id() ? at : 0;
+    *since = boot == s_boot_id ? at : 0;
     return true;
 }
 

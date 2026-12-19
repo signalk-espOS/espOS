@@ -210,6 +210,7 @@ export function createMock(opts: MockOptions): Mock {
   const bootId = Math.floor(Math.random() * 0xfffffffe + 1).toString(16).padStart(8, "0");
   let writeStamp = 1;
   const writtenAt = new Map<string, number>();
+  let resetStamp = 0; // a factory reset writes every key at once
   const redacted = (ns: string | null): ConfigDoc => {
     const doc = effective();
     const pick: ConfigDoc = ns ? { [ns]: doc[ns] ?? {} } : doc;
@@ -241,7 +242,7 @@ export function createMock(opts: MockOptions): Mock {
     state: string; sta_enabled: boolean; hostname: string; reason: { code: number; text: string };
     connect_count: number; disconnect_count: number; attempt: number;
     portal: { active: boolean; ssid: string; force: string; ip: string; clients: number; hold: boolean };
-    refused: { ssid: string; slot: number; bssid: string; key: boolean }[];
+    refused: { ssid: string; slot: number; bssid: string; key: boolean; rev?: string }[];
     ssid?: Scalar | undefined; network_index?: number; backoff_ms?: number;
     ip?: string; gateway?: string; netmask?: string; rssi?: number; channel?: number; bssid?: string;
   }
@@ -660,7 +661,7 @@ export function createMock(opts: MockOptions): Mock {
         ...linksOf(profile) });
     }
     if (r === "/system/reboot" && m === "POST") { const bad = needJson(h); if (bad) return bad; logAndMark("W", "espos_httpd", "restarting"); return json(202, { status: "rebooting" }); }
-    if (r === "/system/factory-reset" && m === "POST") { const bad = needJson(h); if (bad) return bad; for (const k of Object.keys(stored)) delete stored[k]; wifiEval(); return json(202, { status: "factory_reset", rebooting: true }); }
+    if (r === "/system/factory-reset" && m === "POST") { const bad = needJson(h); if (bad) return bad; for (const k of Object.keys(stored)) delete stored[k]; resetStamp = ++writeStamp; wifiEval(); return json(202, { status: "factory_reset", rebooting: true }); }
     if (r === "/system/coredump" && m === "GET") {
       // A device a visitor is shown has not crashed.
       if (readOnly) return err(404, "not_found", "no core dump stored");
@@ -755,7 +756,7 @@ export function createMock(opts: MockOptions): Mock {
         if (!same) return err(409, "conflict", "has changed", { path: `${ns}.${k}` });
       }
       for (const [ns, k] of unchanged) {
-        if (since === null || since > writeStamp || (writtenAt.get(`${ns}.${k}`) ?? 1) > since) return err(409, "conflict", "has changed", { path: `${ns}.${k}` });
+        if (since === null || since > writeStamp || resetStamp > since || (writtenAt.get(`${ns}.${k}`) ?? 1) > since) return err(409, "conflict", "has changed", { path: `${ns}.${k}` });
       }
       const saved = JSON.stringify(stored);
       const changed = [];

@@ -61,6 +61,7 @@ static struct {
     uint32_t scan_gen;
     /* The config slot each of sm.cfg.nets came from (load_cfg). */
     uint8_t net_slot[ESPOS_WIFI_MAX_NETWORKS];
+    char cfg_rev[ESPOS_CONFIG_REVISION_LEN]; /* taken before the machine's credentials were read */
     /* scan_running() wrote a scan off: the stall tick tells the page, which
      * otherwise waits for a wifi_scan event that never comes. */
     bool scan_lost;
@@ -285,6 +286,9 @@ static void queue_action(int type, const espos_wifi_net_t *net)
         ESP_LOGE(TAG, "action queue full; dropping oldest");
         if (s.actions[s.action_head].type == ACT_TX_POWER) {
             espos_wifi_txp_dropped(&s.txp); /* sent again on the stall tick */
+        }
+        if (s.actions[s.action_head].type == ACT_SCAN) {
+            s.scan_dispatched = false; /* still queued: the stall tick dispatches it again */
         }
         s.action_head = (s.action_head + 1) % (sizeof(s.actions) / sizeof(s.actions[0]));
         s.action_count--;
@@ -769,12 +773,15 @@ static void cfg_debounce_cb(TimerHandle_t t)
     unlock();
     espos_wifi_cfg_t c;
     uint8_t slot[ESPOS_WIFI_MAX_NETWORKS] = { 0 };
+    char rev[ESPOS_CONFIG_REVISION_LEN] = { 0 };
+    (void)espos_config_revision(rev, sizeof(rev)); /* before the read: a write in between makes it older, never newer */
     load_cfg(&c, slot);
     uint32_t stall_ms = load_stall_ms();
     int tx_power_dbm = load_tx_power_dbm();
     lock();
     bool slots_moved = memcmp(s.net_slot, slot, sizeof(s.net_slot)) != 0;
     memcpy(s.net_slot, slot, sizeof(s.net_slot));
+    memcpy(s.cfg_rev, rev, sizeof(s.cfg_rev));
     s.stall.ms = stall_ms;
     /* Applied at once, through the drainer like every other driver call. */
     if (s.drv->set_tx_power && s.sm_ready && espos_wifi_txp_request(&s.txp, tx_power_dbm)) {
@@ -844,6 +851,8 @@ static void snapshot_locked(espos_wifi_status_t *out)
             strcpy(out->refused_ssid[out->refused_count++], s.sm.cfg.nets[i].ssid);
         }
     }
+    _Static_assert(sizeof(out->cfg_rev) == sizeof(s.cfg_rev), "cfg_rev holds a config revision");
+    memcpy(out->cfg_rev, s.cfg_rev, sizeof(out->cfg_rev));
     strcpy(out->hostname, s.hostname);
     strcpy(out->portal_ssid, s.portal_ssid);
     snprintf(out->portal_ip, sizeof(out->portal_ip), "%s", s.drv->portal_ip ? s.drv->portal_ip : "");
@@ -956,6 +965,10 @@ static char *status_to_json(const espos_wifi_status_t *st)
         cJSON_AddStringToObject(r, "ssid", st->refused_ssid[i]);
         cJSON_AddNumberToObject(r, "slot", st->refused_slot[i]); /* ssidN: two slots may share an SSID */
         cJSON_AddStringToObject(r, "bssid", st->refused_bssid[i]);
+        /* For "_expect": the password unchanged since what was refused was read. */
+        if (st->cfg_rev[0]) {
+            cJSON_AddStringToObject(r, "rev", st->cfg_rev);
+        }
         /* The page cannot tell: GET /config masks the password. */
         cJSON_AddBoolToObject(r, "key", st->refused_key[i]);
         cJSON_AddItemToArray(refused, r);
@@ -1371,6 +1384,8 @@ esp_err_t espos_wifi_start(void)
     /* Published with the machine below: a status read in between must not
      * pair the last start's refusals with this start's slots. */
     uint8_t slot[ESPOS_WIFI_MAX_NETWORKS] = { 0 };
+    char rev[ESPOS_CONFIG_REVISION_LEN] = { 0 };
+    (void)espos_config_revision(rev, sizeof(rev));
     load_cfg(&cfg, slot);
     if (s.drv->set_ps) {
         char ps[8] = "none";
@@ -1416,6 +1431,7 @@ esp_err_t espos_wifi_start(void)
     lock();
     espos_wifi_sm_init(&s.sm, &port, NULL, &cfg);
     memcpy(s.net_slot, slot, sizeof(s.net_slot));
+    memcpy(s.cfg_rev, rev, sizeof(s.cfg_rev));
     s.sm.verifying = s.verifying;
     espos_wifi_stall_reset(&s.stall.tracker);
     s.stall.ms = stall_ms;

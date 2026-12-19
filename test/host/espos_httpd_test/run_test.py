@@ -2581,6 +2581,8 @@ class WifiFailureTests(unittest.TestCase):
         self.assertEqual(sorted(r["ssid"] for r in js["refused"]), ["Boat", "Other"])
         self.assertFalse(any(r["key"] for r in js["refused"]))
         self.assertEqual({r["ssid"]: r["bssid"] for r in js["refused"]}, {"Boat": "", "Other": ""})   # not pinned
+        old_rev = js["refused"][0]["rev"]
+        self.assertRegex(old_rev, r"^[0-9a-f]{8}-[0-9]+$")
         self.assertFalse(js["portal"]["hold"])
         # A new password starts the next attempt at once, and that network is
         # no longer reported as refused until it is tried again.
@@ -2591,6 +2593,11 @@ class WifiFailureTests(unittest.TestCase):
         js3 = wait_for(lambda: (lambda r: r[3] if r[3]["state"] == "backoff" else None)(req("GET", "/api/v1/wifi/status")), timeout=6)
         self.assertIsNotNone(js3)
         self.assertEqual(sorted(r["ssid"] for r in js3["refused"]), ["Boat", "Other"])   # the sim refuses every password
+        # A repair bound to the refusal before that write does not overwrite it.
+        st, _, _, rj = req("PUT", "/api/v1/config", {"_expect": {"_rev": old_rev, "wifi": {"ssid0": "Boat", "psk0": "********"}}, "wifi": {"psk0": "stalefix"}})
+        self.assertEqual(st, 409, rj)
+        self.assertEqual(rj["path"], "wifi.psk0")
+        self.assertNotEqual(js3["refused"][0]["rev"], old_rev)
         # A 64-digit key is reported as one: WPA3 cannot use it.
         st, _, _, _ = req("PUT", "/api/v1/config", {"wifi": {"psk1": "0123456789abcdef" * 4}})
         self.assertEqual(st, 200)
