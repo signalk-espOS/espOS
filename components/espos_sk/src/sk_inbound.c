@@ -28,6 +28,7 @@ static const char *TAG = "espos_skin";
 #define PUT_TIMEOUT_MS 10000
 #define MAX_RAW        16
 #define MAX_OWED       4
+#define MAX_LATE       4
 #define OWED_ID_MAX    64
 /* signalk-server answers a PUT itself after 60 s; past that nobody waits. */
 #define OWED_TTL_MS 65000
@@ -152,6 +153,14 @@ static struct {
         char id[OWED_ID_MAX];
         uint32_t since_ms;
     } owed[MAX_OWED];
+    /* Answers to PUTs that found the queue full, sent once it has room:
+     * without them the client waits out its timeout and cannot tell a
+     * refusal from a lost reply. They hold no reservation. */
+    struct {
+        char *frame;
+        uint32_t since_ms;
+    } late[MAX_LATE];
+    size_t late_head, late_n;
     espos_sk_put_token_t next_token;
     uint32_t now_ms; /* as of the last espos_sk_inbound_tick() */
     char *raw[MAX_RAW];        /* outbound frames waiting for the stream task */
@@ -364,6 +373,55 @@ static esp_err_t enqueue_raw_locked(char *frame)
     s.raw[(s.raw_head + s.raw_n) % MAX_RAW] = frame;
     s.raw_n++;
     return ESP_OK;
+}
+
+static void late_clear_locked(void)
+{
+    for (size_t i = 0; i < s.late_n; i++) {
+        free(s.late[(s.late_head + i) % MAX_LATE].frame);
+    }
+    s.late_head = 0;
+    s.late_n = 0;
+}
+
+/* Takes the frame: queued now if there is room, else kept for the tick.
+ * Kept answers go out in order, and a new one waits behind them, so a
+ * PENDING never arrives after the COMPLETED of the same request. */
+static esp_err_t enqueue_answer_locked(char *frame, bool reserved)
+{
+    esp_err_t err = ESP_ERR_NO_MEM;
+    if (reserved) {
+        err = enqueue_raw_reserved_locked(frame); /* its request's only answer */
+    } else if (s.late_n == 0) {
+        err = enqueue_raw_locked(frame);
+    }
+    if (err != ESP_ERR_NO_MEM) {
+        return err;
+    }
+    if (s.late_n == MAX_LATE) {
+        return ESP_ERR_NO_MEM;
+    }
+    size_t k = (s.late_head + s.late_n) % MAX_LATE;
+    s.late[k].frame = frame;
+    s.late[k].since_ms = s.now_ms;
+    s.late_n++;
+    return ESP_OK;
+}
+
+static void late_send_locked(void)
+{
+    while (s.late_n) {
+        size_t k = s.late_head;
+        if ((int32_t)(s.now_ms - (s.late[k].since_ms + OWED_TTL_MS)) >= 0) {
+            ESP_LOGW(TAG, "a PUT answer waited too long for room and was dropped");
+            free(s.late[k].frame);
+        } else if (enqueue_raw_locked(s.late[k].frame) != ESP_OK) {
+            return;
+        }
+        s.late[k].frame = NULL;
+        s.late_head = (s.late_head + 1) % MAX_LATE;
+        s.late_n--;
+    }
 }
 
 esp_err_t espos_sk_send_raw(const char *json)
@@ -624,7 +682,7 @@ static esp_err_t respond(const char *request_id, const char *state, int status_c
     } else if (!s.connected) {
         err = ESP_ERR_INVALID_STATE;
     } else {
-        err = enqueue_raw_locked(frame);
+        err = enqueue_answer_locked(frame, false);
     }
     unlock();
     if (err != ESP_OK) {
@@ -685,6 +743,7 @@ void espos_sk_inbound_set_connected(bool connected)
         for (int i = 0; i < MAX_OWED; i++) {
             owed_free_locked(i);
         }
+        late_clear_locked();
         s.frame_slot = false;
         s.dirty = s.n_subs > 0;
         for (size_t i = 0; s.handlers && i < ESPOS_SK_MAX_PUT_HANDLERS; i++) {
@@ -1017,7 +1076,7 @@ static bool dispatch_put(const espos_sk_update_t *u, void *arg)
     }
     /* A frame with nothing held for its answer could change the device
      * and then fail to say so; the client would retry a change already
-     * made. Not acting leaves it a plain timeout. */
+     * made. Not acting makes it a 503, sent once the queue has room. */
     bool can_answer = !u->request_id || s_frame_token || s.frame_slot;
     if (!can_answer) {
         s.puts_rejected++;
@@ -1135,7 +1194,7 @@ static void answer_frame(const char *request_id)
         } else if (!s.connected) {
             err = ESP_ERR_INVALID_STATE;
         } else {
-            err = kept ? enqueue_raw_reserved_locked(frame) : enqueue_raw_locked(frame);
+            err = enqueue_answer_locked(frame, kept);
         }
         unlock();
         if (err != ESP_OK) {
@@ -1143,9 +1202,8 @@ static void answer_frame(const char *request_id)
         }
     }
     if (err != ESP_OK) {
-        /* The handlers have already acted; a deferred answer is tried again
-         * by the tick, any other is lost, and the client sees any change on
-         * the stream. */
+        /* Only when even the room kept for late answers is used up; the
+         * client sees any change on the stream. */
         ESP_LOGW(TAG, "PUT %s: answer not queued (%s)", request_id, esp_err_to_name(err));
     }
 }
@@ -1251,6 +1309,9 @@ void espos_sk_inbound_tick(uint32_t now_ms)
         } else if (s.owed[i].used && s.owed[i].ready && s.connected) {
             (void)owed_send_locked((int)i);
         }
+    }
+    if (s.connected) {
+        late_send_locked();
     }
     for (size_t i = 0; i < MAX_PUTS; i++) {
         if (s.puts[i].used && (int32_t)(now_ms - (s.puts[i].sent_ms + PUT_TIMEOUT_MS)) >= 0) {

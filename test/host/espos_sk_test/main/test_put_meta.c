@@ -483,12 +483,66 @@ TEST_CASE("a PUT with no room for its answer is not applied", "[inbound][putmeta
     TEST_ASSERT_TRUE(put_frame("req-40", "{\"path\":\"pm40.state\",\"value\":true}"));
     TEST_ASSERT_EQUAL(0, s_applied);
     drain();
+    TEST_ASSERT_EQUAL(0, frames_with("\"requestId\":\"req-40\""));
+    espos_sk_inbound_tick(2000); /* the queue has room again: the refusal goes out */
+    drain();
+    TEST_ASSERT_EQUAL(1, frames_with("\"requestId\":\"req-40\""));
+    TEST_ASSERT_EQUAL(1, frames_with("\"statusCode\":503"));
     TEST_ASSERT_TRUE(put_frame("req-41", "{\"path\":\"pm40.state\",\"value\":true}"));
     TEST_ASSERT_EQUAL(1, s_applied);
     drain();
     TEST_ASSERT_EQUAL(1, frames_with("\"requestId\":\"req-41\""));
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm40.state"));
     drain();
+    stream_down();
+}
+
+/* A malformed PUT that finds the queue full still learns it was malformed,
+ * once there is room, instead of timing out. */
+TEST_CASE("a refusal that finds the queue full goes out later", "[inbound][putmeta]")
+{
+    stream_up();
+    espos_sk_inbound_tick(3000);
+    drain();
+    while (espos_sk_send_raw("{\"filler\":1}") == ESP_OK) {
+    }
+    TEST_ASSERT_TRUE(put_frame("req-42", "{\"value\":true}"));
+    drain();
+    TEST_ASSERT_EQUAL(0, frames_with("\"requestId\":\"req-42\""));
+    espos_sk_inbound_tick(4000);
+    drain();
+    TEST_ASSERT_EQUAL(1, frames_with("\"requestId\":\"req-42\""));
+    TEST_ASSERT_EQUAL(1, frames_with("\"statusCode\":400"));
+    stream_down();
+}
+
+/* Answers kept for later keep their order, and are given up after the
+ * same time a deferral is. */
+TEST_CASE("kept answers go out in order and expire", "[inbound][putmeta]")
+{
+    stream_up();
+    espos_sk_inbound_tick(5000);
+    drain();
+    while (espos_sk_send_raw("{\"filler\":1}") == ESP_OK) {
+    }
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_respond("req-43", "PENDING", 202, NULL));
+    drain(); /* room again, but the PENDING has not gone yet */
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_respond("req-43", "COMPLETED", 200, NULL));
+    drain();
+    TEST_ASSERT_EQUAL(0, s_n); /* the COMPLETED waits behind the PENDING */
+    espos_sk_inbound_tick(6000);
+    drain();
+    TEST_ASSERT_EQUAL(2, s_n);
+    TEST_ASSERT_NOT_NULL(strstr(s_frames[0], "\"state\":\"PENDING\""));
+    TEST_ASSERT_NOT_NULL(strstr(s_frames[1], "\"state\":\"COMPLETED\""));
+
+    while (espos_sk_send_raw("{\"filler\":1}") == ESP_OK) {
+    }
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_respond("req-44", "COMPLETED", 200, NULL));
+    drain();
+    espos_sk_inbound_tick(6000 + 66000);
+    drain();
+    TEST_ASSERT_EQUAL(0, frames_with("\"requestId\":\"req-44\""));
     stream_down();
 }
 

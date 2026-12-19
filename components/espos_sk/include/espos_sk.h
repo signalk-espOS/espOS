@@ -370,8 +370,11 @@ esp_err_t espos_sk_put_handler_unregister(const char *path);
  * 60 s later. A failure is COMPLETED with a 4xx/5xx statusCode, not a
  * "FAILED" state.
  *
+ * An answer that finds the outgoing queue full is kept and sent once there
+ * is room, after any answer kept before it (up to four, for about 65 s).
+ *
  * Thread-safe; may be called from any task. ESP_ERR_INVALID_STATE when the
- * stream is not connected.
+ * stream is not connected, ESP_ERR_NO_MEM when not even a kept answer fits.
  */
 esp_err_t espos_sk_put_respond(const char *request_id, const char *state, int status_code, const char *message);
 

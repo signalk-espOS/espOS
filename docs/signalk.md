@@ -443,9 +443,14 @@ ran: the first failure, else the deferred answer, else 200.
 
 When the outgoing queue has no room for the answer, the handler is not
 called at all: a change the client never hears about would make it retry
-something already done. The server then waits out its timeout: the
-queue cannot drain while the device handles the request, so a refusal
-would find no room either.
+something already done. It gets 503 instead, as soon as the queue has
+room again.
+
+An answer that finds the queue full (that 503, a 400 for a malformed
+request, an `espos_sk_put_respond()`) is kept and sent once there is room,
+in the order the answers were given. Up to four wait at a time, each for
+about 65 s; past that an answer is dropped and logged, and the client times
+out.
 
 A handler runs on the stream task and must not block. When the work takes
 time (a relay that waits out a reversal pause, a motor that has to reach a
