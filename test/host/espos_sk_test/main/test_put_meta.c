@@ -378,14 +378,12 @@ TEST_CASE("a handler slot taken over by another path leaves every path unknown",
     stream_down();
 }
 
-static char *s_deferred_id;
-static char s_other_task_id[32];
+static espos_sk_put_token_t s_deferred;
+static espos_sk_put_token_t s_other_task_token = 1;
 
 static void peek_task(void *arg)
 {
-    char *id = espos_sk_put_defer();
-    snprintf(s_other_task_id, sizeof(s_other_task_id), "%s", id ? id : "(null)");
-    free(id);
+    s_other_task_token = espos_sk_put_defer();
     xTaskNotifyGive((TaskHandle_t)arg);
     vTaskDelete(NULL);
 }
@@ -398,38 +396,43 @@ static esp_err_t on_put_later(const char *path, const char *value_json, void *ar
     /* another task cannot defer this request */
     xTaskCreate(peek_task, "peek", 4096, xTaskGetCurrentTaskHandle(), 5, NULL);
     ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
-    s_deferred_id = espos_sk_put_defer();
-    /* the work finishes before the handler returns: still after PENDING */
-    if (!s_deferred_id) {
+    s_deferred = espos_sk_put_defer();
+    if (!s_deferred) {
         return ESP_OK; /* could not defer: answer now */
     }
-    espos_sk_put_respond(s_deferred_id, "COMPLETED", 200, NULL);
+    TEST_ASSERT_EQUAL(s_deferred, espos_sk_put_defer()); /* same handler: same token */
+    /* the work finishes before the handler returns: still after PENDING */
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_complete(s_deferred, 200, NULL));
     return ESPOS_SK_PUT_PENDING;
 }
 
-/* A handler that answers once the work is done needs the request's id;
- * without it ESPOS_SK_PUT_PENDING leaves the client waiting 60 s. */
+static int put_frame(const char *id, const char *paths_json)
+{
+    char put[256];
+    snprintf(put, sizeof(put), "{\"requestId\":\"%s\",\"context\":\"vessels.self\",\"put\":[%s]}", id, paths_json);
+    char err[64];
+    return espos_sk_inbound_handle_frame(put, strlen(put), err, sizeof(err));
+}
+
+/* A handler that answers once the work is done needs a handle on the
+ * request; without it ESPOS_SK_PUT_PENDING leaves the client waiting 60 s. */
 TEST_CASE("a handler defers its answer", "[inbound][putmeta]")
 {
     stream_up();
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm20.state", on_put_later, NULL));
     drain();
-    TEST_ASSERT_NULL(espos_sk_put_defer()); /* not in a handler */
-
-    const char *put = "{\"requestId\":\"req-20\",\"context\":\"vessels.self\","
-                      "\"put\":[{\"path\":\"pm20.state\",\"value\":true}]}";
-    char err[64];
-    TEST_ASSERT_TRUE(espos_sk_inbound_handle_frame(put, strlen(put), err, sizeof(err)));
-    TEST_ASSERT_EQUAL_STRING("req-20", s_deferred_id);
-    TEST_ASSERT_EQUAL_STRING("(null)", s_other_task_id);
-    free(s_deferred_id);
-    s_deferred_id = NULL;
+    TEST_ASSERT_EQUAL(0, espos_sk_put_defer()); /* not in a handler */
+    TEST_ASSERT_TRUE(put_frame("req-20", "{\"path\":\"pm20.state\",\"value\":true}"));
+    TEST_ASSERT_NOT_EQUAL(0, s_deferred);
+    TEST_ASSERT_EQUAL(0, s_other_task_token);
     drain();
     TEST_ASSERT_EQUAL(2, s_n); /* one PENDING, not two */
     TEST_ASSERT_NOT_NULL(strstr(s_frames[0], "\"state\":\"PENDING\""));
     TEST_ASSERT_NOT_NULL(strstr(s_frames[1], "\"state\":\"COMPLETED\""));
     TEST_ASSERT_NOT_NULL(strstr(s_frames[1], "\"requestId\":\"req-20\""));
-
+    /* answered: the token is spent */
+    TEST_ASSERT_EQUAL(ESP_ERR_NOT_FOUND, espos_sk_put_complete(s_deferred, 200, NULL));
+    s_deferred = 0;
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm20.state"));
     drain();
     stream_down();
@@ -445,11 +448,8 @@ TEST_CASE("no deferring without room for the answer", "[inbound][putmeta]")
     while (espos_sk_send_raw("{\"filler\":1}") == ESP_OK) {
     }
     free(espos_sk_inbound_take_frame()); /* one slot free */
-    const char *put = "{\"requestId\":\"req-22\",\"context\":\"vessels.self\","
-                      "\"put\":[{\"path\":\"pm22.state\",\"value\":true}]}";
-    char err[64];
-    TEST_ASSERT_TRUE(espos_sk_inbound_handle_frame(put, strlen(put), err, sizeof(err)));
-    TEST_ASSERT_NULL(s_deferred_id);
+    TEST_ASSERT_TRUE(put_frame("req-22", "{\"path\":\"pm22.state\",\"value\":true}"));
+    TEST_ASSERT_EQUAL(0, s_deferred);
     drain();
     TEST_ASSERT_EQUAL(1, frames_with("\"requestId\":\"req-22\""));
     TEST_ASSERT_EQUAL(0, frames_with("\"state\":\"PENDING\""));
@@ -459,15 +459,15 @@ TEST_CASE("no deferring without room for the answer", "[inbound][putmeta]")
     stream_down();
 }
 
-static char *s_kept_id;
+static espos_sk_put_token_t s_kept;
 
 static esp_err_t on_put_keep(const char *path, const char *value_json, void *arg)
 {
     (void)path;
     (void)value_json;
     (void)arg;
-    s_kept_id = espos_sk_put_defer();
-    return s_kept_id ? ESPOS_SK_PUT_PENDING : ESP_OK;
+    s_kept = espos_sk_put_defer();
+    return s_kept ? ESPOS_SK_PUT_PENDING : ESP_OK;
 }
 
 /* Frames from other tasks may fill the queue while the work runs; the
@@ -477,16 +477,13 @@ TEST_CASE("a deferred answer keeps its slot", "[inbound][putmeta]")
     stream_up();
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm23.state", on_put_keep, NULL));
     drain();
-    const char *put = "{\"requestId\":\"req-23\",\"context\":\"vessels.self\","
-                      "\"put\":[{\"path\":\"pm23.state\",\"value\":true}]}";
-    char err[64];
-    TEST_ASSERT_TRUE(espos_sk_inbound_handle_frame(put, strlen(put), err, sizeof(err)));
-    TEST_ASSERT_NOT_NULL(s_kept_id);
+    TEST_ASSERT_TRUE(put_frame("req-23", "{\"path\":\"pm23.state\",\"value\":true}"));
+    TEST_ASSERT_NOT_EQUAL(0, s_kept);
     while (espos_sk_send_raw("{\"filler\":1}") == ESP_OK) {
     }
-    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_respond(s_kept_id, "COMPLETED", 200, NULL));
-    free(s_kept_id);
-    s_kept_id = NULL;
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_complete(s_kept, 200, NULL));
+    TEST_ASSERT_EQUAL(ESP_ERR_NOT_FOUND, espos_sk_put_complete(s_kept, 200, NULL));
+    s_kept = 0;
     drain();
     TEST_ASSERT_EQUAL(2, frames_with("\"requestId\":\"req-23\""));
     TEST_ASSERT_NOT_NULL(strstr(s_frames[s_n - 1], "\"state\":\"COMPLETED\""));
@@ -505,16 +502,13 @@ static esp_err_t on_put_bare_pending(const char *path, const char *value_json, v
     return ESPOS_SK_PUT_PENDING;
 }
 
-/* PENDING with no id kept for the answer would never be followed up. */
+/* PENDING with nothing kept to answer with would never be followed up. */
 TEST_CASE("PENDING without deferring is answered 502", "[inbound][putmeta]")
 {
     stream_up();
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm24.state", on_put_bare_pending, NULL));
     drain();
-    const char *put = "{\"requestId\":\"req-24\",\"context\":\"vessels.self\","
-                      "\"put\":[{\"path\":\"pm24.state\",\"value\":true}]}";
-    char err[64];
-    TEST_ASSERT_TRUE(espos_sk_inbound_handle_frame(put, strlen(put), err, sizeof(err)));
+    TEST_ASSERT_TRUE(put_frame("req-24", "{\"path\":\"pm24.state\",\"value\":true}"));
     drain();
     TEST_ASSERT_EQUAL(1, s_n);
     TEST_ASSERT_NOT_NULL(strstr(s_frames[0], "\"statusCode\":502"));
@@ -523,20 +517,16 @@ TEST_CASE("PENDING without deferring is answered 502", "[inbound][putmeta]")
     stream_down();
 }
 
-/* A worker that never answers must not hold its slot for good. */
+/* A worker that never answers must not hold its slot for good, and its
+ * late answer sends nothing. */
 TEST_CASE("an unanswered deferral gives its slot back", "[inbound][putmeta]")
 {
     stream_up();
     espos_sk_inbound_tick(1000);
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm25.state", on_put_keep, NULL));
     drain();
-    const char *put = "{\"requestId\":\"req-25\",\"context\":\"vessels.self\","
-                      "\"put\":[{\"path\":\"pm25.state\",\"value\":true}]}";
-    char err[64];
-    TEST_ASSERT_TRUE(espos_sk_inbound_handle_frame(put, strlen(put), err, sizeof(err)));
-    TEST_ASSERT_NOT_NULL(s_kept_id);
-    free(s_kept_id);
-    s_kept_id = NULL;
+    TEST_ASSERT_TRUE(put_frame("req-25", "{\"path\":\"pm25.state\",\"value\":true}"));
+    TEST_ASSERT_NOT_EQUAL(0, s_kept);
     drain();
     int before = 0;
     while (espos_sk_send_raw("{\"filler\":1}") == ESP_OK) {
@@ -550,21 +540,52 @@ TEST_CASE("an unanswered deferral gives its slot back", "[inbound][putmeta]")
     }
     TEST_ASSERT_EQUAL(before + 1, after);
     drain();
+    TEST_ASSERT_EQUAL(ESP_ERR_NOT_FOUND, espos_sk_put_complete(s_kept, 200, NULL));
+    s_kept = 0;
+    drain();
+    TEST_ASSERT_EQUAL(0, s_n);
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm25.state"));
     drain();
     stream_down();
 }
 
-static bool s_second_got_id;
+/* A reconnect ends every deferral: a worker from before it sends nothing,
+ * even when a new request reuses the id. */
+TEST_CASE("a deferral ends with its connection", "[inbound][putmeta]")
+{
+    stream_up();
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm31.state", on_put_keep, NULL));
+    drain();
+    TEST_ASSERT_TRUE(put_frame("req-31", "{\"path\":\"pm31.state\",\"value\":true}"));
+    espos_sk_put_token_t old = s_kept;
+    TEST_ASSERT_NOT_EQUAL(0, old);
+    stream_down();
+    stream_up();
+    drain();
+    TEST_ASSERT_TRUE(put_frame("req-31", "{\"path\":\"pm31.state\",\"value\":true}"));
+    TEST_ASSERT_NOT_EQUAL(0, s_kept);
+    TEST_ASSERT_NOT_EQUAL(old, s_kept);
+    TEST_ASSERT_EQUAL(ESP_ERR_NOT_FOUND, espos_sk_put_complete(old, 200, NULL));
+    drain();
+    TEST_ASSERT_EQUAL(1, frames_with("\"state\":\"PENDING\""));
+    TEST_ASSERT_EQUAL(0, frames_with("\"state\":\"COMPLETED\""));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_complete(s_kept, 200, NULL));
+    s_kept = 0;
+    drain();
+    TEST_ASSERT_EQUAL(1, frames_with("\"state\":\"COMPLETED\""));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm31.state"));
+    drain();
+    stream_down();
+}
+
+static bool s_second_got_token;
 
 static esp_err_t on_put_second(const char *path, const char *value_json, void *arg)
 {
     (void)path;
     (void)value_json;
     (void)arg;
-    char *id = espos_sk_put_defer();
-    s_second_got_id = id != NULL;
-    free(id);
+    s_second_got_token = espos_sk_put_defer() != 0;
     return ESP_OK;
 }
 
@@ -577,14 +598,10 @@ TEST_CASE("one deferral per request", "[inbound][putmeta]")
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm26.a", on_put_later, NULL));
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm26.b", on_put_second, NULL));
     drain();
-    const char *put = "{\"requestId\":\"req-26\",\"context\":\"vessels.self\","
-                      "\"put\":[{\"path\":\"pm26.a\",\"value\":true},{\"path\":\"pm26.b\",\"value\":true}]}";
-    char err[64];
-    TEST_ASSERT_TRUE(espos_sk_inbound_handle_frame(put, strlen(put), err, sizeof(err)));
-    TEST_ASSERT_NOT_NULL(s_deferred_id);
-    free(s_deferred_id);
-    s_deferred_id = NULL;
-    TEST_ASSERT_FALSE(s_second_got_id);
+    TEST_ASSERT_TRUE(put_frame("req-26", "{\"path\":\"pm26.a\",\"value\":true},{\"path\":\"pm26.b\",\"value\":true}"));
+    TEST_ASSERT_NOT_EQUAL(0, s_deferred);
+    s_deferred = 0;
+    TEST_ASSERT_FALSE(s_second_got_token);
     drain();
     TEST_ASSERT_EQUAL(2, frames_with("\"requestId\":\"req-26\""));
     TEST_ASSERT_EQUAL(1, frames_with("\"state\":\"COMPLETED\""));
@@ -610,17 +627,13 @@ TEST_CASE("a later path may defer after an earlier one succeeded", "[inbound][pu
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm27.a", on_put_ok, NULL));
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm27.b", on_put_keep, NULL));
     drain();
-    const char *put = "{\"requestId\":\"req-27\",\"context\":\"vessels.self\","
-                      "\"put\":[{\"path\":\"pm27.a\",\"value\":true},{\"path\":\"pm27.b\",\"value\":true}]}";
-    char err[64];
-    TEST_ASSERT_TRUE(espos_sk_inbound_handle_frame(put, strlen(put), err, sizeof(err)));
-    TEST_ASSERT_NOT_NULL(s_kept_id);
+    TEST_ASSERT_TRUE(put_frame("req-27", "{\"path\":\"pm27.a\",\"value\":true},{\"path\":\"pm27.b\",\"value\":true}"));
+    TEST_ASSERT_NOT_EQUAL(0, s_kept);
     drain();
     TEST_ASSERT_EQUAL(1, frames_with("\"requestId\":\"req-27\""));
     TEST_ASSERT_EQUAL(0, frames_with("\"state\":\"COMPLETED\""));
-    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_respond(s_kept_id, "COMPLETED", 200, NULL));
-    free(s_kept_id);
-    s_kept_id = NULL;
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_complete(s_kept, 200, NULL));
+    s_kept = 0;
     drain();
     TEST_ASSERT_EQUAL(1, frames_with("\"state\":\"COMPLETED\""));
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm27.a"));
@@ -641,25 +654,27 @@ static esp_err_t on_put_fail(const char *path, const char *value_json, void *arg
 }
 
 /* A path that failed decides the request, even with the queue full and
- * another path's worker still to answer; that answer is then dropped. */
+ * another path's worker still to answer; that answer is then dropped and
+ * its slot is free again at once. */
 TEST_CASE("a later path's failure answers a deferred request", "[inbound][putmeta]")
 {
     stream_up();
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm28.a", on_put_keep, NULL));
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm28.b", on_put_fail, NULL));
     drain();
-    const char *put = "{\"requestId\":\"req-28\",\"context\":\"vessels.self\","
-                      "\"put\":[{\"path\":\"pm28.a\",\"value\":true},{\"path\":\"pm28.b\",\"value\":true}]}";
-    char err[64];
-    TEST_ASSERT_TRUE(espos_sk_inbound_handle_frame(put, strlen(put), err, sizeof(err)));
-    TEST_ASSERT_NOT_NULL(s_kept_id);
-    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_respond(s_kept_id, "COMPLETED", 200, NULL));
-    free(s_kept_id);
-    s_kept_id = NULL;
+    TEST_ASSERT_TRUE(put_frame("req-28", "{\"path\":\"pm28.a\",\"value\":true},{\"path\":\"pm28.b\",\"value\":true}"));
+    TEST_ASSERT_NOT_EQUAL(0, s_kept);
+    TEST_ASSERT_EQUAL(ESP_ERR_NOT_FOUND, espos_sk_put_complete(s_kept, 200, NULL));
+    s_kept = 0;
     drain();
     TEST_ASSERT_EQUAL(2, frames_with("\"requestId\":\"req-28\""));
     TEST_ASSERT_EQUAL(1, frames_with("\"statusCode\":502"));
     TEST_ASSERT_EQUAL(0, frames_with("\"statusCode\":200"));
+    int n = 0;
+    while (espos_sk_send_raw("{\"filler\":1}") == ESP_OK) {
+        n++;
+    }
+    TEST_ASSERT_EQUAL(16, n); /* no slot stays kept for the dropped answer */
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm28.a"));
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm28.b"));
     drain();
@@ -673,17 +688,12 @@ TEST_CASE("answered deferrals free their slots", "[inbound][putmeta]")
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm29.state", on_put_keep, NULL));
     drain();
     for (int i = 0; i < 10; i++) {
-        char put[160];
-        snprintf(put, sizeof(put),
-                 "{\"requestId\":\"req-29-%d\",\"context\":\"vessels.self\","
-                 "\"put\":[{\"path\":\"pm29.state\",\"value\":true}]}",
-                 i);
-        char err[64];
-        TEST_ASSERT_TRUE(espos_sk_inbound_handle_frame(put, strlen(put), err, sizeof(err)));
-        TEST_ASSERT_NOT_NULL(s_kept_id);
-        TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_respond(s_kept_id, "COMPLETED", 200, NULL));
-        free(s_kept_id);
-        s_kept_id = NULL;
+        char id[16];
+        snprintf(id, sizeof(id), "req-29-%d", i);
+        TEST_ASSERT_TRUE(put_frame(id, "{\"path\":\"pm29.state\",\"value\":true}"));
+        TEST_ASSERT_NOT_EQUAL(0, s_kept);
+        TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_complete(s_kept, 200, NULL));
+        s_kept = 0;
         drain();
     }
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm29.state"));
@@ -709,10 +719,7 @@ TEST_CASE("a PUT's answer keeps its slot while its paths run", "[inbound][putmet
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm30.a", on_put_fill, NULL));
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm30.b", on_put_ok, NULL));
     drain();
-    const char *put = "{\"requestId\":\"req-30\",\"context\":\"vessels.self\","
-                      "\"put\":[{\"path\":\"pm30.a\",\"value\":true},{\"path\":\"pm30.b\",\"value\":true}]}";
-    char err[64];
-    TEST_ASSERT_TRUE(espos_sk_inbound_handle_frame(put, strlen(put), err, sizeof(err)));
+    TEST_ASSERT_TRUE(put_frame("req-30", "{\"path\":\"pm30.a\",\"value\":true},{\"path\":\"pm30.b\",\"value\":true}"));
     drain();
     TEST_ASSERT_EQUAL(1, frames_with("\"requestId\":\"req-30\""));
     TEST_ASSERT_EQUAL(1, frames_with("\"statusCode\":200"));

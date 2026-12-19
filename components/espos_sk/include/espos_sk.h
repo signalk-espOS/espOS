@@ -290,8 +290,8 @@ esp_err_t espos_sk_send_raw(const char *json);
  *   ESP_ERR_INVALID_ARG the value made no sense -- COMPLETED 400,
  *   anything else       COMPLETED 502.
  * Answer later instead with espos_sk_put_defer(), returning
- * ESPOS_SK_PUT_PENDING, and calling espos_sk_put_respond() with its id when
- * the work is done; the server waits 60 s.
+ * ESPOS_SK_PUT_PENDING, and calling espos_sk_put_complete() with its token
+ * when the work is done; the server waits 60 s.
  *
  * cb runs on the stream task: copy what you need, do not block, and do not
  * call back into espos_sk_* calls that wait on the stream. Publishing the
@@ -308,41 +308,53 @@ esp_err_t espos_sk_send_raw(const char *json);
 typedef esp_err_t (*espos_sk_put_handler_t)(const char *path, const char *value_json, void *arg);
 
 /** Returned by a handler that called espos_sk_put_defer() and will answer
- * later via espos_sk_put_respond(); without the defer it is answered 502. */
+ * later via espos_sk_put_complete(); without the defer it is answered 502. */
 #define ESPOS_SK_PUT_PENDING 1
+
+/** One deferred PUT answer, from espos_sk_put_defer(); 0 is none. */
+typedef uint32_t espos_sk_put_token_t;
 
 /**
  * Defer the answer to the PUT whose handler is running: sends PENDING now
- * and returns a malloc'ed copy of its requestId, for the task that does the
- * work to pass to espos_sk_put_respond() and then free(). The handler then
- * returns ESPOS_SK_PUT_PENDING. Because PENDING is queued before the work
- * is handed on, the final answer can never arrive ahead of it.
+ * and returns a token for the task that does the work to pass to
+ * espos_sk_put_complete(). The handler then returns ESPOS_SK_PUT_PENDING.
+ * Because PENDING is queued before the work is handed on, the final answer
+ * can never arrive ahead of it. Calling it again in the same handler
+ * returns the same token.
  *
  * After a successful defer the handler must return ESPOS_SK_PUT_PENDING;
  * any other result is logged and not sent, since the worker answers. An
- * answer not sent within 65 s is given up (the server has stopped waiting).
+ * answer not given within 65 s is given up (the server has stopped
+ * waiting), as is every one owed when the connection ends.
  *
- * NULL outside a handler, on any other task, when another path of the same
+ * 0 outside a handler, on any other task, when another path of the same
  * request deferred or failed, or when PENDING could not be queued: answer
  * by returning the result then, as without deferring.
  *
  * A request gets one answer, once every path in it has run: the first
- * failure if a path failed (a deferred answer is then dropped), else the
+ * failure if a path failed (the deferred answer is then dropped), else the
  * deferred answer, else 200.
- *
- * espos_sk_put_respond() keeps the deferred answer's slot until the answer
- * is queued, so a worker may retry after ESP_ERR_NO_MEM before freeing the
- * id.
  */
-char *espos_sk_put_defer(void);
+espos_sk_put_token_t espos_sk_put_defer(void);
+
+/**
+ * The final answer to a deferred PUT: COMPLETED with status_code (200 when
+ * the work is done) and an optional message. It goes out in the queue slot
+ * kept for it; if it cannot be queued at once, espOS tries again itself.
+ * ESP_ERR_NOT_FOUND when the request needs no answer any more (another
+ * path failed, it expired, or its connection ended),
+ * ESP_ERR_INVALID_STATE when this token was already answered. Any task.
+ */
+esp_err_t espos_sk_put_complete(espos_sk_put_token_t token, int status_code, const char *message);
 
 #define ESPOS_SK_MAX_PUT_HANDLERS 16
 esp_err_t espos_sk_put_handler_register(const char *path, espos_sk_put_handler_t cb, void *arg);
 esp_err_t espos_sk_put_handler_unregister(const char *path);
 
 /**
- * Answer a PUT request. Only needed after a handler returned
- * ESPOS_SK_PUT_PENDING -- every other outcome is answered automatically.
+ * Answer a PUT request by its id, outside the deferral (which answers
+ * through espos_sk_put_complete()). Every handler outcome is answered
+ * automatically, so this is rarely needed.
  *
  * `state` is "COMPLETED" or "PENDING": signalk-server accepts nothing else
  * on this path (src/interfaces/ws.ts, isWsRequestReply) and silently drops

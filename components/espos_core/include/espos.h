@@ -122,7 +122,7 @@ const char *espos_board(void);
  *   15 a PUT handler that returns ESPOS_SK_PUT_PENDING without calling
  *      espos_sk_put_defer() is answered COMPLETED 502 instead of PENDING
  *      202, since nothing else held the requestId to answer with;
- *      espos_sk_put_defer() is new.
+ *      espos_sk_put_defer() and espos_sk_put_complete() are new.
  *   14 espos_httpd_auth_request_t gained host_foreign (sizeof), and
  *      espos_httpd_auth_verdict_t gained ESPOS_HTTPD_AUTH_FORBIDDEN_HOST
  *      and ESPOS_HTTPD_AUTH_UNAVAILABLE before its _MAX, so that a request

@@ -434,7 +434,7 @@ What your handler returns becomes the answer:
 | `ESP_OK` | `COMPLETED` 200 |
 | `ESP_ERR_INVALID_ARG` | `COMPLETED` 400 |
 | anything else | `COMPLETED` 502 |
-| `ESPOS_SK_PUT_PENDING` after `espos_sk_put_defer()` | `PENDING` 202 (sent by the defer); you call `espos_sk_put_respond()` later |
+| `ESPOS_SK_PUT_PENDING` after `espos_sk_put_defer()` | `PENDING` 202 (sent by the defer); you call `espos_sk_put_complete()` later |
 | `ESPOS_SK_PUT_PENDING` without it | `COMPLETED` 502: nobody could answer |
 | *(no handler for the path)* | `COMPLETED` 405 |
 
@@ -444,14 +444,16 @@ ran: the first failure, else the deferred answer, else 200.
 A handler runs on the stream task and must not block. When the work takes
 time (a relay that waits out a reversal pause, a motor that has to reach a
 position), answer once it is done: call `espos_sk_put_defer()` in the
-handler, which sends PENDING and returns a copy of the request id, hand
-that id to the task doing the work, and return `ESPOS_SK_PUT_PENDING`. That
-task calls `espos_sk_put_respond(id, "COMPLETED", 200, NULL)` and frees the
-id; on `ESP_ERR_NO_MEM` it may try again first, since the slot kept for
-the answer stays kept until the answer is queued (or 65 s pass). Answering
-200 before the change happened tells the client it is in effect while it
-is not. When `espos_sk_put_defer()` returns NULL, answer by returning the
-result as usual.
+handler, which sends PENDING and returns a token, hand that token to the
+task doing the work, and return `ESPOS_SK_PUT_PENDING`. That task calls
+`espos_sk_put_complete(token, 200, NULL)` when the change has happened, or
+a 4xx/5xx code when it could not. The answer has a queue slot kept for it,
+and espOS retries it if it cannot be queued at once. A token outlives
+nothing it should not: after 65 s, a reconnect, or a failure on another
+path of the same request, completing it returns `ESP_ERR_NOT_FOUND` and
+sends nothing. Answering 200 before the change happened tells the client
+it is in effect while it is not. When `espos_sk_put_defer()` returns 0,
+answer by returning the result as usual.
 
 ### Three things that are easy to get wrong
 
