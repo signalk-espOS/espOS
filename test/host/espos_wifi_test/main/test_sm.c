@@ -1444,6 +1444,10 @@ TEST_CASE("bouncing the portal ends the hold", "[wifi_sm][430]")
     TEST_ASSERT_TRUE(ST()->portal_hold);
     espos_wifi_sm_event(&SM, ESPOS_WIFI_EV_PORTAL_RECONFIG, NULL);
     TEST_ASSERT_TRUE(ST()->portal_active);
+    TEST_ASSERT_FALSE(ST()->portal_hold);
+    /* A client event from before the bounce, delivered after it, does not
+     * push the due attempt back out. */
+    ev_clients(1);
     tick(1);
     TEST_ASSERT_EQUAL(ESPOS_WIFI_ST_CONNECTING, ST()->state);
     TEST_ASSERT_EQUAL(connects + 1, F.connects);

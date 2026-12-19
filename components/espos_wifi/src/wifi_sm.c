@@ -91,16 +91,27 @@ static void portal_up(espos_wifi_sm_t *sm)
     sm->portal_due_ms = 0;
 }
 
+static void end_hold(espos_wifi_sm_t *sm)
+{
+    sm->st.portal_hold = false;
+    sm->portal_hold_since_ms = 0;
+}
+
 /* The portal stopped, whoever stopped it: nobody is left to wait for, so a
  * held attempt is due now. Callers re-arm for state_due_ms, and it goes on
- * the next timer fire. */
-static void portal_gone(espos_wifi_sm_t *sm)
+ * the next timer fire. The hold ends here too: a client event already on its
+ * way must not find it set and push the attempt back out (arm_hold). */
+static bool portal_gone(espos_wifi_sm_t *sm)
 {
     sm->portal_idle_since_ms = 0;
-    if (sm->st.portal_hold) {
-        sm->st.backoff_until_ms = now(sm);
-        sm->state_due_ms = sm->st.backoff_until_ms ? sm->st.backoff_until_ms : 1;
+    if (!sm->st.portal_hold) {
+        return false;
     }
+    end_hold(sm);
+    sm->hold_released = true;
+    sm->st.backoff_until_ms = now(sm);
+    sm->state_due_ms = sm->st.backoff_until_ms ? sm->st.backoff_until_ms : 1;
+    return true;
 }
 
 static void portal_down(espos_wifi_sm_t *sm)
@@ -279,15 +290,10 @@ static void rearm_after_policy(espos_wifi_sm_t *sm)
 
 /* ------------------------------------------------------------ transitions */
 
-static void end_hold(espos_wifi_sm_t *sm)
-{
-    sm->st.portal_hold = false;
-    sm->portal_hold_since_ms = 0;
-}
-
 static void start_attempt(espos_wifi_sm_t *sm)
 {
     end_hold(sm);
+    sm->hold_released = false;
     if (sm->cfg.net_count == 0) {
         set_state(sm, ESPOS_WIFI_ST_UNCONFIGURED);
         sm->st.net_index = -1;
@@ -471,7 +477,7 @@ static void arm_hold(espos_wifi_sm_t *sm)
 static void backoff_over(espos_wifi_sm_t *sm)
 {
     uint32_t t = now(sm);
-    if (portal_in_use(sm, t)) {
+    if (!sm->hold_released && portal_in_use(sm, t)) {
         if (!sm->st.portal_hold) {
             sm->st.portal_hold = true;
             sm->portal_hold_since_ms = t;
@@ -615,10 +621,11 @@ void espos_wifi_sm_event(espos_wifi_sm_t *sm, espos_wifi_event_t ev, const void 
             /* timing / portal knobs only: take them, re-evaluate the portal, keep going */
             sm->cfg = *ncfg;
             if (sm->started) {
+                bool held = sm->st.portal_hold;
                 portal_policy(sm);
                 if (sm->st.state == ESPOS_WIFI_ST_UNCONFIGURED || sm->st.state == ESPOS_WIFI_ST_DISABLED) {
                     arm_portal_only(sm);
-                } else if (sm->st.portal_hold) {
+                } else if (held) {
                     rearm_state(sm); /* a portal the change took down ended the hold */
                 }
                 notify(sm);
@@ -842,9 +849,10 @@ void espos_wifi_sm_event(espos_wifi_sm_t *sm, espos_wifi_event_t ev, const void 
     case ESPOS_WIFI_EV_PORTAL_RECONFIG:
         /* portal SSID/password changed while it is up: bounce it */
         if (sm->st.portal_active) {
+            bool held = sm->st.portal_hold;
             portal_down(sm);
             portal_policy(sm);
-            if (sm->st.portal_hold) {
+            if (held) {
                 rearm_state(sm); /* the bounce dropped every client: the held attempt is due */
             }
             notify(sm);

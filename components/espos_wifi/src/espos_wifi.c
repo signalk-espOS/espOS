@@ -370,6 +370,9 @@ static void queue_stall_report_locked(void)
     }
 }
 
+static void scan_failed_locked(void);
+static void scan_publish(void);
+
 /* Lock held: start a queued scan once no association is in flight. The
  * drainer runs it after the actions queued so far, a disconnect included. */
 static void queue_scan_locked(void)
@@ -652,17 +655,20 @@ static void drain_all(void)
             esp_err_t e = s.drv->scan_start();
             lock();
             bool same = s.scanning && s.scan_gen == gen;
+            bool failed = e != ESP_OK && e != ESP_ERR_INVALID_STATE && same;
             if (e == ESP_ERR_INVALID_STATE && same) {
                 /* Busy again: the next status change retries. The wait still
                  * counts from the request, so a driver that stays busy cannot
                  * keep the page waiting past the stale limit. */
                 s.scan_queued = true;
                 s.scan_ms = queued_since;
+            } else if (failed) {
+                scan_failed_locked(); /* under the check: a newer scan is not this one */
             }
             unlock();
-            if (e != ESP_OK && e != ESP_ERR_INVALID_STATE && same) {
+            if (failed) {
                 ESP_LOGW(TAG, "queued scan: %s", esp_err_to_name(e));
-                espos_wifi_scan_failed();
+                scan_publish();
             }
             break;
         }
@@ -1064,7 +1070,7 @@ esp_err_t espos_wifi_scan_start(void)
     if (err != ESP_OK) {
         lock();
         if (s.scan_gen == gen) {
-            s.scanning = false;
+            scan_failed_locked(); /* GET /wifi/scan says so too, beside the old results */
         }
         unlock();
     }
@@ -1082,8 +1088,25 @@ bool espos_wifi_scan_queued(void)
     return q;
 }
 
-/* Reported as failed, not as an empty result: the cached results and their
- * age stay what the last scan found. */
+/* Lock held. Reported as failed, not as an empty result: the cached results
+ * and their age stay what the last scan found. */
+static void scan_failed_locked(void)
+{
+    s.scanning = false;
+    s.scan_failed = true;
+    s.scan_queued = false;
+    s.scan_dispatched = false;
+}
+
+static void scan_publish(void)
+{
+    char *json = NULL;
+    if (espos_wifi_scan_json(&json) == ESP_OK) { /* the page stops waiting */
+        espos_httpd_sse_publish("wifi_scan", json);
+        free(json);
+    }
+}
+
 void espos_wifi_scan_failed(void)
 {
     lock();
@@ -1091,16 +1114,9 @@ void espos_wifi_scan_failed(void)
         unlock();
         return; /* the late end of one written off: the queued one is not started yet */
     }
-    s.scanning = false;
-    s.scan_failed = true;
-    s.scan_queued = false;
-    s.scan_dispatched = false;
+    scan_failed_locked();
     unlock();
-    char *json = NULL;
-    if (espos_wifi_scan_json(&json) == ESP_OK) { /* the page stops waiting */
-        espos_httpd_sse_publish("wifi_scan", json);
-        free(json);
-    }
+    scan_publish();
 }
 
 void espos_wifi_set_verifying(bool verifying)

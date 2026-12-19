@@ -46,7 +46,7 @@ export function WifiPage() {
       return true;
     } catch (e) {
       if (e instanceof ApiFailure && e.status === 409) {
-        setMsg("This network was changed elsewhere since the page loaded; nothing was saved.");
+        setMsg("This network was changed elsewhere since the page loaded; nothing was changed.");
         await load();
       } else setMsg(errText(e));
       return false;
@@ -148,7 +148,7 @@ export function WifiPage() {
                     <td>{n.i + 1}</td>
                     <td>{n.ssid || <span class="muted">–</span>}{n.bssid && <div class="mono small muted">{n.bssid}</div>}</td>
                     <td>{n.ssid ? (n.psk ? "••••••••" : <span class="muted">open</span>) : ""}</td>
-                    <td>{n.ssid && <ConfirmButton ask={`Forget ${n.ssid}?`} onConfirm={() => void save({ [`ssid${n.i}`]: null, [`psk${n.i}`]: null, [`bssid${n.i}`]: null }, `Forgot ${n.ssid}.`)}>Forget</ConfirmButton>}</td>
+                    <td>{n.ssid && <ConfirmButton ask={`Forget ${n.ssid}?`} target={`${n.i}\u0000${n.bssid}`} onConfirm={() => void save({ [`ssid${n.i}`]: null, [`psk${n.i}`]: null, [`bssid${n.i}`]: null }, `Forgot ${n.ssid}.`, { [`ssid${n.i}`]: n.ssid, [`bssid${n.i}`]: n.bssid || null })}>Forget</ConfirmButton>}</td>
                   </tr>
                   {n.ssid && refusedSlots.has(n.i) && (
                     <tr>

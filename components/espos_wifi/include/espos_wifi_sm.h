@@ -215,6 +215,9 @@ typedef struct espos_wifi_sm {
      * deadline (espos_wifi_set_verifying()): no portal hold, and a round the
      * password failed waits the usual backoff, not backoff_max_ms. */
     bool verifying;
+    /* The portal went down under a hold: the attempt it made due goes once,
+     * whatever a client event delivered late says (cleared by the attempt). */
+    bool hold_released;
 } espos_wifi_sm_t;
 
 void espos_wifi_sm_init(espos_wifi_sm_t *sm, const espos_wifi_port_t *port, void *port_ctx,
