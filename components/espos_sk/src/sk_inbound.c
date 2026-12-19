@@ -393,7 +393,7 @@ static void late_clear_locked(void)
 
 /* Moves kept answers into the queue, oldest first, as room allows: one
  * that kept its reservation needs only a free slot, any other must leave
- * the reserved slots alone. Called after each frame the stream task takes,
+ * free the slots held for answers not in this ring. Called after each frame the stream task takes,
  * before a new answer, and from the tick. */
 static void late_send_locked(void)
 {
@@ -403,9 +403,17 @@ static void late_send_locked(void)
         if ((int32_t)(s.now_ms - (s.late[k].since_ms + OWED_TTL_MS)) >= 0) {
             ESP_LOGW(TAG, "a PUT answer waited too long for room and was dropped");
             free(s.late[k].frame);
-        } else if ((reserved ? enqueue_raw_reserved_locked(s.late[k].frame) : enqueue_raw_locked(s.late[k].frame)) !=
-                   ESP_OK) {
-            return;
+        } else {
+            /* An unreserved head leaves alone only the slots still held
+             * outside this ring: the reserved answers behind it wait for it
+             * anyway, and counting them could block it for good. */
+            size_t held = owed_count_locked() - (s.late_n - s.late_unreserved);
+            if (!reserved && s.raw_n + held >= MAX_RAW) {
+                return;
+            }
+            if (enqueue_raw_reserved_locked(s.late[k].frame) != ESP_OK) {
+                return;
+            }
         }
         s.late_unreserved -= !reserved;
         s.late[k].frame = NULL;
