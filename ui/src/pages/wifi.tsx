@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { Fragment } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { ApiFailure, get, put, post, useStore, wifiStore, scanStore, linkStore, errText, type ScanDoc, type ConfigDoc, type PutResult } from "../api";
+import { ApiFailure, get, put, post, useStore, wifiStore, scanStore, linkStore, errText, type ScanDoc, type ConfigDoc, type PutResult, type WifiStatus } from "../api";
 import { Badge, ConfirmButton, Row, Msg, hrefFor, navigate } from "../app";
 
 const SLOTS = [0, 1, 2, 3] as const;
@@ -67,7 +67,8 @@ export function WifiPage() {
     } catch (e) {
       if (e instanceof ApiFailure && e.status === 409) {
         setMsg("This network was changed elsewhere since the page loaded; nothing was changed.");
-        await load();
+        // The refusal's revision comes with the status, which the stream may not have resent.
+        await Promise.all([load(), get<WifiStatus>("/wifi/status").then((d) => wifiStore.set(d), () => undefined)]);
         return "conflict";
       }
       setMsg(errText(e));

@@ -799,6 +799,7 @@ static void cfg_debounce_cb(TimerHandle_t t)
     int tx_power_dbm = load_tx_power_dbm();
     lock();
     bool slots_moved = memcmp(s.net_slot, slot, sizeof(s.net_slot)) != 0;
+    bool rev_moved = strcmp(s.cfg_rev, rev) != 0;
     memcpy(s.net_slot, slot, sizeof(s.net_slot));
     memcpy(s.cfg_rev, rev, sizeof(s.cfg_rev));
     s.stall.ms = stall_ms;
@@ -819,8 +820,11 @@ static void cfg_debounce_cb(TimerHandle_t t)
      * the old networks (and their refusals) with the new slots. */
     if (s.sm_ready) {
         espos_wifi_sm_event(&s.sm, ESPOS_WIFI_EV_CONFIG, &c);
-        if (slots_moved) {
-            on_status_changed(NULL); /* the machine reports nothing when only slots moved */
+        /* The machine reports nothing when only slots moved, nor when a
+         * password changed and back left the networks as they were: the page
+         * would keep the old revision on a refusal and its repair be refused. */
+        if (slots_moved || rev_moved) {
+            on_status_changed(NULL);
         }
     }
     unlock();
