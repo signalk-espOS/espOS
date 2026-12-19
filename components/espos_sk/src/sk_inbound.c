@@ -142,6 +142,10 @@ static struct {
         /* The request was answered for it (a later path failed): the
          * worker's answer is dropped when it comes. */
         bool closed;
+        /* A later path failed but its answer could not be queued: the
+         * worker's answer is replaced by this failure when it comes. */
+        int fail_code;
+        char fail_msg[64];
         char *held;
         char id[OWED_ID_MAX];
         uint32_t since_ms;
@@ -293,6 +297,7 @@ static void owed_free_locked(int k)
     s.owed[k].used = false;
     s.owed[k].frame_open = false;
     s.owed[k].closed = false;
+    s.owed[k].fail_code = 0;
 }
 
 static int owed_find_locked(const char *id)
@@ -582,6 +587,13 @@ static esp_err_t respond(const char *request_id, const char *state, int status_c
         err = ESP_ERR_NO_MEM;
     } else if (!s.connected) {
         err = ESP_ERR_INVALID_STATE;
+    } else if (k >= 0 && s.owed[k].fail_code) {
+        free(frame);
+        frame = espos_sk_put_response_frame(request_id, "COMPLETED", s.owed[k].fail_code, s.owed[k].fail_msg);
+        err = frame ? enqueue_raw_reserved_locked(frame) : ESP_ERR_NO_MEM;
+        if (err == ESP_OK) {
+            owed_free_locked(k);
+        }
     } else if (k >= 0 && s.owed[k].frame_open) {
         free(s.owed[k].held);
         s.owed[k].held = frame; /* queued once every path has run */
@@ -1035,10 +1047,14 @@ static void answer_frame(const char *request_id)
             bool worker_done = s.owed[k].held != NULL;
             char *out = s.owed[k].held;
             s.owed[k].held = NULL;
-            if (fail) {
+            if (s_frame_fail_code) {
                 drop = out; /* the failure answers the request instead */
                 out = fail;
                 fail = NULL;
+                err = out ? ESP_OK : ESP_ERR_NO_MEM;
+                if (!out && worker_done) {
+                    owed_free_locked(k);
+                }
             }
             if (out) {
                 err = s.connected ? enqueue_raw_reserved_locked(out) : ESP_ERR_INVALID_STATE;
@@ -1051,6 +1067,11 @@ static void answer_frame(const char *request_id)
                 } else if (err == ESP_OK) {
                     s.owed[k].closed = true; /* the worker's answer comes too late */
                 }
+            }
+            if (s_frame_fail_code && err != ESP_OK && !worker_done) {
+                /* not out yet: it goes in place of the worker's answer */
+                s.owed[k].fail_code = s_frame_fail_code;
+                snprintf(s.owed[k].fail_msg, sizeof(s.owed[k].fail_msg), "%s", s_frame_fail_msg);
             }
         } else if (fail) {
             err = s.connected ? enqueue_raw_locked(fail) : ESP_ERR_INVALID_STATE;
