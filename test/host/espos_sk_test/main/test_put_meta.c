@@ -541,10 +541,10 @@ TEST_CASE("kept answers go out in order and expire", "[inbound][putmeta]")
     while (espos_sk_send_raw("{\"filler\":1}") == ESP_OK) {
     }
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_respond("req-44", "COMPLETED", 200, NULL));
-    drain();
-    espos_sk_inbound_tick(6000 + 66000);
+    espos_sk_inbound_tick(5000 + 66000); /* still no room when it expires */
     drain();
     TEST_ASSERT_EQUAL(0, frames_with("\"requestId\":\"req-44\""));
+    TEST_ASSERT_EQUAL(16, frames_with("\"filler\""));
     stream_down();
 }
 
