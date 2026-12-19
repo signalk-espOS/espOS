@@ -322,8 +322,8 @@ typedef esp_err_t (*espos_sk_put_handler_t)(const char *path, const char *value_
  * any other result is logged and not sent, since the worker answers. An
  * answer not sent within 65 s is given up (the server has stopped waiting).
  *
- * NULL outside a handler, on any other task, for a second path of the same
- * request, or when PENDING could not be queued: answer by returning the
+ * NULL outside a handler, on any other task, for a path of a request whose
+ * earlier path deferred or was already answered, or when PENDING could not be queued: answer by returning the
  * result then, as without deferring. Once one path of a request deferred,
  * a later path's success is not answered separately (its failure is); the
  * deferred answer is the request's.

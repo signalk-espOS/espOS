@@ -593,3 +593,32 @@ TEST_CASE("one deferral per request", "[inbound][putmeta]")
     drain();
     stream_down();
 }
+
+static esp_err_t on_put_ok(const char *path, const char *value_json, void *arg)
+{
+    (void)path;
+    (void)value_json;
+    (void)arg;
+    return ESP_OK;
+}
+
+/* The other order: a request one path already answered is closed, so a
+ * later path answers at once too instead of deferring. */
+TEST_CASE("no deferral after a path answered", "[inbound][putmeta]")
+{
+    stream_up();
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm27.a", on_put_ok, NULL));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm27.b", on_put_keep, NULL));
+    drain();
+    const char *put = "{\"requestId\":\"req-27\",\"context\":\"vessels.self\","
+                      "\"put\":[{\"path\":\"pm27.a\",\"value\":true},{\"path\":\"pm27.b\",\"value\":true}]}";
+    char err[64];
+    TEST_ASSERT_TRUE(espos_sk_inbound_handle_frame(put, strlen(put), err, sizeof(err)));
+    TEST_ASSERT_NULL(s_kept_id);
+    drain();
+    TEST_ASSERT_EQUAL(0, frames_with("\"state\":\"PENDING\""));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm27.a"));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm27.b"));
+    drain();
+    stream_down();
+}

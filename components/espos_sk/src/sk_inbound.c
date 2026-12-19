@@ -846,6 +846,9 @@ static bool s_put_deferred;
 /* Set once any item of the frame being parsed deferred: the items of one
  * frame share its requestId, and only one worker may own its answer. */
 static bool s_frame_deferred;
+/* Set once an item of that frame was answered at once: the request is
+ * closed, so a later path may not defer and answer it a second time. */
+static bool s_frame_answered;
 static _Atomic(TaskHandle_t) s_put_task;
 
 char *espos_sk_put_defer(void)
@@ -857,8 +860,8 @@ char *espos_sk_put_defer(void)
     if (s_put_deferred) {
         return strdup(s_put_request_id);
     }
-    if (s_frame_deferred) {
-        return NULL; /* another path of this request already deferred */
+    if (s_frame_deferred || s_frame_answered) {
+        return NULL; /* another path of this request owns or gave the answer */
     }
     /* PENDING goes out now, before the handler hands the work on, so the
      * final answer can never overtake it. Only with a slot kept for that
@@ -922,6 +925,7 @@ static bool dispatch_put(const espos_sk_update_t *u, void *arg)
         ESP_LOGW(TAG, "PUT %s: no handler", u->path);
         if (u->request_id) {
             respond(u->request_id, "COMPLETED", 405, "PUT not supported for this path", false);
+            s_frame_answered = true;
             *answered = true;
         }
         return true;
@@ -949,6 +953,7 @@ static bool dispatch_put(const espos_sk_update_t *u, void *arg)
             s.puts_rejected++;
             unlock();
             respond(u->request_id, "COMPLETED", 502, "handler did not defer", false);
+            s_frame_answered = true;
         }
         *answered = true;
         return true;
@@ -981,6 +986,9 @@ static bool dispatch_put(const espos_sk_update_t *u, void *arg)
         unlock();
         sent = respond(u->request_id, "COMPLETED", 502, esp_err_to_name(err), false);
     }
+    if (!(err == ESP_OK && s_frame_deferred)) {
+        s_frame_answered = true;
+    }
     if (sent != ESP_OK) {
         /* The handler has already acted; only the answer is lost, and the
          * client sees the change on the stream. */
@@ -1011,8 +1019,10 @@ bool espos_sk_inbound_handle_frame(const char *json, size_t len, char *err_out, 
      * question "does this item owe an answer?". */
     bool answered = false;
     s_frame_deferred = false;
+    s_frame_answered = false;
     espos_sk_frame_parse(json, len, &info, route_item, &answered);
     s_frame_deferred = false;
+    s_frame_answered = false;
     bool is_error = false;
     switch (info.kind) {
     case ESPOS_SK_FRAME_HELLO: {
