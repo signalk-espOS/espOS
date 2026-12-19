@@ -550,12 +550,10 @@ static esp_err_t respond(const char *request_id, const char *state, int status_c
      * out behind whatever the stream task is already sending. */
     char *frame = espos_sk_put_response_frame(request_id, state, status_code, message);
     lock();
-    /* The answer a deferred PUT owes takes the slot kept for it; the slot
-     * is given up even when this answer cannot be built. */
+    /* The answer a deferred PUT owes takes the slot kept for it. The slot
+     * stays kept until that answer is queued, so a worker whose answer
+     * could not be built can try again; disconnect and expiry free it. */
     int k = owed && strcmp(state, "PENDING") != 0 ? owed_find_locked(request_id) : -1;
-    if (k >= 0) {
-        s.owed[k].used = false;
-    }
     esp_err_t err;
     if (!frame) {
         err = ESP_ERR_NO_MEM;
@@ -563,6 +561,9 @@ static esp_err_t respond(const char *request_id, const char *state, int status_c
         err = ESP_ERR_INVALID_STATE;
     } else {
         err = k >= 0 ? enqueue_raw_reserved_locked(frame) : enqueue_raw_locked(frame);
+    }
+    if (k >= 0 && err == ESP_OK) {
+        s.owed[k].used = false;
     }
     unlock();
     if (err != ESP_OK) {
@@ -842,6 +843,9 @@ static bool dispatch(const espos_sk_update_t *u, void *arg)
  * gets NULL, so no other task ever reads these, which need no lock. */
 static const char *s_put_request_id;
 static bool s_put_deferred;
+/* Set once any item of the frame being parsed deferred: the items of one
+ * frame share its requestId, and only one worker may own its answer. */
+static bool s_frame_deferred;
 static _Atomic(TaskHandle_t) s_put_task;
 
 char *espos_sk_put_defer(void)
@@ -852,6 +856,9 @@ char *espos_sk_put_defer(void)
     }
     if (s_put_deferred) {
         return strdup(s_put_request_id);
+    }
+    if (s_frame_deferred) {
+        return NULL; /* another path of this request already deferred */
     }
     /* PENDING goes out now, before the handler hands the work on, so the
      * final answer can never overtake it. Only with a slot kept for that
@@ -885,6 +892,7 @@ char *espos_sk_put_defer(void)
         return NULL;
     }
     s_put_deferred = true;
+    s_frame_deferred = true;
     return id;
 }
 
@@ -958,15 +966,25 @@ static bool dispatch_put(const espos_sk_update_t *u, void *arg)
      * signalk-server drops a reply whose state is anything but COMPLETED,
      * PENDING or null (isWsRequestReply in src/interfaces/ws.ts), so a
      * "FAILED" state would read as no answer at all. */
-    if (err == ESP_OK) {
-        respond(u->request_id, "COMPLETED", 200, NULL, false);
+    esp_err_t sent = ESP_OK;
+    if (err == ESP_OK && s_frame_deferred) {
+        /* An earlier path of this request deferred: a 200 from here would
+         * close the request before that worker's outcome is known. */
+        ESP_LOGD(TAG, "PUT %s: done; the request's answer is the deferred one", u->path);
+    } else if (err == ESP_OK) {
+        sent = respond(u->request_id, "COMPLETED", 200, NULL, false);
     } else if (err == ESP_ERR_INVALID_ARG) {
-        respond(u->request_id, "COMPLETED", 400, "invalid value", false);
+        sent = respond(u->request_id, "COMPLETED", 400, "invalid value", false);
     } else {
         lock();
         s.puts_rejected++;
         unlock();
-        respond(u->request_id, "COMPLETED", 502, esp_err_to_name(err), false);
+        sent = respond(u->request_id, "COMPLETED", 502, esp_err_to_name(err), false);
+    }
+    if (sent != ESP_OK) {
+        /* The handler has already acted; only the answer is lost, and the
+         * client sees the change on the stream. */
+        ESP_LOGW(TAG, "PUT %s: answer not queued (%s)", u->path, esp_err_to_name(sent));
     }
     *answered = true;
     return true;
@@ -992,7 +1010,9 @@ bool espos_sk_inbound_handle_frame(const char *json, size_t len, char *err_out, 
      * only on a PUT item (see espos_sk_parse.h), which is exactly the
      * question "does this item owe an answer?". */
     bool answered = false;
+    s_frame_deferred = false;
     espos_sk_frame_parse(json, len, &info, route_item, &answered);
+    s_frame_deferred = false;
     bool is_error = false;
     switch (info.kind) {
     case ESPOS_SK_FRAME_HELLO: {

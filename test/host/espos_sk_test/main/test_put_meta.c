@@ -554,3 +554,42 @@ TEST_CASE("an unanswered deferral gives its slot back", "[inbound][putmeta]")
     drain();
     stream_down();
 }
+
+static bool s_second_got_id;
+
+static esp_err_t on_put_second(const char *path, const char *value_json, void *arg)
+{
+    (void)path;
+    (void)value_json;
+    (void)arg;
+    char *id = espos_sk_put_defer();
+    s_second_got_id = id != NULL;
+    free(id);
+    return ESP_OK;
+}
+
+/* The paths of one request share its id: once the first deferred, even
+ * after its worker already answered, the second may not defer, and its
+ * success does not close the request a second time. */
+TEST_CASE("one deferral per request", "[inbound][putmeta]")
+{
+    stream_up();
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm26.a", on_put_later, NULL));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm26.b", on_put_second, NULL));
+    drain();
+    const char *put = "{\"requestId\":\"req-26\",\"context\":\"vessels.self\","
+                      "\"put\":[{\"path\":\"pm26.a\",\"value\":true},{\"path\":\"pm26.b\",\"value\":true}]}";
+    char err[64];
+    TEST_ASSERT_TRUE(espos_sk_inbound_handle_frame(put, strlen(put), err, sizeof(err)));
+    TEST_ASSERT_NOT_NULL(s_deferred_id);
+    free(s_deferred_id);
+    s_deferred_id = NULL;
+    TEST_ASSERT_FALSE(s_second_got_id);
+    drain();
+    TEST_ASSERT_EQUAL(2, frames_with("\"requestId\":\"req-26\""));
+    TEST_ASSERT_EQUAL(1, frames_with("\"state\":\"COMPLETED\""));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm26.a"));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm26.b"));
+    drain();
+    stream_down();
+}

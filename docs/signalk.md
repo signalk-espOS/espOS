@@ -444,9 +444,11 @@ position), answer once it is done: call `espos_sk_put_defer()` in the
 handler, which sends PENDING and returns a copy of the request id, hand
 that id to the task doing the work, and return `ESPOS_SK_PUT_PENDING`. That
 task calls `espos_sk_put_respond(id, "COMPLETED", 200, NULL)` and frees the
-id. Answering 200 before the change happened tells the client it is in
-effect while it is not. When `espos_sk_put_defer()` returns NULL, answer by
-returning the result as usual.
+id; on `ESP_ERR_NO_MEM` it may try again first, since the slot kept for
+the answer stays kept until the answer is queued (or 65 s pass). Answering
+200 before the change happened tells the client it is in effect while it
+is not. When `espos_sk_put_defer()` returns NULL, answer by returning the
+result as usual.
 
 ### Three things that are easy to get wrong
 

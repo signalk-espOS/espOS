@@ -324,7 +324,13 @@ typedef esp_err_t (*espos_sk_put_handler_t)(const char *path, const char *value_
  *
  * NULL outside a handler, on any other task, for a second path of the same
  * request, or when PENDING could not be queued: answer by returning the
- * result then, as without deferring.
+ * result then, as without deferring. Once one path of a request deferred,
+ * a later path's success is not answered separately (its failure is); the
+ * deferred answer is the request's.
+ *
+ * espos_sk_put_respond() keeps the deferred answer's slot until the answer
+ * is queued, so a worker may retry after ESP_ERR_NO_MEM before freeing the
+ * id.
  */
 char *espos_sk_put_defer(void);
 
