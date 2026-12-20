@@ -71,6 +71,21 @@ void test("the development mock still writes", async () => {
   }
 });
 
+void test("a document with a U+0000 is malformed, as on the device", async () => {
+  const mock = createMock({ schema });
+  try {
+    for (const body of ['{"wifi":{"hostname":"a\\u0000b"}}', '{"wifi":{"host\\u0000name":"ab"}}']) {
+      const r = await mock.handle({ method: "PUT", path: "/config", headers: json, body });
+      assert.equal(r.status, 400, body);
+      assert.equal((JSON.parse(r.body) as { message: string }).message, "malformed JSON");
+    }
+    const cfg = await mock.handle({ method: "GET", path: "/config?ns=wifi", headers: {}, body: "" });
+    assert.notEqual((JSON.parse(cfg.body) as { wifi: { hostname: string } }).wifi.hostname, "a\u0000b");
+  } finally {
+    mock.close();
+  }
+});
+
 void test("a write with _expect goes through only while the precondition holds", async () => {
   const mock = createMock({ schema });
   try {

@@ -709,6 +709,13 @@ export function createMock(opts: MockOptions): Mock {
     if (r === "/config" && m === "PUT") {
       const bad = needJson(h); if (bad) return bad;
       let doc: Json; try { doc = JSON.parse(req.body) as Json; } catch { return err(400, "validation", "malformed JSON", { path: "" }); }
+      // The device keeps C strings and refuses a U+0000 anywhere in the
+      // document, in a key too, as malformed rather than truncate it.
+      const hasNul = (x: unknown): boolean =>
+        typeof x === "string" ? x.includes("\0")
+        : Array.isArray(x) ? x.some(hasNul)
+        : !!x && typeof x === "object" && Object.entries(x).some(([k, v]) => k.includes("\0") || hasNul(v));
+      if (hasNul(doc)) return err(400, "validation", "malformed JSON", { path: "" });
       if (!doc || typeof doc !== "object" || Array.isArray(doc)) return err(400, "validation", "expected object of namespaces", { path: "" });
       // ?mode=fit skips what does not fit and lists it; ?dry_run=1 writes
       // nothing. The device's semantics, its 64-entry cap included.
