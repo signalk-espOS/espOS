@@ -25,6 +25,7 @@
 #include "freertos/task.h"
 
 #include "espos_net.h"
+#include "espos_ota_manifest.h"
 #include "ota_port.h"
 
 static const char *TAG = "espos_ota";
@@ -146,7 +147,7 @@ static bool unverifiable_https(const char *url, bool allow_insecure)
 }
 
 esp_err_t espos_ota_port_install(const char *url, bool allow_insecure, const char *expect_project,
-                                 espos_ota_progress_cb_t cb, void *arg, char *err_text, size_t err_size)
+                                 const char *expect_version, espos_ota_progress_cb_t cb, void *arg, char *err_text, size_t err_size)
 {
     if (unverifiable_https(url, allow_insecure)) {
         snprintf(err_text, err_size,
@@ -176,6 +177,11 @@ esp_err_t espos_ota_port_install(const char *url, bool allow_insecure, const cha
         snprintf(err_text, err_size, "image is '%s', this device runs '%s'", desc.project_name, expect_project);
         esp_https_ota_abort(h);
         return ESP_ERR_INVALID_ARG;
+    }
+    if (expect_version && *expect_version && espos_ota_version_cmp(desc.version, expect_version) != 0) {
+        snprintf(err_text, err_size, "image is version %s, not the confirmed %s", desc.version, expect_version);
+        esp_https_ota_abort(h);
+        return ESP_ERR_INVALID_VERSION;
     }
     ESP_LOGI(TAG, "downloading %s %s (%s)", desc.project_name, desc.version, url);
     int total = esp_https_ota_get_image_size(h);

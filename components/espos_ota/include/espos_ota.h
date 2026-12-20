@@ -53,7 +53,8 @@ esp_err_t espos_ota_install_available(void);
 /** Install the build found by the last check only while it is still this
  * version at this URL: what a user confirmed, which a check landing before
  * the install runs could replace. ESP_ERR_INVALID_VERSION if it differs now;
- * if it changes before the install starts, the install fails instead. */
+ * if it changes before the install starts, the install fails instead, as it
+ * does when the image itself carries another version. */
 esp_err_t espos_ota_install_expected(const char *version, const char *url);
 /** Confirm the running image (cancels a pending rollback). */
 esp_err_t espos_ota_confirm(void);

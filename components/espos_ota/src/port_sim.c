@@ -21,6 +21,7 @@
 #include "esp_http_client.h"
 #include "esp_log.h"
 
+#include "espos_ota_manifest.h"
 #include "ota_port.h"
 
 static const char *TAG = "espos_ota";
@@ -93,7 +94,7 @@ esp_err_t espos_ota_port_key_fp(char out[17])
 }
 
 esp_err_t espos_ota_port_install(const char *url, bool allow_insecure, const char *expect_project,
-                                 espos_ota_progress_cb_t cb, void *arg, char *err_text, size_t err_size)
+                                 const char *expect_version, espos_ota_progress_cb_t cb, void *arg, char *err_text, size_t err_size)
 {
     (void)allow_insecure;
     esp_http_client_config_t hc = { .url = url, .timeout_ms = 10000, .buffer_size = 2048 };
@@ -145,6 +146,12 @@ esp_err_t espos_ota_port_install(const char *url, bool allow_insecure, const cha
                 esp_http_client_close(c);
                 esp_http_client_cleanup(c);
                 return ESP_ERR_INVALID_ARG;
+            }
+            if (expect_version && *expect_version && espos_ota_version_cmp(ver, expect_version) != 0) {
+                snprintf(err_text, err_size, "image is version %s, not the confirmed %s", ver, expect_version);
+                esp_http_client_close(c);
+                esp_http_client_cleanup(c);
+                return ESP_ERR_INVALID_VERSION;
             }
             if (strstr(buf, "BADSIG")) {
                 /* consume the rest, then fail like esp_https_ota_finish would */

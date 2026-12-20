@@ -1044,9 +1044,13 @@ the version and URL of the available build, it
 installs that build only while it is still the available one: `409 changed`
 if a check has picked another since, and a check landing before the install
 starts fails it ("the available build changed after it was confirmed")
-rather than installing the new pick. The OTA page sends what it showed. It
-binds the manifest entry, not the bytes at its URL: an image signature check
-(`docs/ota.md`) is what vouches for those. `url` and `expect` together are
+rather than installing the new pick. The OTA page sends what it showed. The
+image's own version must be the confirmed one too, since a publisher may
+serve every release from one URL: the install fails ("image is version …,
+not the confirmed …") before anything is written. A safeboot device hands
+the recovery only the URL, so there the recovery does not repeat that
+check. The signature check (`docs/ota.md`) is what vouches for the bytes
+themselves. `url` and `expect` together are
 `400 validation`. Firmware before espOS 0.44 ignores `expect` and installs
 whatever is available; firmware that honours it says so with
 `available.expect: true` in the status, which the OTA page requires before it

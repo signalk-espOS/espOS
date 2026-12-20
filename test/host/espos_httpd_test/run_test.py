@@ -2095,6 +2095,21 @@ class OtaTests(unittest.TestCase):
         self.assertEqual((st, js["error"]), (400, "validation"))   # two selectors: neither wins
         self.assertEqual(self.ota()["state"], "available")   # nothing started
 
+    def test_03c_install_refuses_an_image_of_another_version(self):
+        # The publisher serves a new release from the same URL after the check:
+        # the manifest entry still matches, the image does not.
+        url = self.fw.base + "/fw/espos-0.7.0.bin"
+        self.fw.image("/fw/espos-0.7.0.bin", version="0.7.1")
+        try:
+            st, _, _, js = req("POST", "/api/v1/ota", {"expect": {"version": "0.7.0", "url": url}})
+            self.assertEqual(st, 202, js)
+            js = wait_for(lambda: (lambda o: o if o["state"] == "failed" else None)(self.ota()), timeout=15)
+            self.assertIsNotNone(js, self.ota())
+            self.assertIn("image is version 0.7.1, not the confirmed 0.7.0", js["last_error"])
+            self.assertNotIn("installed", "".join(self.h.log[-20:]))
+        finally:
+            self.fw.image("/fw/espos-0.7.0.bin", version="0.7.0")
+
     def test_04_install_available_downloads_with_progress(self):
         # what the OTA page sends: the build it showed
         st, _, _, js = req("POST", "/api/v1/ota", {"expect": {"version": "0.7.0", "url": self.fw.base + "/fw/espos-0.7.0.bin"}})

@@ -743,7 +743,10 @@ static void post_update_event(int32_t id)
              id == ESPOS_EVENT_UPDATE_STARTED ? "UPDATE_STARTED" : "UPDATE_FINISHED");
 }
 
-static void do_install(const char *url)
+/* expect_version: the version the user confirmed, checked against the image
+ * itself (NULL for none). A safeboot hand-off carries only the URL, so there
+ * the recovery installs whatever the URL serves, as before. */
+static void do_install(const char *url, const char *expect_version)
 {
     bool insecure;
     espos_ota_port_info_t info;
@@ -820,7 +823,7 @@ static void do_install(const char *url)
     char err_text[96] = "";
     post_update_event(ESPOS_EVENT_UPDATE_STARTED);
     espos_ota_quiesce_hook();
-    esp_err_t err = espos_ota_port_install(url, insecure, project, progress_cb, NULL, err_text, sizeof(err_text));
+    esp_err_t err = espos_ota_port_install(url, insecure, project, expect_version, progress_cb, NULL, err_text, sizeof(err_text));
     espos_ota_resume_hook();
     post_update_event(ESPOS_EVENT_UPDATE_FINISHED);
     if (err != ESP_OK) {
@@ -1029,7 +1032,7 @@ static void tick_recovery(void)
         snprintf(url, sizeof(url), "%s", s.job.url);
         ESP_LOGW(TAG, "recovery: installing %s (attempt %u of %u)", url, (unsigned)s.job.tries + 1,
                  (unsigned)ESPOS_OTA_HANDOFF_TRIES);
-        do_install(url);
+        do_install(url, NULL);
     } else if (a == ESPOS_OTA_RCV_BOOT_APP) {
         if (!claim_restart()) {
             return;   /* the job stays, and so does the decision, for a later tick */
@@ -1080,7 +1083,7 @@ static void ota_task(void *arg)
             }
             switch (c.cmd) {
             case CMD_CHECK: do_check(); break;
-            case CMD_INSTALL_URL: do_install(c.url); break;
+            case CMD_INSTALL_URL: do_install(c.url, NULL); break;
             case CMD_INSTALL_AVAIL: {
                 char url[ESPOS_OTA_URL_MAX];
                 lock();
@@ -1093,7 +1096,7 @@ static void ota_task(void *arg)
                 } else if (!same) {
                     set_state(ESPOS_OTA_FAILED, "the available build changed after it was confirmed");
                 } else {
-                    do_install(url);
+                    do_install(url, c.url[0] ? c.version : NULL);
                 }
                 break;
             }
