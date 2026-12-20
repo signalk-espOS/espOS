@@ -453,7 +453,8 @@ An answer that finds the queue full (that 503, a 400 for a malformed
 request, an `espos_sk_put_respond()`) is kept and sent once there is room,
 in the order the answers were given. Up to four wait at a time, each for
 about 65 s; past that an answer is dropped and logged, and the client times
-out. Slots held for answers come on top of the 16 the queue has for
+out. The one exception is a synchronous handler's answer when all four are
+taken and no memory is left to build it: that one is dropped at once. Slots held for answers come on top of the 16 the queue has for
 everything else, so they never cost `espos_sk_put()` or
 `espos_sk_send_raw()` room.
 
