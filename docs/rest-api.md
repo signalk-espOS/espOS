@@ -1052,7 +1052,9 @@ ignored there: `0.7.0+2` is not `0.7.0+1`. An empty `version` is `400`. A safebo
 the image's version before it hands the install to the recovery, and hands
 the confirmed version over, so the recovery checks it again; a recovery
 flashed before espOS 0.45 skips that second check (the recovery is only
-ever updated over USB). The signature check (`docs/ota.md`) is what vouches for the bytes
+ever updated over USB), so if the file behind the URL changes after the
+app's check, such a recovery installs the other signed version and the
+mismatch is not caught before writing. The signature check (`docs/ota.md`) is what vouches for the bytes
 themselves. `url` and `expect` together are
 `400 validation`. Firmware before espOS 0.45 ignores `expect` and installs
 whatever is available; firmware that honours it says so with

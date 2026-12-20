@@ -247,6 +247,17 @@ esp_err_t espos_ota_port_install(const char *url, bool allow_insecure, const cha
 esp_err_t espos_ota_port_peek_version(const char *url, bool allow_insecure, char version[32], char *err_text,
                                       size_t err_size)
 {
+#if CONFIG_SECURE_SIGNED_ON_UPDATE && CONFIG_ESP_TLS_SKIP_SERVER_CERT_VERIFY
+    /* The recovery fetches a handed-over https job unverified when it has no
+     * bundle, as the signature decides what it writes; reading the version
+     * the same way keeps such a job possible from an app without one. A
+     * forged answer here gains nothing: the recovery checks the signature,
+     * and one from 0.45 on the version again. esp-tls connects unverified
+     * only in a build that allows it, as the recovery's does. */
+    if (unverifiable_https(url, allow_insecure)) {
+        allow_insecure = true;
+    }
+#endif
     if (unverifiable_https(url, allow_insecure)) {
         snprintf(err_text, err_size,
                  "https needs a certificate bundle this firmware was built without "

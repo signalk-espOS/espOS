@@ -266,15 +266,24 @@ __attribute__((weak)) esp_err_t espos_ota_server_url_hook(const char *path, char
  * so such a rollback lands in the recovery, which boots the app again once it
  * is online itself. Cleared when the app confirms. */
 #define HANDOFF_OFFLINE "offl"   /* espos_ota_offline_mark_t: 1 + the times the recovery booted it again */
-/* The version the user confirmed for the job at this URL. A key of its own,
- * so the job record keeps the format every recovery reads; one from before
- * this key installs the job without the check. */
+/* The version the user confirmed for the job. A key of its own, so the job
+ * record keeps the format every recovery reads; a job without one (from an
+ * app before this key) installs without the check. It holds a copy of the job
+ * it belongs to, so one left behind (a recovery before this key deletes only
+ * the job) never attaches to a later job, even at the same URL. */
 #define HANDOFF_EXPECT "expect"
 
 typedef struct {
     char version[ESPOS_OTA_VERSION_MAX];
-    char url[ESPOS_OTA_URL_MAX];
+    espos_ota_handoff_t job;    /* as handed over; tries is not compared */
 } handoff_expect_t;
+
+static bool job_same(const espos_ota_handoff_t *a, const espos_ota_handoff_t *b)
+{
+    return a->version == b->version && a->allow_insecure == b->allow_insecure &&
+           strcmp(a->project, b->project) == 0 && strcmp(a->build, b->build) == 0 &&
+           strcmp(a->from, b->from) == 0 && strcmp(a->url, b->url) == 0;
+}
 
 /* expect NULL erases the key. */
 static esp_err_t handoff_expect_store(const handoff_expect_t *expect)
@@ -295,35 +304,56 @@ static esp_err_t handoff_expect_store(const handoff_expect_t *expect)
     return err;
 }
 
-/* The confirmed version for the job at url, into out; false if none. */
-static bool handoff_expect_load(const char *url, char out[ESPOS_OTA_VERSION_MAX])
+/* The confirmed version for job, into out. ESP_ERR_NOT_FOUND when the job has
+ * none (or the stored one belongs to another job); any other error means it
+ * may have one that cannot be read, and must not install unchecked. */
+static esp_err_t handoff_expect_load(const espos_ota_handoff_t *job, char out[ESPOS_OTA_VERSION_MAX])
 {
     handoff_expect_t e;
     size_t len = sizeof(e);
     nvs_handle_t h;
-    if (nvs_open(HANDOFF_NS, NVS_READONLY, &h) != ESP_OK) {
-        return false;
+    esp_err_t err = nvs_open(HANDOFF_NS, NVS_READONLY, &h);
+    if (err == ESP_OK) {
+        err = nvs_get_blob(h, HANDOFF_EXPECT, &e, &len);
+        nvs_close(h);
     }
-    esp_err_t err = nvs_get_blob(h, HANDOFF_EXPECT, &e, &len);
-    nvs_close(h);
-    if (err != ESP_OK || len != sizeof(e) || !memchr(e.version, '\0', sizeof(e.version)) || !e.version[0] ||
-        !memchr(e.url, '\0', sizeof(e.url)) || strcmp(e.url, url) != 0) {
-        return false;
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    if (err != ESP_OK) {
+        return err;
+    }
+    if (len != sizeof(e) || !memchr(e.version, '\0', sizeof(e.version)) || !e.version[0] ||
+        !espos_ota_handoff_valid(&e.job)) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    if (!job_same(&e.job, job)) {
+        return ESP_ERR_NOT_FOUND;
     }
     memcpy(out, e.version, sizeof(e.version));
-    return true;
+    return ESP_OK;
+}
+
+/* ESP_ERR_NOT_FOUND only when there is no job record at all: one that cannot
+ * be read or is not valid is an error, not proof the job is gone. */
+static esp_err_t handoff_read(espos_ota_handoff_t *out)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(HANDOFF_NS, NVS_READONLY, &h);
+    if (err == ESP_OK) {
+        size_t len = sizeof(*out);
+        err = nvs_get_blob(h, HANDOFF_JOB, out, &len);
+        nvs_close(h);
+        if (err == ESP_OK && (len != sizeof(*out) || !espos_ota_handoff_valid(out))) {
+            err = ESP_ERR_INVALID_VERSION;
+        }
+    }
+    return err == ESP_ERR_NVS_NOT_FOUND ? ESP_ERR_NOT_FOUND : err;
 }
 
 static bool handoff_load(espos_ota_handoff_t *out)
 {
-    nvs_handle_t h;
-    if (nvs_open(HANDOFF_NS, NVS_READONLY, &h) != ESP_OK) {
-        return false;
-    }
-    size_t len = sizeof(*out);
-    esp_err_t err = nvs_get_blob(h, HANDOFF_JOB, out, &len);
-    nvs_close(h);
-    return err == ESP_OK && len == sizeof(*out) && espos_ota_handoff_valid(out);
+    return handoff_read(out) == ESP_OK;
 }
 
 static esp_err_t handoff_store(const espos_ota_handoff_t *job)
@@ -344,13 +374,15 @@ static esp_err_t handoff_store(const espos_ota_handoff_t *job)
     return err;
 }
 
-/* Clearing the job clears its confirmed version too: a later job at the same
- * URL, from an app that writes no expectation, must not inherit it. */
+/* The confirmed version goes only once the job has: a job that survives must
+ * still be checked against it. */
 static esp_err_t handoff_clear(void)
 {
     esp_err_t err = handoff_store(NULL);
-    esp_err_t e2 = handoff_expect_store(NULL);
-    return err != ESP_OK ? err : e2;
+    if (err != ESP_OK) {
+        return err;
+    }
+    return handoff_expect_store(NULL);
 }
 
 /* The app records its project so a recovery that has no job (the app fell
@@ -544,7 +576,12 @@ static void safeboot_init(void)
          * maybe months later. */
         bool back = take_back_mark();
         espos_ota_handoff_t stale;
-        if (handoff_load(&stale)) {
+        esp_err_t jerr = handoff_read(&stale);
+        if (jerr == ESP_ERR_NOT_FOUND) {
+            /* One a job write failed after, or an older recovery left when it
+             * deleted only its job. */
+            (void)handoff_expect_store(NULL);
+        } else if (jerr == ESP_OK) {
             (void)handoff_clear();
             if (back && stale.tries == 0) {
                 /* The recovery booted back without trying it, so it could not
@@ -643,7 +680,7 @@ static void hand_off(const char *url, const char *project, bool insecure, const 
     handoff_expect_t ex = { 0 };
     if (expect_version) {
         snprintf(ex.version, sizeof(ex.version), "%s", expect_version);
-        snprintf(ex.url, sizeof(ex.url), "%s", url);
+        ex.job = job;
     }
     err = handoff_expect_store(expect_version ? &ex : NULL);
     if (err == ESP_OK) {
@@ -865,11 +902,15 @@ static void do_install(const char *url, const char *expect_version, bool job_ret
     /* The recovery installs the handed-over job with the app's settings, which
      * may differ from the ones it reads itself. */
     char job_expect[ESPOS_OTA_VERSION_MAX];
+    esp_err_t expect_err = ESP_ERR_NOT_FOUND;
     bool from_job = s.layout == ESPOS_OTA_LAYOUT_RECOVERY && s.have_job && strcmp(url, s.job.url) == 0;
     if (from_job) {
         insecure = s.job.allow_insecure;
-        if (job_retry && handoff_expect_load(url, job_expect)) {
-            expect_version = job_expect;
+        if (job_retry) {
+            expect_err = handoff_expect_load(&s.job, job_expect);
+            if (expect_err == ESP_OK) {
+                expect_version = job_expect;
+            }
         }
 #if !CONFIG_MBEDTLS_CERTIFICATE_BUNDLE && CONFIG_SECURE_SIGNED_ON_UPDATE
         /* The recovery is built without a CA bundle to leave room for the app
@@ -906,6 +947,17 @@ static void do_install(const char *url, const char *expect_version, bool job_ret
         lock();
         s.job = job;
         unlock();
+        if (expect_err != ESP_OK && expect_err != ESP_ERR_NOT_FOUND) {
+            /* Charged as an attempt, so an NVS that stays unreadable ends in
+             * the app booting back rather than in retries without end. */
+            char e[96];
+            snprintf(e, sizeof(e), "recovery: cannot read the confirmed version (%s)", esp_err_to_name(expect_err));
+            lock();
+            s.next_try_at = espos_ota_port_uptime_s() + espos_ota_handoff_backoff_s(job.tries);
+            unlock();
+            set_state(ESPOS_OTA_FAILED, e);
+            return;
+        }
     }
     char err_text[96] = "";
     post_update_event(ESPOS_EVENT_UPDATE_STARTED);

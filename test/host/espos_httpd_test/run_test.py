@@ -1992,6 +1992,10 @@ class FirmwareServer:
                 body = srv.files.get(self.path)
                 if body is None:
                     self.send_response(404); self.send_header("Content-Length", "0"); self.end_headers(); return
+                # Swapped before this answer goes out: the next GET may come
+                # as soon as the client has read the first bytes.
+                if self.path in srv.after_get:
+                    srv.files[self.path] = srv.after_get.pop(self.path)
                 self.send_response(200)
                 self.send_header("Content-Type", "application/octet-stream")
                 self.send_header("Content-Length", str(len(body)))
@@ -2000,8 +2004,6 @@ class FirmwareServer:
                     self.wfile.write(body)
                 except (BrokenPipeError, ConnectionResetError):
                     pass            # the device aborts rejected images mid-download
-                if self.path in srv.after_get:
-                    srv.files[self.path] = srv.after_get.pop(self.path)
 
         self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
         self.port = self.httpd.server_address[1]

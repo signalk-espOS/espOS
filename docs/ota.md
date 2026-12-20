@@ -125,10 +125,18 @@ and a small recovery app in the `factory` slot (1344 KB), the idea of
    key of its own beside the record, so the record keeps its format. A
    recovery from espOS 0.45 on refuses an image of another version when it
    retries the job. The app reads the image's version from its first bytes
-   before it hands over, so an older recovery, which installs what the URL
-   serves, is open only to a change in the seconds until it downloads. An
-   install asked for by hand in the recovery is not held to the job's
-   version.
+   before it hands over, but an older recovery installs whatever the URL
+   serves when it downloads, on its first attempt or on any retry after
+   one failed, so a file replaced behind the URL until then still
+   installs. Only a recovery flashed over USB from espOS 0.45 on holds
+   those attempts to the confirmed version. An install asked for by hand
+   in the recovery is not held to the job's version. The app reads the
+   version over https the way the recovery fetches the image: unverified
+   when it has no certificate bundle, updates are signed and the build
+   allows esp-tls to skip the server check
+   (`CONFIG_ESP_TLS_SKIP_SERVER_CERT_VERIFY`, set in the recovery's own
+   build). An app without either needs `ota.allow_insecure` or an http
+   URL for such an install.
 
 The price is the second app. A failed update leaves the device in the
 recovery, reachable and waiting for the next install, but without its app
