@@ -261,15 +261,21 @@ esp_err_t espos_sk_unsubscribe(int handle);
 /**
  * PUT a value (JSON text) to a vessels.self path over the stream. cb (may
  * be NULL) gets the server's response — state COMPLETED/FAILED with
- * statusCode — or state "TIMEOUT" after 10 s. Queued if the stream is
+ * statusCode — or state "TIMEOUT" after 10 s without an answer. A PENDING
+ * answer (the device behind the path is still at work) is passed on and
+ * extends the wait to about 65 s from then, as signalk-server itself waits
+ * 60 s for that device. Queued if the stream is
  * momentarily busy; ESP_ERR_INVALID_STATE when not connected, ESP_ERR_NO_MEM
- * when 8 requests are already in flight.
+ * when 8 requests are already in flight or the stream's queue of 16 frames
+ * is full. Slots held for answers to PUTs from the server come on top of
+ * those 16.
  */
 typedef void (*espos_sk_put_cb_t)(const char *request_id, const char *state, int status_code, const char *message, void *arg);
 esp_err_t espos_sk_put(const char *path, const char *value_json, espos_sk_put_cb_t cb, void *arg);
 
 /** Send an arbitrary text frame on the stream (e.g. an inbound delta the
- * server should ingest as-is). ESP_ERR_INVALID_STATE when not connected. */
+ * server should ingest as-is). ESP_ERR_INVALID_STATE when not connected,
+ * ESP_ERR_NO_MEM when the queue of 16 frames is full (as for espos_sk_put). */
 esp_err_t espos_sk_send_raw(const char *json);
 
 /* -------------------------------------------------- inbound PUT (control) */
@@ -289,8 +295,9 @@ esp_err_t espos_sk_send_raw(const char *json);
  *   ESP_OK              applied -- answered COMPLETED 200,
  *   ESP_ERR_INVALID_ARG the value made no sense -- COMPLETED 400,
  *   anything else       COMPLETED 502.
- * Answer later instead by returning ESPOS_SK_PUT_PENDING and calling
- * espos_sk_put_respond() when the work is done; the server waits 60 s.
+ * Answer later instead with espos_sk_put_defer(), returning
+ * ESPOS_SK_PUT_PENDING, and calling espos_sk_put_complete() with its token
+ * when the work is done; the server waits 60 s.
  *
  * cb runs on the stream task: copy what you need, do not block, and do not
  * call back into espos_sk_* calls that wait on the stream. Publishing the
@@ -306,16 +313,108 @@ esp_err_t espos_sk_send_raw(const char *json);
  */
 typedef esp_err_t (*espos_sk_put_handler_t)(const char *path, const char *value_json, void *arg);
 
-/** Returned by a handler that will answer later via espos_sk_put_respond(). */
+/** Returned by a handler that called espos_sk_put_defer() and will answer
+ * later via espos_sk_put_complete(); without the defer it is answered 502. */
 #define ESPOS_SK_PUT_PENDING 1
+
+/** One deferred PUT answer, from espos_sk_put_defer(); 0 is none. */
+typedef uint32_t espos_sk_put_token_t;
+
+/**
+ * Defer the answer to the PUT whose handler is running: sends PENDING now
+ * and returns a token for the task that does the work to pass to
+ * espos_sk_put_complete(). The handler then returns ESPOS_SK_PUT_PENDING.
+ * Because PENDING is queued before the work is handed on, the final answer
+ * can never arrive ahead of it. Calling it again in the same handler
+ * returns the same token.
+ *
+ * A token stops the answer, not the work: a worker whose token is spent
+ * may still be acting on an older command, so serialize work on one
+ * actuator (one task, latest command wins) rather than relying on it.
+ * Just before the change itself, the worker can ask
+ * espos_sk_put_live(): false means the request was given up (another path
+ * failed, it expired, or the connection ended), and the change is better
+ * left undone, answered or not.
+ *
+ * On a duty-cycled device (espos_power) the flush before sleep waits for
+ * deferred answers only up to power.flush_ms, then sleeps anyway: work that
+ * takes longer needs a longer flush_ms, or no deferral.
+ *
+ * After a successful defer the handler must return ESPOS_SK_PUT_PENDING;
+ * any other result is logged and not sent, since the worker answers. An
+ * answer not given within about 65 s (counted from the stream's last
+ * tick before the defer) is given up (the server has stopped
+ * waiting), as is every one owed when the connection ends.
+ *
+ * 0 outside a handler, on any other task, when another path of the same
+ * request deferred or failed, or when PENDING could not be queued: answer
+ * by returning the result then, as without deferring.
+ *
+ * A request gets one answer, once every path in it has run: the first
+ * failure if a path failed (the deferred answer is then dropped), else the
+ * deferred answer, else 200. Paths run in order, so a worker that answered
+ * before a later path failed has acted, just as a handler that returned
+ * ESP_OK before it; the client sees the failure for the request as a whole.
+ * espos_sk_put_live() turns false the moment a later path fails.
+ */
+espos_sk_put_token_t espos_sk_put_defer(void);
+
+/**
+ * The final answer to a deferred PUT: COMPLETED with status_code (200 when
+ * the work is done) and an optional message (at most 63 bytes are kept,
+ * cut at a whole UTF-8 character). It goes out in the queue slot
+ * kept for it; if it cannot be queued at once, espOS tries again itself.
+ * ESP_ERR_NOT_FOUND when the request needs no answer any more: it was
+ * answered (a token is spent once its answer is queued), another path
+ * failed, it expired, or its connection is closing or ended.
+ * ESP_ERR_INVALID_STATE when
+ * this token was answered but that answer is still waiting to be queued.
+ * Any task.
+ */
+esp_err_t espos_sk_put_complete(espos_sk_put_token_t token, int status_code, const char *message);
+
+/**
+ * True while a deferred PUT still waits for its worker's answer: not
+ * answered yet, no other path of its request failed, its connection still
+ * up and not closing, and less than about 60 s since the defer (when the server stops
+ * waiting, a little before the answer itself expires). Any task. A check, not a lock: the request may be
+ * given up right after it returns true, so a worker still serializes the
+ * actuator itself.
+ */
+bool espos_sk_put_live(espos_sk_put_token_t token);
+
+/**
+ * Stop (false) or resume (true) taking PUTs from the server. While stopped,
+ * a PUT is answered 503 without reaching its handler; requests a handler
+ * already took, deferred ones included, are not affected (all paths of a
+ * request are taken or none), and espos_sk_flush() still waits for them.
+ * For a device about to sleep: espos_power stops PUTs before its flush, so
+ * none can start in the last moments before the device goes dark, and
+ * resumes them only if the platform refuses to sleep. A reconnect does not
+ * resume them; a boot does. Any task.
+ */
+void espos_sk_put_admit(bool admit);
 
 #define ESPOS_SK_MAX_PUT_HANDLERS 16
 esp_err_t espos_sk_put_handler_register(const char *path, espos_sk_put_handler_t cb, void *arg);
+/**
+ * Stop answering PUTs to path and tell the server it is no longer writable.
+ * Requests already deferred keep their tokens: the server still waits for
+ * their answers, so a worker may still complete them. Unregistering is
+ * therefore no barrier for the actuator. To hand the path to other code,
+ * first unregister, so no new PUT reaches the old handler (one already
+ * running on the stream task may still defer, so the handler itself must
+ * stop handing work over), then stop or drain the old worker, and only then
+ * give the actuator to the new owner. espos_sk_put_handler_register() over
+ * an existing path swaps handlers at once and skips the first step, so
+ * close the old handler's admission before replacing it.
+ */
 esp_err_t espos_sk_put_handler_unregister(const char *path);
 
 /**
- * Answer a PUT request. Only needed after a handler returned
- * ESPOS_SK_PUT_PENDING -- every other outcome is answered automatically.
+ * Answer a PUT request by its id, outside the deferral (which answers
+ * through espos_sk_put_complete()). Every handler outcome is answered
+ * automatically, so this is rarely needed.
  *
  * `state` is "COMPLETED" or "PENDING": signalk-server accepts nothing else
  * on this path (src/interfaces/ws.ts, isWsRequestReply) and silently drops
@@ -323,8 +422,11 @@ esp_err_t espos_sk_put_handler_unregister(const char *path);
  * 60 s later. A failure is COMPLETED with a 4xx/5xx statusCode, not a
  * "FAILED" state.
  *
+ * An answer that finds the outgoing queue full is kept and sent once there
+ * is room, after any answer kept before it (up to four, for about 65 s).
+ *
  * Thread-safe; may be called from any task. ESP_ERR_INVALID_STATE when the
- * stream is not connected.
+ * stream is not connected, ESP_ERR_NO_MEM when not even a kept answer fits.
  */
 esp_err_t espos_sk_put_respond(const char *request_id, const char *state, int status_code, const char *message);
 
@@ -335,11 +437,18 @@ esp_err_t espos_sk_put_respond(const char *request_id, const char *state, int st
  * the batch buffer when the radio goes down.
  *
  * Returns ESP_OK when nothing is left to send (a supportsPut withdrawal owed
- * by espos_sk_put_handler_unregister() included), ESP_ERR_TIMEOUT when the
+ * by espos_sk_put_handler_unregister(), queued control frames and every
+ * PUT answer already given to espos_sk_put_respond() or
+ * espos_sk_put_complete() included), ESP_ERR_TIMEOUT when the
  * deadline passed with data still pending, ESP_ERR_INVALID_STATE when the
  * stream is not connected (nothing can drain, so the caller should not
- * wait). Blocks the calling task; never call it from the stream task or a
- * subscription callback.
+ * wait) or dropped while waiting (what had not gone out by then may be
+ * lost), and ESP_FAIL when a PUT answer given meanwhile was dropped
+ * unsent: after waiting about 65 s for room or memory, or at once when a
+ * handler that answered synchronously found neither. A deferred PUT
+ * counts as pending until its answer went out or it expired, its
+ * worker's time included. Blocks the calling task; never call it from the
+ * stream task or a subscription callback.
  *
  * A message being written counts as pending until the write returns, so
  * ESP_OK means every message was handed to the socket. It does not mean the

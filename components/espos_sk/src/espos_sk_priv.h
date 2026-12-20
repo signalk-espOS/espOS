@@ -281,6 +281,12 @@ uint32_t espos_sk_inbound_put_gen(void);
 espos_sk_put_touch_t espos_sk_inbound_put_touched(const char *path, uint32_t since);
 /* True while a supportsPut withdrawal is owed to the server or being sent. */
 bool espos_sk_inbound_put_meta_owed(void);
+/* True while a control frame (a PUT answer, an outbound PUT, a raw send)
+ * waits in the queue, is kept for room, or is being written, or a deferred
+ * PUT still owes its answer. */
+bool espos_sk_inbound_frames_owed(void);
+/* How many PUT answers were given and then dropped unsent, ever. */
+uint32_t espos_sk_inbound_answers_lost(void);
 
 /* The declared-meta table and its reconciliation bookkeeping (sk_meta.c,
  * pure: sk_ws.c holds one under its lock, the host tests drive it). */
@@ -492,6 +498,7 @@ static inline espos_sk_ws_zero_t espos_sk_ws_zero_read(bool data_frame, bool con
 
 /* sk_inbound.c ↔ sk_ws.c */
 void espos_sk_inbound_set_connected(bool connected);
+void espos_sk_inbound_revoke(void); /* closing: no more answers taken; clears nothing */
 char *espos_sk_inbound_take_frame(void);            /* malloc'ed; NULL when nothing to send */
 bool espos_sk_inbound_handle_frame(const char *json, size_t len, char *err_out, size_t err_size); /* false = server error frame */
 
