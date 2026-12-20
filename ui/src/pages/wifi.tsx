@@ -94,6 +94,10 @@ export function WifiPage() {
   // As the firmware prints a pin: lower case, two digits an octet.
   // Read by the firmware's rule (wifi_bssid.c); it skips a slot whose pin it cannot read.
   const macKey = (b: string) => { const s = b.trim(); return /^[0-9a-f]{1,2}(:[0-9a-f]{1,2}){5}$/i.test(s) ? s.split(":").map((o) => o.padStart(2, "0")).join(":").toLowerCase() : ""; };
+  // The status names only the slot: a pin fixed since, by this page or another,
+  // is no longer what WiFi skipped, so the row shows only while the pin here
+  // is still one the firmware's rule cannot read.
+  const pinUnreadable = (b: string) => b.trim() !== "" && macKey(b) === "";
   // The status may still describe the entry a newer config row replaced: match all of it.
   const refusedOf = (n: { i: number; ssid: string; bssid: string }) =>
     (wifi?.refused ?? []).find((r) => r.slot === n.i && r.ssid === n.ssid && (r.bssid ?? "") === macKey(n.bssid));
@@ -210,7 +214,7 @@ export function WifiPage() {
                     <td>{n.ssid ? (n.psk ? "••••••••" : <span class="muted">open</span>) : ""}</td>
                     <td>{n.ssid && <ConfirmButton ask={`Forget ${n.ssid}?`} target={`${n.i}\u0000${n.bssid}\u0000${rev ?? ""}`} onConfirm={() => void save({ [`ssid${n.i}`]: null, [`psk${n.i}`]: null, [`bssid${n.i}`]: null }, `Forgot ${n.ssid}.`, slotExpect(n.i, n.ssid, n.bssid, rev), rev)}>Forget</ConfirmButton>}</td>
                   </tr>
-                  {n.ssid && wifi?.bad_pin?.includes(n.i) && (
+                  {n.ssid && wifi?.bad_pin?.includes(n.i) && pinUnreadable(n.bssid) && (
                     <tr>
                       <td />
                       <td colSpan={3}>

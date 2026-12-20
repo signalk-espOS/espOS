@@ -430,6 +430,13 @@ asked for while the station's own scan has the radio waits for it
 the attempt ends, which with someone on the setup network means before the
 next one.
 
+The driver's scan-done event does not say which scan it ends, so the device
+pairs events with scans in the order they started and writes off a scan
+whose event is overdue. If such an event comes after all, the next scan can
+be shown the overdue scan's networks (the 5 GHz check's, for one); its own
+result follows within its time and replaces them. A late result never
+completes a newer web scan, and a late empty one keeps the list shown.
+
 Two log lines show how far a phone got:
 
 ```
