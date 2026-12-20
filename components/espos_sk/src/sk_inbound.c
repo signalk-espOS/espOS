@@ -1364,6 +1364,11 @@ static void answer_frame(const char *request_id)
         } else {
             err = enqueue_answer_locked(frame, kept);
         }
+        if (err != ESP_OK && s.connected) {
+            /* The handler acted and its only answer is gone: a flush
+             * waiting on this stream must not report every answer sent. */
+            s.answers_lost++;
+        }
         unlock();
         if (err != ESP_OK) {
             free(frame);
