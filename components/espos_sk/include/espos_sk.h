@@ -336,6 +336,10 @@ typedef uint32_t espos_sk_put_token_t;
  * failed, it expired, or the connection ended), and the change is better
  * left undone, answered or not.
  *
+ * On a duty-cycled device (espos_power) the flush before sleep waits for
+ * deferred answers only up to power.flush_ms, then sleeps anyway: work that
+ * takes longer needs a longer flush_ms, or no deferral.
+ *
  * After a successful defer the handler must return ESPOS_SK_PUT_PENDING;
  * any other result is logged and not sent, since the worker answers. An
  * answer not given within about 65 s (counted from the stream's last

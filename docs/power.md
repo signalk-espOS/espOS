@@ -38,7 +38,10 @@ In a fixed order, because it cannot be taken back:
 
 1. `espos_sk_flush(power.flush_ms)` while the stream is still connected — a
    message still being written counts as pending ([signalk.md](signalk.md),
-   "Flushing before sleep");
+   "Flushing before sleep"), and so does a PUT whose handler deferred its
+   answer. The wait ends after `flush_ms` either way: a duty-cycled device
+   whose PUT work takes longer either raises `flush_ms` or does not defer,
+   or it sleeps with the change half made or unconfirmed;
 2. a short pause, because handed to the socket is not yet on the wire;
 3. the wake counter and this wake's duration into RTC memory;
 4. deep sleep with a timer wake after `power.interval_s`.
