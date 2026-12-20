@@ -738,7 +738,8 @@ counts only the networks WiFi tries, which skip empty and bad-pin slots), `refus
 it is a 64-digit key, `rev` the config revision taken before the refused password was read;
 a page offers the repair only where slot, SSID and pin still match its config, and sends
 `_expect` with that `rev` so a password changed since is not overwritten),
-`bad_pin: [slot…]` (the `ssidN` slots WiFi skips because their `bssidN` is no pin it can read),
+`bad_pin: [slot…]` (the `ssidN` slots whose `bssidN` is no pin; WiFi joins them without one),
+`pin_unread: [slot…]` (the `ssidN` slots whose `bssidN` failed to read; WiFi leaves them out until it can),
 `portal: {active, ssid, force, hold, ip?, clients?}`.
 
 `portal.force` ∈ `auto up down` is what `espos_wifi_portal_open()` last asked

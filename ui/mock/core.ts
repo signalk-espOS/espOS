@@ -245,13 +245,14 @@ export function createMock(opts: MockOptions): Mock {
     portal: { active: boolean; ssid: string; force: string; ip: string; clients: number; hold: boolean };
     refused: { ssid: string; slot: number; bssid: string; key: boolean; rev?: string }[];
     bad_pin: number[];
+    pin_unread: number[];
     ssid?: Scalar | undefined; network_index?: number; network_slot?: number | undefined; backoff_ms?: number;
     ip?: string; gateway?: string; netmask?: string; rssi?: number; channel?: number; bssid?: string;
   }
   const portalSsid = "espOS-" + profile.hostname.replace(/^espos-/, "");
   const wifi: WifiStatus = {
     state: "unconfigured", sta_enabled: true, hostname: profile.hostname, reason: { code: 0, text: "" },
-    connect_count: 0, disconnect_count: 0, attempt: 0, refused: [], bad_pin: [],
+    connect_count: 0, disconnect_count: 0, attempt: 0, refused: [], bad_pin: [], pin_unread: [],
     portal: { active: true, ssid: portalSsid, force: "auto", ip: "192.168.4.1", clients: 0, hold: false },
   };
   let wifiTimer: Timer | undefined;
@@ -267,14 +268,14 @@ export function createMock(opts: MockOptions): Mock {
   function wifiEval() {
     stop(wifiTimer);
     const c = cfg("wifi");
-    // As load_cfg: a slot whose pin cannot be read (wifi_bssid.c) is skipped
-    // and listed in bad_pin, so it cannot join another AP of that name.
+    // As load_cfg: a slot whose pin is no BSSID (wifi_bssid.c) joins without
+    // it, as before 0.45, and is listed in bad_pin so the pin gets fixed.
     const pinOk = (b: Scalar | undefined) => typeof b !== "string" || !/[^ \t\n\v\f\r]/.test(b) || readStoredPin(b) !== "";
     // A password of 1 to 7 characters is no valid WPA: the device skips the
     // slot before it reads the pin.
     const pskOk = (p: Scalar | undefined) => { const n = typeof p === "string" ? new TextEncoder().encode(p).length : 0; return n === 0 || n >= 8; };
     wifi.bad_pin = [0, 1, 2, 3].filter((i) => c[`ssid${i}`] && pskOk(c[`psk${i}`]) && !pinOk(c[`bssid${i}`]));
-    const slots = [0, 1, 2, 3].filter((i) => c[`ssid${i}`] && pinOk(c[`bssid${i}`]) && pskOk(c[`psk${i}`]));
+    const slots = [0, 1, 2, 3].filter((i) => c[`ssid${i}`] && pskOk(c[`psk${i}`]));
     const nets = slots.map((i) => c[`ssid${i}`]);
     if (!c["sta_enabled"]) {
       Object.assign(wifi, { state: "disabled", reason: { code: 1005, text: "station disabled by configuration" } });

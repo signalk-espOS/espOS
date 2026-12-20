@@ -116,6 +116,7 @@ export interface WifiStatus {
   refused?: { ssid: string; slot: number; bssid?: string; key: boolean; rev?: string }[];
   /** config slots WiFi skips because their BSSID pin cannot be read; absent before espOS 0.45 */
   bad_pin?: number[];
+  pin_unread?: number[];
   portal: {
     active: boolean;
     ssid: string;

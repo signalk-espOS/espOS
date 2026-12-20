@@ -227,12 +227,20 @@ export function WifiPage() {
                     <tr>
                       <td />
                       <td colSpan={3}>
-                        <Msg kind="warn" text={`The BSSID pin of ${n.ssid} is not a valid aa:bb:cc:dd:ee:ff, so WiFi skips this network. Enter the access point's BSSID:`} />
+                        <Msg kind="warn" text={`The BSSID pin of ${n.ssid} is not a valid aa:bb:cc:dd:ee:ff, so WiFi joins this network without it and may roam to another access point of that name. Enter the access point's BSSID:`} />
                         <form class="row" autocomplete="off" onSubmit={(e) => { e.preventDefault(); const pin = macKey(pinFix[draftKey(n)] ?? ""); if (pin) void savePin(n, pin, `Pin of ${n.ssid} saved; connecting…`); }}>
                           <input class="mono" placeholder="aa:bb:cc:dd:ee:ff" value={pinFix[draftKey(n)] ?? ""} disabled={savingFix.has(draftKey(n))} onInput={(e) => { const v = (e.target as HTMLInputElement).value; setPinFix((f) => ({ ...f, [draftKey(n)]: v })); }} />
                           <button class="primary" type="submit" disabled={!macKey(pinFix[draftKey(n)] ?? "") || savingFix.has(draftKey(n))}>Save pin</button>
-                          <ConfirmButton ask={`Join any access point named ${n.ssid}?`} target={`pin\u0000${draftKey(n)}\u0000${rev ?? ""}`} onConfirm={() => void savePin(n, null, `Pin of ${n.ssid} removed; connecting…`)}>Join without pin</ConfirmButton>
+                          <ConfirmButton ask={`Clear the pin of ${n.ssid}?`} target={`pin\u0000${draftKey(n)}\u0000${rev ?? ""}`} onConfirm={() => void savePin(n, null, `Pin of ${n.ssid} cleared.`)}>Clear pin</ConfirmButton>
                         </form>
+                      </td>
+                    </tr>
+                  )}
+                  {n.ssid && wifi?.pin_unread?.includes(n.i) && (
+                    <tr>
+                      <td />
+                      <td colSpan={3}>
+                        <Msg kind="warn" text={`The BSSID pin of ${n.ssid} could not be read, so WiFi leaves this network out until it can. The device log has the error.`} />
                       </td>
                     </tr>
                   )}

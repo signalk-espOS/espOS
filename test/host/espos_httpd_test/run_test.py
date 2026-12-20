@@ -1844,8 +1844,32 @@ class WifiTests(unittest.TestCase):
         self.assertEqual(js["connect_count"], 2)
 
 
-    def test_05_unreadable_pin_skips_the_slot_and_says_so(self):
-        # Tried unpinned, the slot could join another access point of that name.
+    def test_05_unreadable_pin_joins_unpinned_and_says_so(self):
+        # Releases before 0.45 joined such a slot without its pin; skipping it
+        # would cut a device off its only network on the update.
+        req("PUT", "/api/v1/config", {"wifi": {"sta_enabled": False}})
+        self.assertIsNotNone(wait_for(lambda: req("GET", "/api/v1/wifi/status")[3]["state"] == "disabled" or None))
+        req("PUT", "/api/v1/config", {"wifi": {"bssid0": "aa-bb-cc-dd-ee-ff", "sta_enabled": True}})
+        js = wait_for(lambda: (lambda r: r[3] if r[3]["state"] == "connected" else None)(req("GET", "/api/v1/wifi/status")))
+        self.assertIsNotNone(js, "a slot with an unreadable pin was not joined")
+        self.assertEqual((js["network_slot"], js["bad_pin"], js["pin_unread"]), (0, [0], []))
+        req("PUT", "/api/v1/config", {"wifi": {"bssid0": None}})
+        self.assertIsNotNone(wait_for(lambda: req("GET", "/api/v1/wifi/status")[3].get("bad_pin") == [] or None))
+        # A pin that fails to read may be good: the slot waits for a read
+        # rather than join unpinned, and the status says why.
+        req("POST", "/__harness/config/fail_key?pin")
+        try:
+            st, _, _, js = req("PUT", "/api/v1/config", {"wifi": {"backoff_max_s": 61}})   # any change reloads
+            self.assertEqual(st, 200, js)
+            js = wait_for(lambda: (lambda r: r[3] if r[3].get("pin_unread") == [0] else None)(req("GET", "/api/v1/wifi/status")))
+            self.assertIsNotNone(js, "an unread pin is not reported")
+            self.assertNotEqual(js.get("network_slot"), 0)
+        finally:
+            req("DELETE", "/__harness/config/fail_key?pin")
+        js = wait_for(lambda: (lambda r: r[3] if r[3].get("pin_unread") == [] and r[3]["state"] == "connected" else None)(
+            req("GET", "/api/v1/wifi/status")), timeout=25)
+        self.assertIsNotNone(js, "the slot was not taken back once its pin read")
+        req("PUT", "/api/v1/config", {"wifi": {"backoff_max_s": None}})
         st, _, _, js = req("PUT", "/api/v1/config", {"wifi": {"ssid2": "Boat", "psk2": "longenough", "bssid2": "aa-bb-cc-dd-ee-ff"}})
         self.assertEqual(st, 200)
         js = wait_for(lambda: (lambda r: r[3] if r[3].get("bad_pin") == [2] else None)(req("GET", "/api/v1/wifi/status")))

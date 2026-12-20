@@ -129,11 +129,14 @@ typedef struct {
      * entry in that slot does not offer it the repair. */
     char refused_bssid[ESPOS_WIFI_MAX_NETWORKS][18];
     uint8_t refused_count;
-    /* Config slots (bit N: ssidN) WiFi skips because their BSSID pin cannot
-     * be read: tried unpinned they could join another access point. */
+    /* Config slots (bit N: ssidN) whose BSSID pin is no BSSID: joined
+     * unpinned, as releases before 0.45 did. */
     uint8_t bad_pin_slots;
+    /* Config slots whose pin failed to read: left out until a read succeeds,
+     * since the pin may be good. */
+    uint8_t unread_pin_slots;
     /* The config slot (ssidN) of sm.net_index, -1 if none: the index counts
-     * only the networks WiFi tries, which skip empty and bad-pin slots. */
+     * only the networks WiFi tries, which skip empty slots and unread pins. */
     int8_t network_slot;
     /* The config revision (espos_config_revision()) taken before the
      * credentials the station tries were read, "" if none: a repair that

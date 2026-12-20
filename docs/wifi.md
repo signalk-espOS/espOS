@@ -112,19 +112,15 @@ order; empty slots are skipped.
   it allowed. A stored pin is read as releases before 0.45 read it, with
   `sscanf("%2x:…")`: a sign may take a digit's place and text after the
   sixth octet is ignored, so a pin saved then keeps working. The WiFi page
-  saves a pin it is given only in the plain form. A value that is no such pin
-  skips the slot, since trying it unpinned could join another
-  access point of that name. The status lists such slots in `bad_pin`, and
-  the WiFi page asks for the right pin there or offers to join without one;
-  an OTA image that skips a slot this way does not count as having no
-  network. Releases before 0.45 joined such a slot without its pin, so a
-  device whose only network carries a pin they could not read loses that
-  network on the update, and a new image that cannot confirm itself goes
-  back (to the old app, or on a safeboot board to the recovery). Before
-  updating such a device, correct or clear the pin:
-  `GET /api/v1/wifi/status` lists the affected slots in `bad_pin` from 0.45
-  on, and on older firmware `GET /api/v1/config?ns=wifi` shows the stored
-  `bssidN` values.
+  saves a pin it is given only in the plain form. A value that is no such
+  pin joins the slot without a pin, as releases before 0.45 did, so an
+  update never cuts a device off its network; without the pin, roaming may
+  take it to another access point of that name. The status lists such
+  slots in `bad_pin`, and the WiFi page asks for the right pin there or
+  offers to clear it. A pin the device fails to read (a storage error, not
+  a value) leaves its slot out until a read succeeds; the slot is listed in
+  `pin_unread` meanwhile, and an OTA image waiting on it does not count as
+  having no network.
 
 With a password set, the device refuses open and WEP networks. The minimum
 is WPA-PSK; WPA2 and WPA3-SAE/H2E are used when the access point offers
