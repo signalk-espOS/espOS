@@ -1157,19 +1157,21 @@ espos_sk_put_token_t espos_sk_put_defer(void)
 
 static void frame_fail(int code, const char *msg)
 {
+    /* Decided now, answered once every path ran: a worker asking
+     * espos_sk_put_live() meanwhile must already see it given up. One lock
+     * for both, so the request fails at a single instant: a worker that saw
+     * it live had its answer taken before the failure, never after. */
+    lock();
     if (!s_frame_fail_code) {
         s_frame_fail_code = code;
         snprintf(s_frame_fail_msg, sizeof(s_frame_fail_msg), "%s", msg);
-        /* Decided now, answered once every path ran: a worker asking
-         * espos_sk_put_live() meanwhile must already see it given up. */
-        lock();
         int k = owed_find_locked(s_frame_token);
         if (k >= 0 && !s.owed[k].fail_code) {
             s.owed[k].fail_code = code;
             copy_msg(s.owed[k].fail_msg, sizeof(s.owed[k].fail_msg), msg);
         }
-        unlock();
     }
+    unlock();
 }
 
 static bool dispatch_put(const espos_sk_update_t *u, void *arg)
