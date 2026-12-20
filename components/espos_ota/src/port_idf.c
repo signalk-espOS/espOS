@@ -261,14 +261,32 @@ esp_err_t espos_ota_port_peek_version(const char *url, bool allow_insecure, char
         snprintf(err_text, err_size, "no client");
         return ESP_ERR_NO_MEM;
     }
-    esp_err_t err = esp_http_client_open(c, 0);
-    if (err != ESP_OK) {
-        snprintf(err_text, err_size, "connect failed: %s", esp_err_to_name(err));
-        esp_http_client_cleanup(c);
-        return err;
+    /* Release assets are commonly served through a redirect (GitHub's to its
+     * CDN), which esp_https_ota follows for the install; open/fetch_headers
+     * alone do not. */
+    int status = 0;
+    for (int hop = 0;; hop++) {
+        esp_err_t err = esp_http_client_open(c, 0);
+        if (err != ESP_OK) {
+            snprintf(err_text, err_size, "connect failed: %s", esp_err_to_name(err));
+            esp_http_client_cleanup(c);
+            return err;
+        }
+        (void)esp_http_client_fetch_headers(c);
+        status = esp_http_client_get_status_code(c);
+        bool redirect = status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
+        if (!redirect || hop >= 5) {
+            break;
+        }
+        (void)esp_http_client_flush_response(c, NULL);
+        err = esp_http_client_set_redirection(c);
+        esp_http_client_close(c);
+        if (err != ESP_OK) {
+            snprintf(err_text, err_size, "redirect failed: %s", esp_err_to_name(err));
+            esp_http_client_cleanup(c);
+            return err;
+        }
     }
-    (void)esp_http_client_fetch_headers(c);
-    int status = esp_http_client_get_status_code(c);
     /* The app description sits right after the image and first segment
      * headers, as esp_https_ota_get_img_desc() reads it. */
     uint8_t buf[sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) + sizeof(esp_app_desc_t)];
