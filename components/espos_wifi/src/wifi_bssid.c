@@ -27,6 +27,37 @@ static const char *skip_blank(const char *s)
     return s;
 }
 
+/* One octet as sscanf's "%2x" read it in earlier releases, so a pin saved
+ * then still reads the same: blanks first, then at most two characters of an
+ * optional sign and hex digits, where "0x" alone reads as 0 and a minus
+ * wraps ("-1" is ff). */
+static bool read_octet(const char **sp, uint8_t *out)
+{
+    const char *s = skip_blank(*sp);
+    int width = 2;
+    bool neg = false;
+    if (*s == '+' || *s == '-') {
+        neg = *s == '-';
+        s++;
+        width--;
+    }
+    unsigned v = 0;
+    if (width == 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
+        s += 2;
+    } else {
+        int n = 0;
+        for (int d; n < width && (d = hex_digit(*s)) >= 0; n++, s++) {
+            v = v * 16 + (unsigned)d;
+        }
+        if (!n) {
+            return false;
+        }
+    }
+    *out = (uint8_t)(neg ? 0u - v : v);
+    *sp = s;
+    return true;
+}
+
 espos_wifi_bssid_parse_t espos_wifi_parse_bssid(const char *str, uint8_t out[6])
 {
     if (!str) {
@@ -41,18 +72,9 @@ espos_wifi_bssid_parse_t espos_wifi_parse_bssid(const char *str, uint8_t out[6])
         if (i && *str++ != ':') {
             return ESPOS_WIFI_BSSID_BAD;
         }
-        str = skip_blank(str); /* sscanf's %x did too: "aa: bb" was a pin */
-        int v = hex_digit(*str);
-        if (v < 0) {
+        if (!read_octet(&str, &b[i])) {
             return ESPOS_WIFI_BSSID_BAD;
         }
-        str++;
-        int d = hex_digit(*str);
-        if (d >= 0) {
-            v = v * 16 + d;
-            str++;
-        }
-        b[i] = (uint8_t)v;
     }
     /* Text after the sixth octet is ignored, as the sscanf() reading of
      * earlier releases did: a pin saved then ("aa:bb:cc:dd:ee:ff:00") keeps

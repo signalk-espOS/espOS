@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dirk Wahrheit
 // SPDX-License-Identifier: Apache-2.0
 import { useEffect, useRef, useState } from "preact/hooks";
-import { get, put, post, useStore, otaStore, otaFreshStore, fwLinksStore, fmtBytes, fmtDuration, errText, type OtaStatus, type ConfigDoc, type PutResult } from "../api";
+import { get, put, post, useStore, otaStore, otaFreshStore, currentLinkEpoch, fwLinksStore, fmtBytes, fmtDuration, errText, type OtaStatus, type ConfigDoc, type PutResult } from "../api";
 import { Badge, ConfirmButton, Row, LinksRow, Msg, hrefFor, navigate } from "../app";
 
 const STATE_KIND: Record<OtaStatus["state"], "ok" | "warn" | "bad" | "muted"> = {
@@ -28,7 +28,7 @@ export function OtaPage() {
     setCfg(c);
     setManifest({ manifest_url: (c["manifest_url"] as string) || "", channel: (c["channel"] as string) || "stable" });
   }, (e: unknown) => setMsg(errText(e)));
-  useEffect(() => { void load(); if (!otaStore.value) void get<OtaStatus>("/ota/status").then((d) => { otaStore.set(d); otaFreshStore.set(true); }, () => undefined); }, []);
+  useEffect(() => { void load(); if (!otaStore.value) { const epoch = currentLinkEpoch(); void get<OtaStatus>("/ota/status").then((d) => { if (currentLinkEpoch() !== epoch || otaStore.value) return; otaStore.set(d); otaFreshStore.set(true); }, () => undefined); } }, []);
 
   async function act(fn: () => Promise<unknown>, done: string, step = false) {
     setMsg(""); setOk("");

@@ -266,6 +266,53 @@ __attribute__((weak)) esp_err_t espos_ota_server_url_hook(const char *path, char
  * so such a rollback lands in the recovery, which boots the app again once it
  * is online itself. Cleared when the app confirms. */
 #define HANDOFF_OFFLINE "offl"   /* espos_ota_offline_mark_t: 1 + the times the recovery booted it again */
+/* The version the user confirmed for the job at this URL. A key of its own,
+ * so the job record keeps the format every recovery reads; one from before
+ * this key installs the job without the check. */
+#define HANDOFF_EXPECT "expect"
+
+typedef struct {
+    char version[ESPOS_OTA_VERSION_MAX];
+    char url[ESPOS_OTA_URL_MAX];
+} handoff_expect_t;
+
+/* expect NULL erases the key. */
+static esp_err_t handoff_expect_store(const handoff_expect_t *expect)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(HANDOFF_NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = expect ? nvs_set_blob(h, HANDOFF_EXPECT, expect, sizeof(*expect)) : nvs_erase_key(h, HANDOFF_EXPECT);
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        err = ESP_OK;
+    }
+    if (err == ESP_OK) {
+        err = nvs_commit(h);
+    }
+    nvs_close(h);
+    return err;
+}
+
+/* The confirmed version for the job at url, into out; false if none. */
+static bool handoff_expect_load(const char *url, char out[ESPOS_OTA_VERSION_MAX])
+{
+    handoff_expect_t e;
+    size_t len = sizeof(e);
+    nvs_handle_t h;
+    if (nvs_open(HANDOFF_NS, NVS_READONLY, &h) != ESP_OK) {
+        return false;
+    }
+    esp_err_t err = nvs_get_blob(h, HANDOFF_EXPECT, &e, &len);
+    nvs_close(h);
+    if (err != ESP_OK || len != sizeof(e) || !memchr(e.version, '\0', sizeof(e.version)) || !e.version[0] ||
+        !memchr(e.url, '\0', sizeof(e.url)) || strcmp(e.url, url) != 0) {
+        return false;
+    }
+    memcpy(out, e.version, sizeof(e.version));
+    return true;
+}
 
 static bool handoff_load(espos_ota_handoff_t *out)
 {
@@ -295,6 +342,15 @@ static esp_err_t handoff_store(const espos_ota_handoff_t *job)
     }
     nvs_close(h);
     return err;
+}
+
+/* Clearing the job clears its confirmed version too: a later job at the same
+ * URL, from an app that writes no expectation, must not inherit it. */
+static esp_err_t handoff_clear(void)
+{
+    esp_err_t err = handoff_store(NULL);
+    esp_err_t e2 = handoff_expect_store(NULL);
+    return err != ESP_OK ? err : e2;
 }
 
 /* The app records its project so a recovery that has no job (the app fell
@@ -398,17 +454,6 @@ static void remember_skip(const espos_ota_handoff_t *job)
     }
 }
 
-/* A hand-off for a build the user confirmed marks its version with a leading
- * '=': the recovery then refuses an image of another version. Marked inside
- * the string so a recovery from before the mark still reads the record; it
- * installs without the check. */
-#define HANDOFF_EXPECT '='
-
-static const char *handoff_build(const espos_ota_handoff_t *h)
-{
-    return h->build[0] == HANDOFF_EXPECT ? h->build + 1 : h->build;
-}
-
 /* By URL and version both: a manifest may serve every release from one URL
  * (".../latest/download/fw.bin"), and a later release there must install. */
 static bool is_skipped(const char *url, const char *version)
@@ -422,7 +467,7 @@ static bool is_skipped(const char *url, const char *version)
     esp_err_t err = nvs_get_blob(h, HANDOFF_SKIP, &skip, &len);
     nvs_close(h);
     return err == ESP_OK && len == sizeof(skip) && espos_ota_handoff_valid(&skip) && strcmp(skip.url, url) == 0 &&
-           strcmp(handoff_build(&skip), version) == 0;
+           strcmp(skip.build, version) == 0;
 }
 
 static uint8_t offline_rollbacks_get(void)
@@ -466,7 +511,7 @@ static void job_drop(void)
 {
     esp_err_t err = ESP_FAIL;
     for (int i = 0; i < 3 && err != ESP_OK; i++) {
-        err = handoff_store(NULL);
+        err = handoff_clear();
     }
     /* Without a job there is nothing to mark spent, and s.job is not one. */
     if (err != ESP_OK && s.have_job) {
@@ -500,7 +545,7 @@ static void safeboot_init(void)
         bool back = take_back_mark();
         espos_ota_handoff_t stale;
         if (handoff_load(&stale)) {
-            (void)handoff_store(NULL);
+            (void)handoff_clear();
             if (back && stale.tries == 0) {
                 /* The recovery booted back without trying it, so it could not
                  * read the record: it is older than this firmware, and is
@@ -572,19 +617,21 @@ static void hand_off(const char *url, const char *project, bool insecure, const 
     snprintf(job.project, sizeof(job.project), "%s", project);
     snprintf(job.url, sizeof(job.url), "%s", url);
     espos_ota_port_app_id(job.from);
-    if (expect_version) {
-        if (snprintf(job.build, sizeof(job.build), "%c%s", HANDOFF_EXPECT, expect_version) >= (int)sizeof(job.build)) {
-            set_state(ESPOS_OTA_FAILED, "the confirmed version is too long to hand to the recovery");
-            return;
-        }
-    } else {
-        lock();
-        if (s.have_avail && strcmp(s.avail.url, url) == 0) {
-            snprintf(job.build, sizeof(job.build), "%s", s.avail.version);
-        }
-        unlock();
+    lock();
+    if (s.have_avail && strcmp(s.avail.url, url) == 0) {
+        snprintf(job.build, sizeof(job.build), "%s", s.avail.version);
     }
-    err = handoff_store(&job);
+    unlock();
+    /* Before the job, which is what makes the recovery act. */
+    handoff_expect_t ex = { 0 };
+    if (expect_version) {
+        snprintf(ex.version, sizeof(ex.version), "%s", expect_version);
+        snprintf(ex.url, sizeof(ex.url), "%s", url);
+    }
+    err = handoff_expect_store(expect_version ? &ex : NULL);
+    if (err == ESP_OK) {
+        err = handoff_store(&job);
+    }
     if (err != ESP_OK) {
         char e[96];
         snprintf(e, sizeof(e), "cannot hand the update to the recovery: %s", esp_err_to_name(err));
@@ -596,7 +643,7 @@ static void hand_off(const char *url, const char *project, bool insecure, const 
     vTaskDelay(pdMS_TO_TICKS(1500));    /* let the status/SSE reach the client */
     err = espos_ota_port_boot_recovery();
     if (err != ESP_OK) {
-        (void)handoff_store(NULL);
+        (void)handoff_clear();
         char e[96];
         snprintf(e, sizeof(e), "cannot boot the recovery: %s", esp_err_to_name(err));
         set_state(ESPOS_OTA_FAILED, e);
@@ -762,8 +809,10 @@ static void post_update_event(int32_t id)
 }
 
 /* expect_version: the version the user confirmed, checked against the image
- * itself (NULL for none). A safeboot hand-off carries it to the recovery. */
-static void do_install(const char *url, const char *expect_version)
+ * itself (NULL for none). A safeboot hand-off carries it to the recovery,
+ * where job_retry marks the recovery's own attempt at the job: only that one
+ * takes the job's confirmed version, not an install asked for by hand. */
+static void do_install(const char *url, const char *expect_version, bool job_retry)
 {
     bool insecure;
     espos_ota_port_info_t info;
@@ -802,10 +851,7 @@ static void do_install(const char *url, const char *expect_version)
     bool from_job = s.layout == ESPOS_OTA_LAYOUT_RECOVERY && s.have_job && strcmp(url, s.job.url) == 0;
     if (from_job) {
         insecure = s.job.allow_insecure;
-        if (s.job.build[0] == HANDOFF_EXPECT) {
-            /* build is NUL-terminated (espos_ota_handoff_valid) and as long as job_expect */
-            memcpy(job_expect, s.job.build + 1, sizeof(job_expect) - 1);
-            job_expect[sizeof(job_expect) - 1] = '\0';
+        if (job_retry && handoff_expect_load(url, job_expect)) {
             expect_version = job_expect;
         }
 #if !CONFIG_MBEDTLS_CERTIFICATE_BUNDLE && CONFIG_SECURE_SIGNED_ON_UPDATE
@@ -1056,7 +1102,7 @@ static void tick_recovery(void)
         snprintf(url, sizeof(url), "%s", s.job.url);
         ESP_LOGW(TAG, "recovery: installing %s (attempt %u of %u)", url, (unsigned)s.job.tries + 1,
                  (unsigned)ESPOS_OTA_HANDOFF_TRIES);
-        do_install(url, NULL);
+        do_install(url, NULL, true);
     } else if (a == ESPOS_OTA_RCV_BOOT_APP) {
         if (!claim_restart()) {
             return;   /* the job stays, and so does the decision, for a later tick */
@@ -1107,7 +1153,7 @@ static void ota_task(void *arg)
             }
             switch (c.cmd) {
             case CMD_CHECK: do_check(); break;
-            case CMD_INSTALL_URL: do_install(c.url, NULL); break;
+            case CMD_INSTALL_URL: do_install(c.url, NULL, false); break;
             case CMD_INSTALL_AVAIL: {
                 char url[ESPOS_OTA_URL_MAX];
                 lock();
@@ -1120,7 +1166,7 @@ static void ota_task(void *arg)
                 } else if (!same) {
                     set_state(ESPOS_OTA_FAILED, "the available build changed after it was confirmed");
                 } else {
-                    do_install(url, c.url[0] ? c.version : NULL);
+                    do_install(url, c.url[0] ? c.version : NULL, false);
                 }
                 break;
             }

@@ -315,6 +315,10 @@ export const otaStore = new Store<OtaStatus>();
  *  the reconnect's snapshot, since a reboot (a rollback) may have changed
  *  what the device honours, available.expect included. */
 export const otaFreshStore = new Store<boolean>();
+/** Bumped whenever the link drops: an answer to a request sent before then
+ *  may describe the firmware that ran before a reboot. */
+let linkEpoch = 0;
+export const currentLinkEpoch = () => linkEpoch;
 export const bleStore = new Store<BleStatus>();
 /** The latest answer of skInBuild(); the shell's retries after boot update it,
  *  so the Status card follows the nav. Undefined until the first answer. */
@@ -448,6 +452,7 @@ export function connectEvents() {
   es.onopen = () => linkStore.set("open");
   es.onerror = () => {
     linkStore.set("lost");
+    linkEpoch++;
     otaFreshStore.set(false);
     // A dropped connection reconnects by itself (retry: 3000). A refused one
     // — 401 after the session expired or the device rebooted — does not: the

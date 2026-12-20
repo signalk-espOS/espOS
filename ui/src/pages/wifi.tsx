@@ -4,15 +4,12 @@ import { Fragment } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { ApiFailure, get, put, post, useStore, wifiStore, scanStore, linkStore, errText, type ScanDoc, type ConfigDoc, type PutResult, type WifiStatus } from "../api";
 import { Badge, ConfirmButton, Row, Msg, hrefFor, navigate } from "../app";
+import { readStoredPin } from "../pin";
 
 const SLOTS = [0, 1, 2, 3] as const;
 // 64 hex digits is the key itself, which WPA3 cannot use (espOS #430).
 const isKey = (psk: string) => /^[0-9a-fA-F]{64}$/.test(psk);
 const wpa3 = (auth: string | undefined) => auth === "wpa3" || auth === "wpa2/wpa3";
-
-// A blank as the firmware's isspace() in the C locale, then one or two hex digits.
-const PIN_OCTET = "[ \\t\\n\\v\\f\\r]*([0-9a-f]{1,2})";
-const PIN_RE = new RegExp(`^${Array(6).fill(PIN_OCTET).join(":")}`, "i");
 
 export function WifiPage() {
   const wifi = useStore(wifiStore);
@@ -54,7 +51,9 @@ export function WifiPage() {
   useEffect(() => {
     // The stream does not replay a result sent while it was down: ask for it.
     if (link === "open" && scanning) {
-      void get<ScanDoc>("/wifi/scan").then((d) => scanStore.set(d), (e: unknown) => { setScanning(false); setMsg(errText(e)); });
+      // A result the stream sends meanwhile is newer than this answer.
+      const before = scanStore.value;
+      void get<ScanDoc>("/wifi/scan").then((d) => { if (scanStore.value === before) scanStore.set(d); }, (e: unknown) => { setScanning(false); setMsg(errText(e)); });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [link]);
@@ -104,13 +103,9 @@ export function WifiPage() {
   // The status names only the slot: a pin fixed since, by this page or another,
   // is no longer what WiFi skipped, so the row shows only while the pin here
   // is still one the firmware's rule cannot read.
-  // A stored pin as the firmware reads it: blanks before each octet allowed and
-  // anything after the sixth ignored, as earlier releases did. A pin typed
-  // here goes through macKey and so is saved whole.
-  const pinKey = (b: string) => {
-    const o = PIN_RE.exec(b);
-    return o ? o.slice(1, 7).map((x) => x.padStart(2, "0")).join(":").toLowerCase() : "";
-  };
+  // A stored pin as the firmware reads it; one typed here goes through
+  // macKey and so is saved in the plain form.
+  const pinKey = readStoredPin;
   const pinUnreadable = (b: string) => asciiTrim(b) !== "" && pinKey(b) === "";
   // The status may still describe the entry a newer config row replaced: match all of it.
   const refusedOf = (n: { i: number; ssid: string; bssid: string }) =>

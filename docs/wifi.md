@@ -109,8 +109,10 @@ order; empty slots are skipped.
   reconnects from the top of the list.
 * `bssidN` (`aa:bb:cc:dd:ee:ff`) pins one access point and turns off roaming
   for that slot. Each octet takes one or two hex digits, with blanks before
-  it allowed, and text after the sixth is ignored, as releases before 0.44
-  read it, so a pin saved then keeps working. A value that is no such pin
+  it allowed. A stored pin is read as releases before 0.44 read it, with
+  `sscanf("%2x:…")`: a sign may take a digit's place and text after the
+  sixth octet is ignored, so a pin saved then keeps working. The WiFi page
+  saves a pin it is given only in the plain form. A value that is no such pin
   skips the slot, since trying it unpinned could join another
   access point of that name. The status lists such slots in `bad_pin`, and
   the WiFi page asks for the right pin there or offers to join without one;

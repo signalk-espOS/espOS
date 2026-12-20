@@ -2282,22 +2282,27 @@ class OtaSafebootTests(unittest.TestCase):
 
     def test_06_recovery_checks_the_confirmed_version(self):
         # The confirmed version travels with the hand-off: the recovery refuses
-        # what a shared release URL serves by then if it is another build.
+        # what a shared release URL serves by then if it is another build. A
+        # label of the longest length the API takes must make the trip whole.
+        label = "9.0.0-rc.1+build.20261220.abcde"
+        self.assertEqual(len(label), 31)
+        url = self.fw.base + "/fw/espos-9.0.0.bin"
         self.fw.image("/fw/espos-9.0.0.bin", version="9.0.1")
-        self.fw.manifest("/fw/manifest.json", [{"version": "9.0.0", "target": "linux", "url": "espos-9.0.0.bin"}])
+        self.fw.manifest("/fw/manifest.json", [{"version": label, "target": "linux", "url": "espos-9.0.0.bin"}])
         req("PUT", "/api/v1/config", {"ota": {"manifest_url": self.fw.base + "/fw/manifest.json"}})
         st, _, _, js = req("POST", "/api/v1/ota/check")
         self.assertEqual(st, 202, js)
         js = wait_for(lambda: (lambda o: o if o["state"] == "available" else None)(self.ota()), timeout=15)
         self.assertIsNotNone(js, self.ota())
-        st, _, _, js = req("POST", "/api/v1/ota", {"expect": {"version": "9.0.0", "url": self.fw.base + "/fw/espos-9.0.0.bin"}})
+        st, _, _, js = req("POST", "/api/v1/ota", {"expect": {"version": label, "url": url}})
         self.assertEqual(st, 202, js)
         js = wait_for(lambda: (lambda o: o if o["running"]["layout"] == "safeboot_recovery" and o["state"] == "failed"
-                               and "not the confirmed 9.0.0" in (o.get("last_error") or "") else None)(self.ota()), timeout=30)
+                               and f"not the confirmed {label}" in (o.get("last_error") or "") else None)(self.ota()), timeout=30)
         self.assertIsNotNone(js, self.ota())
         self.assertIn("image is version 9.0.1", js["last_error"])
-        # back to the app by hand, as test_04
-        st, _, _, js = req("POST", "/api/v1/ota", {"url": self.fw.base + "/fw/espos-0.7.0.bin"})
+        # An install asked for by hand is not held to the job's version, even
+        # from the same URL: it takes what the URL serves, and ends the job.
+        st, _, _, js = req("POST", "/api/v1/ota", {"url": url})
         self.assertEqual(st, 202, js)
         self.assertIsNotNone(self.layout("safeboot_app", timeout=30), self.ota())
 
