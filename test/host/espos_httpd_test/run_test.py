@@ -2079,8 +2079,18 @@ class OtaTests(unittest.TestCase):
         sse.close()
         self.assertIn("ota", events)
 
+    def test_03b_install_refuses_another_build_than_expected(self):
+        url = self.fw.base + "/fw/espos-0.7.0.bin"
+        for exp in ({"version": "0.6.9", "url": url}, {"version": "0.7.0", "url": url + "?x"}):
+            st, _, _, js = req("POST", "/api/v1/ota", {"expect": exp})
+            self.assertEqual((st, js["error"]), (409, "changed"), exp)
+        st, _, _, js = req("POST", "/api/v1/ota", {"expect": {"version": "0.7.0"}})
+        self.assertEqual((st, js["error"]), (400, "validation"))
+        self.assertEqual(self.ota()["state"], "available")   # nothing started
+
     def test_04_install_available_downloads_with_progress(self):
-        st, _, _, js = req("POST", "/api/v1/ota", {})
+        # what the OTA page sends: the build it showed
+        st, _, _, js = req("POST", "/api/v1/ota", {"expect": {"version": "0.7.0", "url": self.fw.base + "/fw/espos-0.7.0.bin"}})
         self.assertEqual(st, 202)
         prog = wait_for(lambda: (lambda o: o if o["state"] == "downloading" and o["progress"]["received"] > 0 else None)(self.ota()), timeout=10)
         self.assertIsNotNone(prog, self.ota())

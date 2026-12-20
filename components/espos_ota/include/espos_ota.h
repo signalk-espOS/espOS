@@ -50,6 +50,11 @@ esp_err_t espos_ota_check_now(void);
 esp_err_t espos_ota_install_url(const char *url);
 /** Install the build found by the last check. ESP_ERR_NOT_FOUND if none. */
 esp_err_t espos_ota_install_available(void);
+/** Install the build found by the last check only while it is still this
+ * version at this URL: what a user confirmed, which a check landing before
+ * the install runs could replace. ESP_ERR_INVALID_VERSION if it differs now;
+ * if it changes before the install starts, the install fails instead. */
+esp_err_t espos_ota_install_expected(const char *version, const char *url);
 /** Confirm the running image (cancels a pending rollback). */
 esp_err_t espos_ota_confirm(void);
 /** Mark the running image invalid and reboot into the other slot. */

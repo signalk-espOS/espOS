@@ -411,7 +411,7 @@ would be the wrong trade.
 ## API
 
 `GET /api/v1/ota/status`, `POST /api/v1/ota/check`,
-`POST /api/v1/ota {"url"?}`, `POST /api/v1/ota/confirm`,
+`POST /api/v1/ota {"url"?, "expect"?}`, `POST /api/v1/ota/confirm`,
 `POST /api/v1/ota/rollback`, and the SSE event `ota`; see
 [REST API](rest-api.md).
 

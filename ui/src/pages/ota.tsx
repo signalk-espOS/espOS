@@ -10,9 +10,9 @@ const STATE_KIND: Record<OtaStatus["state"], "ok" | "warn" | "bad" | "muted"> = 
 
 export function OtaPage() {
   const ota = useStore(otaStore);
-  // The image the button showed: a check that lands before the install runs
-  // may pick another build, and {} would install that one.
-  const availUrl = ota?.available?.url ?? "";
+  // The build the button showed: a check landing before the install runs may
+  // pick another one, which the device then refuses instead of installing.
+  const avail = ota?.available;
   const links = useStore(fwLinksStore);
   const [cfg, setCfg] = useState<Record<string, unknown> | null>(null);
   const [msg, setMsg] = useState("");
@@ -82,7 +82,7 @@ export function OtaPage() {
               {ota.available.notes && <Row k="Notes">{ota.available.notes}</Row>}
               <Row k="Image"><span class="mono small">{ota.available.url}</span>{ota.available.size ? <span class="muted"> · {fmtBytes(ota.available.size)}</span> : null}</Row>
               <div class="row" style="margin-top:.5rem">
-                <ConfirmButton class="primary" disabled={busy} ask={`Install ${ota.available.version} and reboot?`} target={ota.available.url} onConfirm={() => void act(() => post("/ota", { url: availUrl }), "Installing…", true)}>Install {ota.available.version}</ConfirmButton>
+                <ConfirmButton class="primary" disabled={busy} ask={`Install ${ota.available.version} and reboot?`} target={`${ota.available.version} ${ota.available.url}`} onConfirm={() => { if (avail) void act(() => post("/ota", { expect: { version: avail.version, url: avail.url } }), "Installing…", true); }}>Install {ota.available.version}</ConfirmButton>
                 <button disabled={busy} onClick={() => act(() => post("/ota/check"), "Checking…", true)}>Check again</button>
               </div>
             </>

@@ -1038,9 +1038,13 @@ the failed attempts. Its `running` object describes the recovery itself.
 
 JSON content type required; `202 {"status": …}`. `POST /ota` with
 `{"url": "http(s)://…"}` installs that image, with `{}` the *available*
-build (`404 not_found` if none); a page sends the available build's `url`, so a
-check that picks another build before the install runs cannot swap the image
-the user confirmed. `409 busy` while a check or install is
+build (`404 not_found` if none). With `{"expect": {"version", "url"}}` it
+installs the available build only while it is still that one: `409 changed`
+if a check has picked another since, and a check landing before the install
+starts fails it ("the available build changed after it was confirmed")
+rather than installing the new pick. The OTA page sends what it showed. It
+binds the manifest entry, not the bytes at its URL: an image signature check
+(`docs/ota.md`) is what vouches for those. `409 busy` while a check or install is
 running; `409 coprocessor_busy` for an install or rollback while a radio
 co-processor update runs (`/system/coprocessor/update`), so a client that
 adopts a running install on `busy` can tell that no install is coming;

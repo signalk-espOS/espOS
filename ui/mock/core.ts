@@ -909,6 +909,14 @@ export function createMock(opts: MockOptions): Mock {
       if (!doc || typeof doc !== "object") return err(400, "validation", "expected a JSON object");
       const target = field(doc, "url");
       if (target) { if (typeof target !== "string" || !/^https?:\/\//.test(target)) return err(400, "validation", "expected an http(s) URL"); otaInstall(target); }
+      else if (field(doc, "expect") !== undefined) {
+        const e = field(doc, "expect");
+        const ev = e && typeof e === "object" ? field(e, "version") : undefined, eu = e && typeof e === "object" ? field(e, "url") : undefined;
+        if (typeof ev !== "string" || typeof eu !== "string" || !eu) return err(400, "validation", "expect needs a version and a url");
+        if (!ota.available) return err(404, "not_found", "no update known; check first");
+        if (ota.available.version !== ev || ota.available.url !== eu) return err(409, "changed", "the available build is no longer the one expected; check it again");
+        otaInstall(ota.available.url);
+      }
       else if (ota.available) otaInstall(ota.available.url);
       else return err(404, "not_found", "no update known; check first");
       return json(202, { status: "installing" });

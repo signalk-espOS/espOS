@@ -42,6 +42,10 @@ static esp_err_t reply(httpd_req_t *req, esp_err_t err, const char *word)
         return espos_httpd_send_error(req, "409 Conflict", "no_rollback",
                                       "a safeboot device keeps no older app to roll back to");
     }
+    if (err == ESP_ERR_INVALID_VERSION) {
+        return espos_httpd_send_error(req, "409 Conflict", "changed",
+                                      "the available build is no longer the one expected; check it again");
+    }
     if (err == ESP_ERR_INVALID_ARG) {
         return espos_httpd_send_error(req, "400 Bad Request", "validation", "expected an http(s) URL");
     }
@@ -61,7 +65,8 @@ static esp_err_t check_post(httpd_req_t *req)
     return reply(req, espos_ota_check_now(), "checking");
 }
 
-/* {"url": "http://…/espos.bin"} → install from URL; {} → install the available build */
+/* {"url": "http://…/espos.bin"} → install from URL; {} → install the available
+ * build; {"expect": {"version", "url"}} → only while it is still that build */
 static esp_err_t install_post(httpd_req_t *req)
 {
     if (!espos_httpd_require_json(req)) {
@@ -79,9 +84,21 @@ static esp_err_t install_post(httpd_req_t *req)
         return espos_httpd_send_error(req, "400 Bad Request", "validation", "expected a JSON object");
     }
     const cJSON *url = cJSON_GetObjectItem(j, "url");
+    const cJSON *expect = cJSON_GetObjectItem(j, "expect");
     esp_err_t err;
     if (cJSON_IsString(url) && url->valuestring[0]) {
         err = espos_ota_install_url(url->valuestring);
+    } else if (expect) {
+        const cJSON *ev = cJSON_GetObjectItem(expect, "version");
+        const cJSON *eu = cJSON_GetObjectItem(expect, "url");
+        if (!cJSON_IsObject(expect) || !cJSON_IsString(ev) || !cJSON_IsString(eu) || !eu->valuestring[0]) {
+            cJSON_Delete(j);
+            return espos_httpd_send_error(req, "400 Bad Request", "validation", "expect needs a version and a url");
+        }
+        err = espos_ota_install_expected(ev->valuestring, eu->valuestring);
+        if (err == ESP_ERR_INVALID_ARG) {
+            err = ESP_ERR_INVALID_VERSION; /* too long to be the available build */
+        }
     } else {
         err = espos_ota_install_available();
     }

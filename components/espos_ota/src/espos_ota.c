@@ -54,6 +54,7 @@ static const char *TAG = "espos_ota";
 typedef struct {
     int cmd;
     char url[ESPOS_OTA_URL_MAX];
+    char version[ESPOS_OTA_VERSION_MAX]; /* CMD_INSTALL_AVAIL with url: the build it expects */
 } cmd_t;
 
 static struct {
@@ -1084,12 +1085,15 @@ static void ota_task(void *arg)
                 char url[ESPOS_OTA_URL_MAX];
                 lock();
                 bool have = s.have_avail;
+                bool same = !c.url[0] || (strcmp(s.avail.url, c.url) == 0 && strcmp(s.avail.version, c.version) == 0);
                 snprintf(url, sizeof(url), "%s", s.avail.url);
                 unlock();
-                if (have) {
-                    do_install(url);
-                } else {
+                if (!have) {
                     set_state(ESPOS_OTA_FAILED, "nothing to install: check first");
+                } else if (!same) {
+                    set_state(ESPOS_OTA_FAILED, "the available build changed after it was confirmed");
+                } else {
+                    do_install(url);
                 }
                 break;
             }
@@ -1239,7 +1243,7 @@ void espos_ota_stop(void)
     wifi_verifying(false); /* nothing confirms or rolls back any more */
 }
 
-static esp_err_t send_cmd(int cmd, const char *url)
+static esp_err_t send_cmd(int cmd, const char *url, const char *version)
 {
     if (!s.q) {
         return ESP_ERR_INVALID_STATE;
@@ -1257,12 +1261,15 @@ static esp_err_t send_cmd(int cmd, const char *url)
     if (url) {
         snprintf(c.url, sizeof(c.url), "%s", url);
     }
+    if (version) {
+        snprintf(c.version, sizeof(c.version), "%s", version);
+    }
     return xQueueSend(s.q, &c, 0) == pdTRUE ? ESP_OK : ESP_ERR_INVALID_STATE;
 }
 
 esp_err_t espos_ota_check_now(void)
 {
-    return send_cmd(CMD_CHECK, NULL);
+    return send_cmd(CMD_CHECK, NULL, NULL);
 }
 
 esp_err_t espos_ota_install_url(const char *url)
@@ -1270,7 +1277,7 @@ esp_err_t espos_ota_install_url(const char *url)
     if (!url || strlen(url) >= ESPOS_OTA_URL_MAX || (strncmp(url, "http://", 7) != 0 && strncmp(url, "https://", 8) != 0)) {
         return ESP_ERR_INVALID_ARG;
     }
-    return send_cmd(CMD_INSTALL_URL, url);
+    return send_cmd(CMD_INSTALL_URL, url, NULL);
 }
 
 esp_err_t espos_ota_install_available(void)
@@ -1281,12 +1288,30 @@ esp_err_t espos_ota_install_available(void)
     if (!have) {
         return ESP_ERR_NOT_FOUND;
     }
-    return send_cmd(CMD_INSTALL_AVAIL, NULL);
+    return send_cmd(CMD_INSTALL_AVAIL, NULL, NULL);
+}
+
+esp_err_t espos_ota_install_expected(const char *version, const char *url)
+{
+    if (!version || !url || !url[0] || strlen(url) >= ESPOS_OTA_URL_MAX || strlen(version) >= ESPOS_OTA_VERSION_MAX) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    lock();
+    bool have = s.have_avail;
+    bool same = have && strcmp(s.avail.url, url) == 0 && strcmp(s.avail.version, version) == 0;
+    unlock();
+    if (!have) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    if (!same) {
+        return ESP_ERR_INVALID_VERSION;
+    }
+    return send_cmd(CMD_INSTALL_AVAIL, url, version);
 }
 
 esp_err_t espos_ota_confirm(void)
 {
-    return send_cmd(CMD_CONFIRM, NULL);
+    return send_cmd(CMD_CONFIRM, NULL, NULL);
 }
 
 esp_err_t espos_ota_rollback(void)
@@ -1302,7 +1327,7 @@ esp_err_t espos_ota_rollback(void)
     if (safeboot) {
         return ESP_ERR_NOT_SUPPORTED;
     }
-    return send_cmd(CMD_ROLLBACK, NULL);
+    return send_cmd(CMD_ROLLBACK, NULL, NULL);
 }
 
 bool espos_ota_busy(void)
