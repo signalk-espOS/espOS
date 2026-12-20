@@ -132,8 +132,8 @@ typedef struct {
     /* Config slots (bit N: ssidN) whose BSSID pin is no BSSID: joined
      * unpinned, as releases before 0.45 did. */
     uint8_t bad_pin_slots;
-    /* Config slots whose pin failed to read: left out until a read succeeds,
-     * since the pin may be good. */
+    /* Config slots whose pin failed to read: left out while it may still
+     * read, since the pin may be good, then joined unpinned. */
     uint8_t unread_pin_slots;
     /* The config slot (ssidN) of sm.net_index, -1 if none: the index counts
      * only the networks WiFi tries, which skip empty slots and unread pins. */

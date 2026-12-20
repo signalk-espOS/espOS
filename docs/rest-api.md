@@ -733,13 +733,13 @@ The status document described in [wifi.md](wifi.md): `state` ∈
 `disabled unconfigured connecting obtaining_ip connected backoff`,
 `reason: {code, text}`, link/IP details, `backoff_ms` while backing off,
 counters, `network_slot` (the `ssidN` slot of the network tried or joined; `network_index`
-counts only the networks WiFi tries, which skip empty and bad-pin slots), `refused: [{ssid, slot, bssid, key}]` (the networks whose password was refused,
+counts only the networks WiFi tries: it skips empty slots and those in `pin_unread` left out for now, and counts `bad_pin` slots, which WiFi joins unpinned), `refused: [{ssid, slot, bssid, key}]` (the networks whose password was refused,
 `slot` the `ssidN` they are saved in, `bssid` its pin in lower case or `""`, `key` when
 it is a 64-digit key, `rev` the config revision taken before the refused password was read;
 a page offers the repair only where slot, SSID and pin still match its config, and sends
 `_expect` with that `rev` so a password changed since is not overwritten),
 `bad_pin: [slot…]` (the `ssidN` slots whose `bssidN` is no pin; WiFi joins them without one),
-`pin_unread: [slot…]` (the `ssidN` slots whose `bssidN` failed to read; WiFi leaves them out until it can),
+`pin_unread: [slot…]` (the `ssidN` slots whose `bssidN` failed to read; WiFi leaves them out until it reads, and joins them unpinned once reads have failed for 20 s),
 `portal: {active, ssid, force, hold, ip?, clients?}`.
 
 `portal.force` ∈ `auto up down` is what `espos_wifi_portal_open()` last asked

@@ -109,7 +109,9 @@ export function WifiPage() {
   const pinUnreadable = (b: string) => asciiTrim(b) !== "" && pinKey(b) === "";
   // The status may still describe the entry a newer config row replaced: match all of it.
   const refusedOf = (n: { i: number; ssid: string; bssid: string }) =>
-    (wifi?.refused ?? []).find((r) => r.slot === n.i && r.ssid === n.ssid && (r.bssid ?? "") === pinKey(n.bssid));
+    (wifi?.refused ?? []).find((r) => r.slot === n.i && r.ssid === n.ssid &&
+      // A slot joined unpinned because its pin failed to read is refused without one.
+      ((r.bssid ?? "") === pinKey(n.bssid) || (r.bssid === "" && !!wifi?.pin_unread?.includes(n.i))));
   const refusedSsids = new Set((wifi?.refused ?? []).map((r) => r.ssid));
   const draftKey = (n: { i: number; ssid: string; bssid: string }) => `${n.i}\u0000${n.ssid}\u0000${n.bssid}`;
   function typeFix(n: { i: number; ssid: string; bssid: string }, psk: string) {
@@ -240,7 +242,7 @@ export function WifiPage() {
                     <tr>
                       <td />
                       <td colSpan={3}>
-                        <Msg kind="warn" text={`The BSSID pin of ${n.ssid} could not be read, so WiFi leaves this network out until it can. The device log has the error.`} />
+                        <Msg kind="warn" text={`The BSSID pin of ${n.ssid} could not be read, so WiFi leaves this network out until it can, and joins it without the pin if reading keeps failing. The device log has the error.`} />
                       </td>
                     </tr>
                   )}

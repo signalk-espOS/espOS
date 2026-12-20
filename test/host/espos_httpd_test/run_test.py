@@ -1864,6 +1864,12 @@ class WifiTests(unittest.TestCase):
             js = wait_for(lambda: (lambda r: r[3] if r[3].get("pin_unread") == [0] else None)(req("GET", "/api/v1/wifi/status")))
             self.assertIsNotNone(js, "an unread pin is not reported")
             self.assertNotEqual(js.get("network_slot"), 0)
+            # A storage fault must not cost the device its only network: once
+            # reads have failed for the grace, the slot joins unpinned.
+            js = wait_for(lambda: (lambda r: r[3] if r[3]["state"] == "connected" and r[3].get("network_slot") == 0
+                                   else None)(req("GET", "/api/v1/wifi/status")), timeout=45, step=0.5)
+            self.assertIsNotNone(js, "a pin that keeps failing to read locks the device out")
+            self.assertEqual(js["pin_unread"], [0])
         finally:
             req("DELETE", "/__harness/config/fail_key?pin")
         js = wait_for(lambda: (lambda r: r[3] if r[3].get("pin_unread") == [] and r[3]["state"] == "connected" else None)(

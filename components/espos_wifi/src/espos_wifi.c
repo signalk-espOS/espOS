@@ -65,6 +65,13 @@ static struct {
     uint8_t net_slot[ESPOS_WIFI_MAX_NETWORKS];
     uint8_t bad_pin_slots;    /* load_cfg's, published with net_slot */
     uint8_t unread_pin_slots; /* likewise */
+    /* Since when each slot's pin has failed to read (bit N of unread_tracked
+     * set): past ESPOS_WIFI_PIN_UNREAD_GRACE_MS it joins unpinned. */
+    uint8_t unread_tracked;
+    /* Slots whose pin outlasted the grace once: a later failed read joins
+     * them unpinned at once, or flaky storage would drop the link each time. */
+    uint8_t unread_gave_up;
+    uint32_t unread_since_ms[ESPOS_WIFI_MAX_NETWORKS];
     char cfg_rev[ESPOS_CONFIG_REVISION_LEN]; /* taken before the machine's credentials were read */
     /* A config reload the timer queue would not take: the stall tick asks
      * again, or WiFi keeps old credentials and the refusal revision with them.
@@ -174,12 +181,44 @@ const char *espos_wifi_short_id(void)
 
 /* ---------------------------------------------------------- config load */
 
+/* How long a slot whose pin fails to read waits for it before joining
+ * unpinned: a few stall ticks, well inside the shortest OTA confirm window. */
+#define ESPOS_WIFI_PIN_UNREAD_GRACE_MS 20000u
+
+/* Under the lock: the slots whose pin has failed to read for the grace, now
+ * or earlier this run. */
+static uint8_t pin_unread_expired_locked(uint32_t now)
+{
+    uint8_t m = 0;
+    for (int i = 0; i < ESPOS_WIFI_MAX_NETWORKS; i++) {
+        if ((s.unread_tracked & (1u << i)) && now - s.unread_since_ms[i] >= ESPOS_WIFI_PIN_UNREAD_GRACE_MS) {
+            s.unread_gave_up |= (uint8_t)(1u << i);
+        }
+        m |= (uint8_t)(s.unread_gave_up & (1u << i));
+    }
+    return m;
+}
+
+/* Under the lock: a slot's grace runs from its first failed read in a row. */
+static void pin_unread_track_locked(uint8_t unread, uint32_t now)
+{
+    for (int i = 0; i < ESPOS_WIFI_MAX_NETWORKS; i++) {
+        uint8_t bit = (uint8_t)(1u << i);
+        if (!(unread & bit)) {
+            s.unread_tracked &= (uint8_t)~bit;
+        } else if (!(s.unread_tracked & bit)) {
+            s.unread_tracked |= bit;
+            s.unread_since_ms[i] = now;
+        }
+    }
+}
+
 /* `slot[i]`: the config slot (ssidN) nets[i] came from; empty and invalid
  * slots are skipped, so the index alone does not name one. A pin that is no
  * BSSID joins unpinned and is flagged. False: a pin could not be read and its
  * slot was left out for now; the caller reads again. */
-static bool load_cfg(espos_wifi_cfg_t *c, uint8_t slot[ESPOS_WIFI_MAX_NETWORKS], uint8_t *bad_pin_slots,
-                     uint8_t *unread_pin_slots)
+static bool load_cfg(espos_wifi_cfg_t *c, uint8_t slot[ESPOS_WIFI_MAX_NETWORKS], uint8_t unpin_unread,
+                     uint8_t *bad_pin_slots, uint8_t *unread_pin_slots)
 {
     bool complete = true;
     *bad_pin_slots = 0;
@@ -212,10 +251,18 @@ static bool load_cfg(espos_wifi_cfg_t *c, uint8_t slot[ESPOS_WIFI_MAX_NETWORKS],
                                               : ESPOS_WIFI_BSSID_BAD;
         if (berr != ESP_OK && berr != ESP_ERR_NOT_FOUND && berr != ESP_ERR_INVALID_SIZE) {
             /* A read error, not a value: it may pass, and the pin may be good,
-             * so the slot waits for the read again rather than join unpinned. */
+             * so the slot waits for the read again rather than join unpinned,
+             * until the grace ends: a storage fault must not cost the device
+             * its only network, as releases before 0.45 joined it unpinned. */
             complete = false;
             *unread_pin_slots |= (uint8_t)(1u << i);
-            continue;
+            bool unpin = unpin_unread & (1u << i);
+            ESP_LOGW(TAG, "%s: pin unreadable (%s); %s", bssid_keys[i], esp_err_to_name(berr),
+                     unpin ? "joining without a pin until it reads" : "slot left out until it reads");
+            if (!unpin) {
+                continue;
+            }
+            pinned = ESPOS_WIFI_BSSID_NONE;
         }
         if (pinned == ESPOS_WIFI_BSSID_BAD) {
             /* Releases before 0.45 joined such a slot without its pin; skipping
@@ -813,6 +860,7 @@ static void cfg_debounce_cb(TimerHandle_t t)
     lock();
     strcpy(old_ssid, s.portal_ssid);
     strcpy(old_psk, s.portal_psk);
+    const uint8_t unpin = pin_unread_expired_locked(s.drv->sm_port->now_ms(NULL));
     unlock();
     espos_wifi_cfg_t c;
     uint8_t slot[ESPOS_WIFI_MAX_NETWORKS] = { 0 };
@@ -820,10 +868,11 @@ static void cfg_debounce_cb(TimerHandle_t t)
     const uint64_t read_stamp = espos_config_write_stamp();
     (void)espos_config_revision(rev, sizeof(rev)); /* before the read: a write in between makes it older, never newer */
     uint8_t bad_pins = 0, unread_pins = 0;
-    bool complete = load_cfg(&c, slot, &bad_pins, &unread_pins);
+    bool complete = load_cfg(&c, slot, unpin, &bad_pins, &unread_pins);
     uint32_t stall_ms = load_stall_ms();
     int tx_power_dbm = load_tx_power_dbm();
     lock();
+    pin_unread_track_locked(unread_pins, s.drv->sm_port->now_ms(NULL));
     bool slots_moved = memcmp(s.net_slot, slot, sizeof(s.net_slot)) != 0 || s.bad_pin_slots != bad_pins ||
                        s.unread_pin_slots != unread_pins;
     bool rev_moved = strcmp(s.cfg_rev, rev) != 0;
@@ -1485,7 +1534,10 @@ esp_err_t espos_wifi_start(void)
     const uint64_t read_stamp = espos_config_write_stamp();
     (void)espos_config_revision(rev, sizeof(rev));
     uint8_t bad_pins = 0, unread_pins = 0;
-    const bool complete = load_cfg(&cfg, slot, &bad_pins, &unread_pins);
+    lock();
+    const uint8_t unpin = pin_unread_expired_locked(s.drv->sm_port->now_ms(NULL));
+    unlock();
+    const bool complete = load_cfg(&cfg, slot, unpin, &bad_pins, &unread_pins);
     if (s.drv->set_ps) {
         char ps[8] = "none";
         espos_config_get_str(ESPOS_CFG_NS_WIFI, ESPOS_CFG_WIFI_PS_MODE, ps, sizeof(ps), NULL);
@@ -1526,6 +1578,7 @@ esp_err_t espos_wifi_start(void)
     memcpy(s.net_slot, slot, sizeof(s.net_slot));
     s.bad_pin_slots = bad_pins;
     s.unread_pin_slots = unread_pins;
+    pin_unread_track_locked(unread_pins, s.drv->sm_port->now_ms(NULL));
     memcpy(s.cfg_rev, rev, sizeof(s.cfg_rev));
     s.cfg_read_stamp = read_stamp;
     if (!complete) {
