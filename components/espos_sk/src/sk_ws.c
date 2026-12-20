@@ -1185,6 +1185,7 @@ static void ws_task(void *arg)
              * for good. Every frame here has a payload, so 0 is never a send. */
             if (w <= 0) {
                 ESP_LOGW(TAG, "send failed; reconnecting");
+                espos_sk_inbound_revoke(); /* as in mark_dropped() */
                 lock();
                 s.st.send_errors++;
                 s.st.connected = false;
@@ -1218,6 +1219,7 @@ static void ws_task(void *arg)
             int w = esp_transport_ws_send_raw(ws, WS_TRANSPORT_OPCODES_TEXT | WS_TRANSPORT_OPCODES_FIN, msg, (int)strlen(msg), 3000);
             if (w <= 0) { /* 0: unwritable for the whole timeout, as above */
                 ESP_LOGW(TAG, "send failed; reconnecting");
+                espos_sk_inbound_revoke(); /* as in mark_dropped() */
                 lock();
                 espos_sk_delta_requeue(s.delta, msg);
                 s.sending = false;
@@ -1378,6 +1380,7 @@ static void ws_task(void *arg)
                 } else {
                     ESP_LOGW(TAG, "stream closed by server");
                 }
+                espos_sk_inbound_revoke(); /* as in mark_dropped() */
                 lock();
                 s.st.connected = false;
                 espos_sk_delta_set_online(s.delta, false);
