@@ -182,8 +182,11 @@ const char *espos_wifi_short_id(void)
 /* ---------------------------------------------------------- config load */
 
 /* How long a slot whose pin fails to read waits for it before joining
- * unpinned: a few stall ticks, well inside the shortest OTA confirm window. */
-#define ESPOS_WIFI_PIN_UNREAD_GRACE_MS 20000u
+ * unpinned. Expiry is checked on a reload, which the stall tick (10 s) asks
+ * for, so the join comes one tick after the first failed read: half a tick
+ * absorbs timer jitter, and the join stays well inside the shortest OTA
+ * confirm window (30 s). */
+#define ESPOS_WIFI_PIN_UNREAD_GRACE_MS 5000u
 
 /* Under the lock: the slots whose pin has failed to read for the grace, now
  * or earlier this run. */

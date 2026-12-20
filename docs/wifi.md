@@ -119,13 +119,15 @@ order; empty slots are skipped.
   slots in `bad_pin`, and the WiFi page asks for the right pin there or
   offers to clear it. A pin the device fails to read (a storage error, not
   a value) leaves its slot out while WiFi reads again every 10 s, since the
-  pin may be good; after 20 s of failed reads the slot joins unpinned, as
-  releases before 0.45 did, so a storage fault does not cost the device its
-  only network, and it is pinned again once the pin reads. A slot that got
-  that far joins unpinned at once on any later failed read until the device
-  restarts, so flaky storage does not drop the link each time. The slot is
-  listed in `pin_unread` meanwhile, the log names the error, and an OTA image
-  waiting on it does not count as having no network.
+  pin may be good; from the next retry, about 10 s later, the slot joins
+  unpinned, as releases before 0.45 did, so a storage fault does not cost
+  the device its only network (and a pending OTA image is not rolled back
+  for it), and it is pinned again once the pin reads. A slot that got that
+  far joins unpinned at once on any later failed read until the device
+  restarts, rather than being left out again; each change between pinned
+  and unpinned is a network change, so the station still reconnects then.
+  The slot is listed in `pin_unread` meanwhile, the log names the error,
+  and an OTA image waiting on it does not count as having no network.
 
 With a password set, the device refuses open and WEP networks. The minimum
 is WPA-PSK; WPA2 and WPA3-SAE/H2E are used when the access point offers
