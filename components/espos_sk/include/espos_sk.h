@@ -379,9 +379,13 @@ esp_err_t espos_sk_put_handler_register(const char *path, espos_sk_put_handler_t
  * Stop answering PUTs to path and tell the server it is no longer writable.
  * Requests already deferred keep their tokens: the server still waits for
  * their answers, so a worker may still complete them. Unregistering is
- * therefore no barrier for the actuator; a caller handing the path to other
- * code stops or drains its worker first. The same holds when
- * espos_sk_put_handler_register() replaces a path's handler.
+ * therefore no barrier for the actuator. To hand the path to other code,
+ * first unregister, so no new PUT reaches the old handler (one already
+ * running on the stream task may still defer, so the handler itself must
+ * stop handing work over), then stop or drain the old worker, and only then
+ * give the actuator to the new owner. espos_sk_put_handler_register() over
+ * an existing path swaps handlers at once and skips the first step, so
+ * close the old handler's admission before replacing it.
  */
 esp_err_t espos_sk_put_handler_unregister(const char *path);
 

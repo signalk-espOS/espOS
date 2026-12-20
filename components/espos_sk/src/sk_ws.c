@@ -1177,13 +1177,16 @@ static void ws_task(void *arg)
         char *frame = espos_sk_inbound_take_frame();
         if (frame) {
             ESP_LOGD(TAG, "tx %.160s", frame);
-            int w = esp_transport_ws_send_raw(ws, WS_TRANSPORT_OPCODES_TEXT | WS_TRANSPORT_OPCODES_FIN, frame, (int)strlen(frame), 3000);
+            int len = (int)strlen(frame);
+            int w = esp_transport_ws_send_raw(ws, WS_TRANSPORT_OPCODES_TEXT | WS_TRANSPORT_OPCODES_FIN, frame, len, 3000);
             free(frame);
             /* 0 is a socket that stayed unwritable for the whole timeout
              * (esp_transport_ws_send_raw returns the poll's 0): the frame did
              * not go. Counted as sent, a supportsPut withdrawal would be lost
-             * for good. Every frame here has a payload, so 0 is never a send. */
-            if (w <= 0) {
+             * for good. Every frame here has a payload, so 0 is never a send.
+             * A short count is one send() taking part of the payload: the
+             * rest never follows, and the stream is mid-frame for good. */
+            if (w < len) {
                 ESP_LOGW(TAG, "send failed; reconnecting");
                 espos_sk_inbound_revoke(); /* as in mark_dropped() */
                 lock();
@@ -1216,8 +1219,9 @@ static void ws_task(void *arg)
         s.sending = msg != NULL;
         unlock();
         if (msg) {
-            int w = esp_transport_ws_send_raw(ws, WS_TRANSPORT_OPCODES_TEXT | WS_TRANSPORT_OPCODES_FIN, msg, (int)strlen(msg), 3000);
-            if (w <= 0) { /* 0: unwritable for the whole timeout, as above */
+            int len = (int)strlen(msg);
+            int w = esp_transport_ws_send_raw(ws, WS_TRANSPORT_OPCODES_TEXT | WS_TRANSPORT_OPCODES_FIN, msg, len, 3000);
+            if (w < len) { /* unwritable or cut short, as above */
                 ESP_LOGW(TAG, "send failed; reconnecting");
                 espos_sk_inbound_revoke(); /* as in mark_dropped() */
                 lock();

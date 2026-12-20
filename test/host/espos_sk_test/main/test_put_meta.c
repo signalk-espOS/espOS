@@ -990,6 +990,33 @@ TEST_CASE("a deferred request is live until answered or given up", "[inbound][pu
 }
 
 static bool s_seen_live;
+static bool s_seen_owed;
+
+static esp_err_t on_put_owed(const char *path, const char *value_json, void *arg)
+{
+    (void)path;
+    (void)value_json;
+    (void)arg;
+    s_seen_owed = espos_sk_inbound_frames_owed();
+    return ESP_OK;
+}
+
+/* A flush before sleeping must wait for a handler still at work, or the
+ * device sleeps on a change it made and never confirmed. */
+TEST_CASE("a running handler counts as owed", "[inbound][putmeta]")
+{
+    stream_up();
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm37.state", on_put_owed, NULL));
+    drain();
+    s_seen_owed = false;
+    TEST_ASSERT_TRUE(put_frame("req-37", "{\"path\":\"pm37.state\",\"value\":true}"));
+    TEST_ASSERT_TRUE(s_seen_owed);
+    drain();
+    TEST_ASSERT_FALSE(espos_sk_inbound_frames_owed());
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm37.state"));
+    drain();
+    stream_down();
+}
 
 static esp_err_t on_put_invalid(const char *path, const char *value_json, void *arg)
 {

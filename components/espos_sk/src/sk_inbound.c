@@ -693,7 +693,8 @@ bool espos_sk_inbound_frames_owed(void)
 {
     ensure_init();
     lock();
-    bool owed = s.raw_n || s.late_n || s.raw_inflight;
+    /* frame_slot: a handler is still running, its answer not queued yet */
+    bool owed = s.raw_n || s.late_n || s.raw_inflight || s.frame_slot;
     /* every answer still owed: a worker still at work, one answered while
      * its frame is handled, one waiting to be built again */
     for (int i = 0; i < MAX_OWED && !owed; i++) {
