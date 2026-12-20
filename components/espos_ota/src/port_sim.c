@@ -93,6 +93,39 @@ esp_err_t espos_ota_port_key_fp(char out[17])
     return ESP_OK;
 }
 
+/* The sim "image format": first line "ESPOS-IMAGE <project> <version>".
+ * On a refusal the client is closed and cleaned up. */
+static esp_err_t sim_check_header(esp_http_client_handle_t c, const char *head, const char *expect_project,
+                                  const char *expect_version, char *err_text, size_t err_size)
+{
+    char proj[32] = "", ver[32] = "";
+    esp_err_t err = ESP_OK;
+    if (sscanf(head, "ESPOS-IMAGE %31s %31s", proj, ver) != 2) {
+        snprintf(err_text, err_size, "not a firmware image");
+        err = ESP_ERR_INVALID_ARG;
+    } else if (expect_project && *expect_project && strcmp(proj, expect_project) != 0) {
+        snprintf(err_text, err_size, "image is '%s', this device runs '%s'", proj, expect_project);
+        err = ESP_ERR_INVALID_ARG;
+    } else if (expect_version && !espos_ota_version_same(ver, expect_version)) {
+        snprintf(err_text, err_size, "image is version %s, not the confirmed %s", ver, expect_version);
+        err = ESP_ERR_INVALID_VERSION;
+    } else if (strstr(head, "BADSIG")) {
+        /* consume the rest, then fail like esp_https_ota_finish would */
+        char buf[1024];
+        while (esp_http_client_read(c, buf, sizeof(buf)) > 0) {}
+        if (s_layout == ESPOS_OTA_LAYOUT_RECOVERY) {
+            s_app_overwritten = true;
+        }
+        snprintf(err_text, err_size, "image rejected: bad signature or corrupt (ESP_ERR_OTA_VALIDATE_FAILED)");
+        err = ESP_ERR_INVALID_CRC;   /* stands in for ESP_ERR_OTA_VALIDATE_FAILED */
+    }
+    if (err != ESP_OK) {
+        esp_http_client_close(c);
+        esp_http_client_cleanup(c);
+    }
+    return err;
+}
+
 esp_err_t espos_ota_port_install(const char *url, bool allow_insecure, const char *expect_project,
                                  const char *expect_version, espos_ota_progress_cb_t cb, void *arg, char *err_text, size_t err_size)
 {
@@ -118,6 +151,8 @@ esp_err_t espos_ota_port_install(const char *url, bool allow_insecure, const cha
         return ESP_FAIL;
     }
     char buf[1024];
+    char head[128];
+    size_t hlen = 0;
     size_t got = 0;
     bool checked = false;
     while (1) {
@@ -132,37 +167,17 @@ esp_err_t espos_ota_port_install(const char *url, bool allow_insecure, const cha
             break;
         }
         if (!checked) {
-            /* The sim "image format": first line "ESPOS-IMAGE <project> <version>" */
-            checked = true;
-            char proj[32] = "", ver[32] = "";
-            if (sscanf(buf, "ESPOS-IMAGE %31s %31s", proj, ver) != 2) {
-                snprintf(err_text, err_size, "not a firmware image");
-                esp_http_client_close(c);
-                esp_http_client_cleanup(c);
-                return ESP_ERR_INVALID_ARG;
-            }
-            if (expect_project && *expect_project && strcmp(proj, expect_project) != 0) {
-                snprintf(err_text, err_size, "image is '%s', this device runs '%s'", proj, expect_project);
-                esp_http_client_close(c);
-                esp_http_client_cleanup(c);
-                return ESP_ERR_INVALID_ARG;
-            }
-            if (expect_version && *expect_version && espos_ota_version_cmp(ver, expect_version) != 0) {
-                snprintf(err_text, err_size, "image is version %s, not the confirmed %s", ver, expect_version);
-                esp_http_client_close(c);
-                esp_http_client_cleanup(c);
-                return ESP_ERR_INVALID_VERSION;
-            }
-            if (strstr(buf, "BADSIG")) {
-                /* consume the rest, then fail like esp_https_ota_finish would */
-                while (esp_http_client_read(c, buf, sizeof(buf)) > 0) {}
-                if (s_layout == ESPOS_OTA_LAYOUT_RECOVERY) {
-                    s_app_overwritten = true;
+            /* The header may span reads: gather it up to its newline. */
+            size_t take = (size_t)r < sizeof(head) - 1 - hlen ? (size_t)r : sizeof(head) - 1 - hlen;
+            memcpy(head + hlen, buf, take);
+            hlen += take;
+            head[hlen] = '\0';
+            if (strchr(head, '\n') || hlen == sizeof(head) - 1) {
+                checked = true;
+                err = sim_check_header(c, head, expect_project, expect_version, err_text, err_size);
+                if (err != ESP_OK) {
+                    return err;
                 }
-                snprintf(err_text, err_size, "image rejected: bad signature or corrupt (ESP_ERR_OTA_VALIDATE_FAILED)");
-                esp_http_client_close(c);
-                esp_http_client_cleanup(c);
-                return ESP_ERR_INVALID_CRC;   /* stands in for ESP_ERR_OTA_VALIDATE_FAILED */
             }
         }
         got += (size_t)r;
@@ -171,6 +186,13 @@ esp_err_t espos_ota_port_install(const char *url, bool allow_insecure, const cha
         }
         struct timespec ts = { 0, 20 * 1000 * 1000 };
         nanosleep(&ts, NULL);   /* let the harness observe progress */
+    }
+    if (!checked) {
+        head[hlen] = '\0';
+        err = sim_check_header(c, head, expect_project, expect_version, err_text, err_size);
+        if (err != ESP_OK) {
+            return err;
+        }
     }
     esp_http_client_close(c);
     esp_http_client_cleanup(c);

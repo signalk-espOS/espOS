@@ -2091,6 +2091,8 @@ class OtaTests(unittest.TestCase):
             self.assertEqual((st, js["error"]), (409, "changed"), exp)
         st, _, _, js = req("POST", "/api/v1/ota", {"expect": {"version": "0.7.0"}})
         self.assertEqual((st, js["error"]), (400, "validation"))
+        st, _, _, js = req("POST", "/api/v1/ota", {"expect": {"version": "", "url": url}})
+        self.assertEqual((st, js["error"]), (400, "validation"))   # an empty version would check nothing
         st, _, _, js = req("POST", "/api/v1/ota", {"url": url, "expect": {"version": "0.7.0", "url": url}})
         self.assertEqual((st, js["error"]), (400, "validation"))   # two selectors: neither wins
         self.assertEqual(self.ota()["state"], "available")   # nothing started
@@ -2099,14 +2101,17 @@ class OtaTests(unittest.TestCase):
         # The publisher serves a new release from the same URL after the check:
         # the manifest entry still matches, the image does not.
         url = self.fw.base + "/fw/espos-0.7.0.bin"
-        self.fw.image("/fw/espos-0.7.0.bin", version="0.7.1")
         try:
-            st, _, _, js = req("POST", "/api/v1/ota", {"expect": {"version": "0.7.0", "url": url}})
-            self.assertEqual(st, 202, js)
-            js = wait_for(lambda: (lambda o: o if o["state"] == "failed" else None)(self.ota()), timeout=15)
-            self.assertIsNotNone(js, self.ota())
-            self.assertIn("image is version 0.7.1, not the confirmed 0.7.0", js["last_error"])
-            self.assertNotIn("installed", "".join(self.h.log[-20:]))
+            # build metadata counts: 0.7.0+b2 is another build than 0.7.0
+            for served in ("0.7.1", "0.7.0+b2"):
+                self.fw.image("/fw/espos-0.7.0.bin", version=served)
+                st, _, _, js = req("POST", "/api/v1/ota", {"expect": {"version": "0.7.0", "url": url}})
+                self.assertEqual(st, 202, js)
+                want = f"image is version {served}, not the confirmed 0.7.0"
+                js = wait_for(lambda: (lambda o: o if o["state"] == "failed"
+                                       and want in (o.get("last_error") or "") else None)(self.ota()), timeout=15)
+                self.assertIsNotNone(js, self.ota())
+                self.assertNotIn("installed", "".join(self.h.log[-20:]))
         finally:
             self.fw.image("/fw/espos-0.7.0.bin", version="0.7.0")
 

@@ -578,6 +578,15 @@ export function createMock(opts: MockOptions): Mock {
   const needJson = (h: Headers) => /^application\/json/.test(h["content-type"] ?? "")
     ? null : err(415, "unsupported_media_type", "Content-Type: application/json required");
 
+  function floatForJson(v: number) {
+    const f = Math.fround(v);
+    for (let p = 1; p < 9; p++) {
+      const d = Number(f.toPrecision(p));
+      if (Math.fround(d) === f) return d;
+    }
+    return Number(f.toPrecision(9));
+  }
+
   function validate(ns: string, k: string, v: Json) {
     const p = schema.properties[ns]?.properties[k];
     if (!p) return `unknown key ${ns}.${k}`;
@@ -787,7 +796,10 @@ export function createMock(opts: MockOptions): Mock {
       for (const [ns, k, v] of plan) {
         if (isSecret(ns, k) && v === "********") continue;
         const dst = (stored[ns] ??= {});
-        if (v === null) delete dst[k]; else dst[k] = v as Scalar;
+        // The device keeps a float key as a 32-bit float and answers with the
+        // shortest decimal that reads back as it: 100.000001 is stored as 100.
+        const kept = typeof v === "number" && schema.properties[ns]?.properties[k]?.type === "number" ? floatForJson(v) : v;
+        if (kept === null) delete dst[k]; else dst[k] = kept as Scalar;
         if (!dry) ++writeStamp;
         const differs = JSON.stringify(effective()[ns]?.[k]) !== JSON.stringify(before[ns]?.[k]);
         // A secret written with a value is reported either way: "changed" must
@@ -918,7 +930,7 @@ export function createMock(opts: MockOptions): Mock {
       if (expect !== undefined) {
         if (target !== undefined) return err(400, "validation", "url and expect exclude each other");
         const ev = field(expect, "version"), eu = field(expect, "url");
-        if (typeof ev !== "string" || typeof eu !== "string" || !eu) return err(400, "validation", "expect needs a version and a url");
+        if (typeof ev !== "string" || typeof eu !== "string" || !eu || !ev) return err(400, "validation", "expect needs a version and a url");
         if (!ota.available) return err(404, "not_found", "no update known; check first");
         if (ota.available.version !== ev || ota.available.url !== eu) return err(409, "changed", "the available build is no longer the one expected; check it again");
       }

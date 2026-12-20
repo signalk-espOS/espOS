@@ -1047,7 +1047,8 @@ starts fails it ("the available build changed after it was confirmed")
 rather than installing the new pick. The OTA page sends what it showed. The
 image's own version must be the confirmed one too, since a publisher may
 serve every release from one URL: the install fails ("image is version …,
-not the confirmed …") before anything is written. A safeboot device hands
+not the confirmed …") before anything is written. Only a leading `v` is
+ignored there: `0.7.0+2` is not `0.7.0+1`. An empty `version` is `400`. A safeboot device hands
 the recovery only the URL, so there the recovery does not repeat that
 check. The signature check (`docs/ota.md`) is what vouches for the bytes
 themselves. `url` and `expect` together are

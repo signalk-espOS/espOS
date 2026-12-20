@@ -1296,7 +1296,7 @@ esp_err_t espos_ota_install_available(void)
 
 esp_err_t espos_ota_install_expected(const char *version, const char *url)
 {
-    if (!version || !url || !url[0] || strlen(url) >= ESPOS_OTA_URL_MAX || strlen(version) >= ESPOS_OTA_VERSION_MAX) {
+    if (!version || !version[0] || !url || !url[0] || strlen(url) >= ESPOS_OTA_URL_MAX || strlen(version) >= ESPOS_OTA_VERSION_MAX) {
         return ESP_ERR_INVALID_ARG;
     }
     lock();

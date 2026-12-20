@@ -178,7 +178,7 @@ esp_err_t espos_ota_port_install(const char *url, bool allow_insecure, const cha
         esp_https_ota_abort(h);
         return ESP_ERR_INVALID_ARG;
     }
-    if (expect_version && *expect_version && espos_ota_version_cmp(desc.version, expect_version) != 0) {
+    if (expect_version && !espos_ota_version_same(desc.version, expect_version)) {
         snprintf(err_text, err_size, "image is version %s, not the confirmed %s", desc.version, expect_version);
         esp_https_ota_abort(h);
         return ESP_ERR_INVALID_VERSION;

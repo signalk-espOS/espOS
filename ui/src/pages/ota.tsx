@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dirk Wahrheit
 // SPDX-License-Identifier: Apache-2.0
 import { useEffect, useRef, useState } from "preact/hooks";
-import { get, put, post, useStore, otaStore, fwLinksStore, fmtBytes, fmtDuration, errText, type OtaStatus, type ConfigDoc, type PutResult } from "../api";
+import { get, put, post, useStore, otaStore, otaFreshStore, fwLinksStore, fmtBytes, fmtDuration, errText, type OtaStatus, type ConfigDoc, type PutResult } from "../api";
 import { Badge, ConfirmButton, Row, LinksRow, Msg, hrefFor, navigate } from "../app";
 
 const STATE_KIND: Record<OtaStatus["state"], "ok" | "warn" | "bad" | "muted"> = {
@@ -13,6 +13,8 @@ export function OtaPage() {
   // The build the button showed: a check landing before the install runs may
   // pick another one, which the device then refuses instead of installing.
   const avail = ota?.available;
+  // A snapshot from before a lost link may be another firmware's.
+  const fresh = useStore(otaFreshStore) !== false;
   const links = useStore(fwLinksStore);
   const [cfg, setCfg] = useState<Record<string, unknown> | null>(null);
   const [msg, setMsg] = useState("");
@@ -26,7 +28,7 @@ export function OtaPage() {
     setCfg(c);
     setManifest({ manifest_url: (c["manifest_url"] as string) || "", channel: (c["channel"] as string) || "stable" });
   }, (e: unknown) => setMsg(errText(e)));
-  useEffect(() => { void load(); if (!otaStore.value) void get<OtaStatus>("/ota/status").then((d) => otaStore.set(d), () => undefined); }, []);
+  useEffect(() => { void load(); if (!otaStore.value) void get<OtaStatus>("/ota/status").then((d) => { otaStore.set(d); otaFreshStore.set(true); }, () => undefined); }, []);
 
   async function act(fn: () => Promise<unknown>, done: string, step = false) {
     setMsg(""); setOk("");
@@ -82,7 +84,7 @@ export function OtaPage() {
               {ota.available.notes && <Row k="Notes">{ota.available.notes}</Row>}
               <Row k="Image"><span class="mono small">{ota.available.url}</span>{ota.available.size ? <span class="muted"> · {fmtBytes(ota.available.size)}</span> : null}</Row>
               <div class="row" style="margin-top:.5rem">
-                <ConfirmButton class="primary" disabled={busy || !ota.available.expect} ask={`Install ${ota.available.version} and reboot?`} target={`${ota.available.version} ${ota.available.url}`} onConfirm={() => { if (avail) void act(() => post("/ota", { expect: { version: avail.version, url: avail.url } }), "Installing…", true); }}>Install {ota.available.version}</ConfirmButton>
+                <ConfirmButton class="primary" disabled={busy || !fresh || !ota.available.expect || !ota.available.version} ask={`Install ${ota.available.version} and reboot?`} target={`${ota.available.version} ${ota.available.url}`} onConfirm={() => { if (avail) void act(() => post("/ota", { expect: { version: avail.version, url: avail.url } }), "Installing…", true); }}>Install {ota.available.version}</ConfirmButton>
                 <button disabled={busy} onClick={() => act(() => post("/ota/check"), "Checking…", true)}>Check again</button>
               </div>
               {/* A page left open across a rollback talks to firmware that would ignore the build it names. */}

@@ -44,6 +44,13 @@ typedef struct {
 int espos_ota_version_cmp(const char *a, const char *b);
 
 /**
+ * Whether a and b name the same build: equal strings once a leading 'v' is
+ * dropped from each. Unlike espos_ota_version_cmp(), build metadata counts,
+ * so 0.7.0+1 and 0.7.0+2 differ.
+ */
+bool espos_ota_version_same(const char *a, const char *b);
+
+/**
  * Pick the best build for (app, target, channel) from manifest JSON:
  * highest version among matching entries; missing "channel" means "stable",
  * missing "app" matches any. Relative "url" is resolved against

@@ -311,6 +311,10 @@ export const skWsStore = new Store<SkWs>();
 export const skTlsStore = new Store<SkTls>();
 export const logsSeqStore = new Store<number>();
 export const otaStore = new Store<OtaStatus>();
+/** otaStore came from the firmware running now: false from a lost link until
+ *  the reconnect's snapshot, since a reboot (a rollback) may have changed
+ *  what the device honours, available.expect included. */
+export const otaFreshStore = new Store<boolean>();
 export const bleStore = new Store<BleStatus>();
 /** The latest answer of skInBuild(); the shell's retries after boot update it,
  *  so the Status card follows the nav. Undefined until the first answer. */
@@ -444,6 +448,7 @@ export function connectEvents() {
   es.onopen = () => linkStore.set("open");
   es.onerror = () => {
     linkStore.set("lost");
+    otaFreshStore.set(false);
     // A dropped connection reconnects by itself (retry: 3000). A refused one
     // — 401 after the session expired or the device rebooted — does not: the
     // browser closes the stream for good. Find out which, then reopen.
@@ -462,7 +467,7 @@ export function connectEvents() {
   on("sk_servers", skServersStore);
   on("sk_ws", skWsStore);
   on("sk_tls", skTlsStore);
-  on("ota", otaStore);
+  on("ota", otaStore, () => otaFreshStore.set(true));
   on("ble", bleStore);
   es.addEventListener("logs", (e: MessageEvent<string>) =>
     logsSeqStore.set((JSON.parse(e.data) as { next: number }).next));

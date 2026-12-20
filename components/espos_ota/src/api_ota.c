@@ -96,7 +96,8 @@ static esp_err_t install_post(httpd_req_t *req)
     } else if (expect) {
         const cJSON *ev = cJSON_GetObjectItem(expect, "version");
         const cJSON *eu = cJSON_GetObjectItem(expect, "url");
-        if (!cJSON_IsObject(expect) || !cJSON_IsString(ev) || !cJSON_IsString(eu) || !eu->valuestring[0]) {
+        if (!cJSON_IsObject(expect) || !cJSON_IsString(ev) || !cJSON_IsString(eu) || !eu->valuestring[0] ||
+            !ev->valuestring[0]) {
             cJSON_Delete(j);
             return espos_httpd_send_error(req, "400 Bad Request", "validation", "expect needs a version and a url");
         }
