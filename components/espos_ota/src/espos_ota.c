@@ -398,6 +398,17 @@ static void remember_skip(const espos_ota_handoff_t *job)
     }
 }
 
+/* A hand-off for a build the user confirmed marks its version with a leading
+ * '=': the recovery then refuses an image of another version. Marked inside
+ * the string so a recovery from before the mark still reads the record; it
+ * installs without the check. */
+#define HANDOFF_EXPECT '='
+
+static const char *handoff_build(const espos_ota_handoff_t *h)
+{
+    return h->build[0] == HANDOFF_EXPECT ? h->build + 1 : h->build;
+}
+
 /* By URL and version both: a manifest may serve every release from one URL
  * (".../latest/download/fw.bin"), and a later release there must install. */
 static bool is_skipped(const char *url, const char *version)
@@ -411,7 +422,7 @@ static bool is_skipped(const char *url, const char *version)
     esp_err_t err = nvs_get_blob(h, HANDOFF_SKIP, &skip, &len);
     nvs_close(h);
     return err == ESP_OK && len == sizeof(skip) && espos_ota_handoff_valid(&skip) && strcmp(skip.url, url) == 0 &&
-           strcmp(skip.build, version) == 0;
+           strcmp(handoff_build(&skip), version) == 0;
 }
 
 static uint8_t offline_rollbacks_get(void)
@@ -548,7 +559,7 @@ static void safeboot_init(void)
 /* The app cannot write the slot it runs from: it hands the URL to the
  * recovery and boots it. Nothing is erased until the recovery has the
  * network and starts the download. */
-static void hand_off(const char *url, const char *project, bool insecure)
+static void hand_off(const char *url, const char *project, bool insecure, const char *expect_version)
 {
     esp_err_t err = espos_ota_port_recovery_ok();
     if (err != ESP_OK) {
@@ -561,11 +572,18 @@ static void hand_off(const char *url, const char *project, bool insecure)
     snprintf(job.project, sizeof(job.project), "%s", project);
     snprintf(job.url, sizeof(job.url), "%s", url);
     espos_ota_port_app_id(job.from);
-    lock();
-    if (s.have_avail && strcmp(s.avail.url, url) == 0) {
-        snprintf(job.build, sizeof(job.build), "%s", s.avail.version);
+    if (expect_version) {
+        if (snprintf(job.build, sizeof(job.build), "%c%s", HANDOFF_EXPECT, expect_version) >= (int)sizeof(job.build)) {
+            set_state(ESPOS_OTA_FAILED, "the confirmed version is too long to hand to the recovery");
+            return;
+        }
+    } else {
+        lock();
+        if (s.have_avail && strcmp(s.avail.url, url) == 0) {
+            snprintf(job.build, sizeof(job.build), "%s", s.avail.version);
+        }
+        unlock();
     }
-    unlock();
     err = handoff_store(&job);
     if (err != ESP_OK) {
         char e[96];
@@ -744,8 +762,7 @@ static void post_update_event(int32_t id)
 }
 
 /* expect_version: the version the user confirmed, checked against the image
- * itself (NULL for none). A safeboot hand-off carries only the URL, so there
- * the recovery installs whatever the URL serves, as before. */
+ * itself (NULL for none). A safeboot hand-off carries it to the recovery. */
 static void do_install(const char *url, const char *expect_version)
 {
     bool insecure;
@@ -770,7 +787,7 @@ static void do_install(const char *url, const char *expect_version)
             set_state(ESPOS_OTA_FAILED, "a radio co-processor update is running");
             return;
         }
-        hand_off(url, project, insecure);
+        hand_off(url, project, insecure, expect_version);
         return;
     }
     if (s.layout == ESPOS_OTA_LAYOUT_RECOVERY && !project[0]) {
@@ -781,9 +798,16 @@ static void do_install(const char *url, const char *expect_version)
     }
     /* The recovery installs the handed-over job with the app's settings, which
      * may differ from the ones it reads itself. */
+    char job_expect[ESPOS_OTA_VERSION_MAX];
     bool from_job = s.layout == ESPOS_OTA_LAYOUT_RECOVERY && s.have_job && strcmp(url, s.job.url) == 0;
     if (from_job) {
         insecure = s.job.allow_insecure;
+        if (s.job.build[0] == HANDOFF_EXPECT) {
+            /* build is NUL-terminated (espos_ota_handoff_valid) and as long as job_expect */
+            memcpy(job_expect, s.job.build + 1, sizeof(job_expect) - 1);
+            job_expect[sizeof(job_expect) - 1] = '\0';
+            expect_version = job_expect;
+        }
 #if !CONFIG_MBEDTLS_CERTIFICATE_BUNDLE && CONFIG_SECURE_SIGNED_ON_UPDATE
         /* The recovery is built without a CA bundle to leave room for the app
          * (recovery/sdkconfig.defaults), yet the app may hand over an https

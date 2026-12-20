@@ -121,6 +121,10 @@ and a small recovery app in the `factory` slot (1344 KB), the idea of
    a board flashed with an older recovery keeps waiting for an install
    after an offline rollback until it is flashed over USB with the merged
    `-4mb-safeboot` image of a newer release.
+   A build confirmed on the OTA page goes over with its version marked in
+   the record's `build` field (`=0.7.0`), so the format stays the same;
+   a recovery from espOS 0.44 on refuses an image of another version,
+   an older one installs what the URL serves.
 
 The price is the second app. A failed update leaves the device in the
 recovery, reachable and waiting for the next install, but without its app
