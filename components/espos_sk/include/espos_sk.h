@@ -444,7 +444,8 @@ esp_err_t espos_sk_put_respond(const char *request_id, const char *state, int st
  * stream is not connected (nothing can drain, so the caller should not
  * wait) or dropped while waiting (what had not gone out by then may be
  * lost), and ESP_FAIL when a PUT answer given meanwhile was dropped
- * unsent after waiting about 65 s for room or memory. A deferred PUT
+ * unsent: after waiting about 65 s for room or memory, or at once when a
+ * handler that answered synchronously found neither. A deferred PUT
  * counts as pending until its answer went out or it expired, its
  * worker's time included. Blocks the calling task; never call it from the
  * stream task or a subscription callback.

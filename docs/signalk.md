@@ -532,8 +532,9 @@ the deadline passed, and `ESP_ERR_INVALID_STATE` when the stream is down and
 nothing can be sent, or dropped while it waited, so what had not gone out
 by then may be lost. A deferred PUT counts until its answer went out or
 it expired, the worker's time included, and `ESP_FAIL` says that an answer
-given meanwhile was dropped unsent after waiting about 65 s for room or
-memory.
+given meanwhile was dropped unsent: after waiting about 65 s for room or
+memory, or at once when a handler that answered synchronously found
+neither.
 Never call it from the stream task or a subscription callback.
 
 The message being written at that moment counts as pending until the write
