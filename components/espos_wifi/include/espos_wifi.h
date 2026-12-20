@@ -132,6 +132,9 @@ typedef struct {
     /* Config slots (bit N: ssidN) WiFi skips because their BSSID pin cannot
      * be read: tried unpinned they could join another access point. */
     uint8_t bad_pin_slots;
+    /* The config slot (ssidN) of sm.net_index, -1 if none: the index counts
+     * only the networks WiFi tries, which skip empty and bad-pin slots. */
+    int8_t network_slot;
     /* The config revision (espos_config_revision()) taken before the
      * credentials the station tries were read, "" if none: a repair that
      * expects the password unchanged since then cannot overwrite one written

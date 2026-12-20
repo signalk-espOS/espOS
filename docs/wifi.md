@@ -502,7 +502,7 @@ with: use that, or the image overwrites the partitions after it.
 ```json
 {
   "state": "connected", "sta_enabled": true, "hostname": "espos-1a2b",
-  "network_index": 0, "ssid": "Boat", "bssid": "aa:bb:cc:dd:ee:ff", "channel": 6, "rssi": -59,
+  "network_index": 0, "network_slot": 0, "ssid": "Boat", "bssid": "aa:bb:cc:dd:ee:ff", "channel": 6, "rssi": -59,
   "ip": "192.168.1.23", "netmask": "255.255.255.0", "gateway": "192.168.1.1", "connected_s": 26,
   "reason": {"code": 0, "text": ""},
   "attempt": 0, "round": 0, "connect_count": 1, "disconnect_count": 0,

@@ -897,6 +897,7 @@ static void snapshot_locked(espos_wifi_status_t *out)
         }
     }
     out->bad_pin_slots = s.bad_pin_slots;
+    out->network_slot = s.sm.st.net_index >= 0 && (size_t)s.sm.st.net_index < s.sm.cfg.net_count ? (int8_t)s.net_slot[s.sm.st.net_index] : -1;
     _Static_assert(sizeof(out->cfg_rev) == sizeof(s.cfg_rev), "cfg_rev holds a config revision");
     memcpy(out->cfg_rev, s.cfg_rev, sizeof(out->cfg_rev));
     strcpy(out->hostname, s.hostname);
@@ -977,6 +978,9 @@ static char *status_to_json(const espos_wifi_status_t *st)
     cJSON_AddBoolToObject(root, "sta_enabled", st->sm.sta_enabled);
     cJSON_AddStringToObject(root, "hostname", st->hostname);
     cJSON_AddNumberToObject(root, "network_index", st->sm.net_index);
+    if (st->network_slot >= 0) {
+        cJSON_AddNumberToObject(root, "network_slot", st->network_slot);
+    }
     if (st->sm.state == ESPOS_WIFI_ST_CONNECTED || st->sm.state == ESPOS_WIFI_ST_OBTAINING_IP) {
         char b[18];
         bssid_str(st->sm.link.bssid, b);

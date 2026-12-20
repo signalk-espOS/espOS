@@ -154,7 +154,7 @@ export function WifiPage() {
           <h2>Connection <Badge kind={kind}>{wifi?.state ?? "…"}</Badge></h2>
           {wifi && (
             <>
-              {wifi.ssid && <Row k="Network">{wifi.ssid} <span class="muted">(slot {(wifi.network_index ?? 0) + 1})</span></Row>}
+              {wifi.ssid && <Row k="Network">{wifi.ssid} <span class="muted">(slot {(wifi.network_slot ?? wifi.network_index ?? 0) + 1})</span></Row>}
               {wifi.bssid && <Row k="BSSID"><span class="mono">{wifi.bssid}</span> <span class="muted">ch {wifi.channel} · {wifi.rssi} dBm</span></Row>}
               {wifi.ip && <Row k="IP">{wifi.ip} <span class="muted">/ {wifi.netmask} via {wifi.gateway}</span></Row>}
               <Row k="Hostname">{wifi.hostname}</Row>
@@ -211,7 +211,7 @@ export function WifiPage() {
             <tbody>
               {nets.map((n) => (
                 <Fragment key={n.i}>
-                  <tr class={wifi?.network_index === n.i && wifi.state === "connected" ? "sel" : ""}>
+                  <tr class={(wifi?.network_slot ?? wifi?.network_index) === n.i && wifi?.state === "connected" ? "sel" : ""}>
                     <td>{n.i + 1}</td>
                     <td>{n.ssid || <span class="muted">–</span>}{n.bssid && <div class="mono small muted">{n.bssid}</div>}</td>
                     <td>{n.ssid ? (n.psk ? "••••••••" : <span class="muted">open</span>) : ""}</td>

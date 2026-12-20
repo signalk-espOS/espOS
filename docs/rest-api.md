@@ -732,7 +732,8 @@ unix-millisecond value or `tz` is too long.
 The status document described in [wifi.md](wifi.md): `state` ∈
 `disabled unconfigured connecting obtaining_ip connected backoff`,
 `reason: {code, text}`, link/IP details, `backoff_ms` while backing off,
-counters, `refused: [{ssid, slot, bssid, key}]` (the networks whose password was refused,
+counters, `network_slot` (the `ssidN` slot of the network tried or joined; `network_index`
+counts only the networks WiFi tries, which skip empty and bad-pin slots), `refused: [{ssid, slot, bssid, key}]` (the networks whose password was refused,
 `slot` the `ssidN` they are saved in, `bssid` its pin in lower case or `""`, `key` when
 it is a 64-digit key, `rev` the config revision taken before the refused password was read;
 a page offers the repair only where slot, SSID and pin still match its config, and sends

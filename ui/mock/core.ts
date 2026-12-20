@@ -244,7 +244,7 @@ export function createMock(opts: MockOptions): Mock {
     portal: { active: boolean; ssid: string; force: string; ip: string; clients: number; hold: boolean };
     refused: { ssid: string; slot: number; bssid: string; key: boolean; rev?: string }[];
     bad_pin: number[];
-    ssid?: Scalar | undefined; network_index?: number; backoff_ms?: number;
+    ssid?: Scalar | undefined; network_index?: number; network_slot?: number | undefined; backoff_ms?: number;
     ip?: string; gateway?: string; netmask?: string; rssi?: number; channel?: number; bssid?: string;
   }
   const portalSsid = "espOS-" + profile.hostname.replace(/^espos-/, "");
@@ -273,7 +273,8 @@ export function createMock(opts: MockOptions): Mock {
     // slot before it reads the pin.
     const pskOk = (p: Scalar | undefined) => { const n = typeof p === "string" ? new TextEncoder().encode(p).length : 0; return n === 0 || n >= 8; };
     wifi.bad_pin = [0, 1, 2, 3].filter((i) => c[`ssid${i}`] && pskOk(c[`psk${i}`]) && !pinOk(c[`bssid${i}`]));
-    const nets = [0, 1, 2, 3].filter((i) => c[`ssid${i}`] && pinOk(c[`bssid${i}`]) && pskOk(c[`psk${i}`])).map((i) => c[`ssid${i}`]);
+    const slots = [0, 1, 2, 3].filter((i) => c[`ssid${i}`] && pinOk(c[`bssid${i}`]) && pskOk(c[`psk${i}`]));
+    const nets = slots.map((i) => c[`ssid${i}`]);
     if (!c["sta_enabled"]) {
       Object.assign(wifi, { state: "disabled", reason: { code: 1005, text: "station disabled by configuration" } });
       wifi.portal.active = true; delete wifi.ip; return wifiEmit();
@@ -283,7 +284,7 @@ export function createMock(opts: MockOptions): Mock {
       wifi.portal.active = true; delete wifi.ip; return wifiEmit();
     }
     const idx = nets.findIndex((s) => scanResults.some((r) => r.ssid === s));
-    Object.assign(wifi, { state: "connecting", ssid: nets[Math.max(idx, 0)], network_index: Math.max(idx, 0), attempt: wifi.attempt + 1 });
+    Object.assign(wifi, { state: "connecting", ssid: nets[Math.max(idx, 0)], network_index: Math.max(idx, 0), network_slot: slots[Math.max(idx, 0)], attempt: wifi.attempt + 1 });
     delete wifi.ip; wifiEmit();
     logAndMark("I", "espos_wifi", `connecting to ${String(wifi.ssid)}`);
     wifiTimer = later(() => {
@@ -958,7 +959,7 @@ export function createMock(opts: MockOptions): Mock {
   if (readOnly) {
     // Settled from the first request: a visitor opening the page sees a
     // device at work, not one walking through its first boot.
-    wifi.ssid = joined; wifi.network_index = 0; wifi.attempt = 1;
+    wifi.ssid = joined; wifi.network_index = 0; wifi.network_slot = 0; wifi.attempt = 1;
     wifiJoin(joined);
     logAndMark("I", "espos_wifi", `connected: ${joined} ip=${profile.ip} rssi=${String(wifi.rssi)}`);
     skFound();

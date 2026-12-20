@@ -1705,6 +1705,7 @@ class WifiTests(unittest.TestCase):
         self.assertEqual(js["gateway"], "10.0.0.1")
         self.assertEqual(js["rssi"], -55)
         self.assertEqual(js["network_index"], 0)
+        self.assertEqual(js["network_slot"], 0)
         self.assertEqual(js["connect_count"], 1)
         self.assertFalse(js["portal"]["active"])      # portal goes down once connected
         self.assertEqual(js["portal"]["force"], "auto")  # by the policy, not by a request
