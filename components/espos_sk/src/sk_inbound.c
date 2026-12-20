@@ -145,6 +145,7 @@ static struct {
     put_handler_t *handlers;   /* ESPOS_SK_MAX_PUT_HANDLERS, allocated on first register */
     put_withdraw_t *withdraws; /* ESPOS_SK_MAX_PUT_HANDLERS, allocated with handlers */
     uint32_t put_gen;          /* bumped on every register and unregister */
+    bool puts_closed;          /* espos_sk_put_admit(false): 503 to every PUT */
     /* The newest gen a slot held when another path took it over: that path's
      * history is gone, so a GET begun before it counts every path touched. */
     uint32_t put_evicted_gen;
@@ -811,6 +812,14 @@ esp_err_t espos_sk_put_complete(espos_sk_put_token_t token, int status_code, con
 
 /* ------------------------------------------- called by the stream task */
 
+void espos_sk_put_admit(bool admit)
+{
+    ensure_init();
+    lock();
+    s.puts_closed = !admit;
+    unlock();
+}
+
 void espos_sk_inbound_revoke(void)
 {
     ensure_init();
@@ -824,6 +833,9 @@ void espos_sk_inbound_set_connected(bool connected)
     ensure_init();
     lock();
     s.connected = connected;
+    if (connected) {
+        s.puts_closed = false;
+    }
     /* What the server can do is learned again from each connection's hello. */
     s.server_ids = false;
     if (!connected) {
@@ -1199,11 +1211,17 @@ static bool dispatch_put(const espos_sk_update_t *u, void *arg)
             break;
         }
     }
+    bool closed = s.puts_closed;
     unlock();
 
     if (!can_answer) {
         ESP_LOGW(TAG, "PUT %s: no room to answer, not applied", u->path);
         frame_fail(503, "device busy, not applied");
+        *answered = true;
+        return true;
+    }
+    if (closed) {
+        frame_fail(503, "device going to sleep, not applied");
         *answered = true;
         return true;
     }

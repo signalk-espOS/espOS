@@ -1100,6 +1100,9 @@ TEST_CASE("a PENDING answer extends the wait for the final one", "[inbound][putm
     TEST_ASSERT_NOT_NULL(end);
     memcpy(id, at, (size_t)(end - at));
 
+    /* PENDING a second after the PUT: the wait counts from it, not from
+     * the PUT, so it still runs at 65.5 s after the PUT */
+    vTaskDelay(pdMS_TO_TICKS(1000));
     char reply[160];
     snprintf(reply, sizeof(reply), "{\"requestId\":\"%s\",\"state\":\"PENDING\",\"statusCode\":202}", id);
     char err[64];
@@ -1109,12 +1112,15 @@ TEST_CASE("a PENDING answer extends the wait for the final one", "[inbound][putm
 
     espos_sk_inbound_tick(t0 + 30000); /* past the 10 s for a first answer */
     TEST_ASSERT_EQUAL(1, s_put_calls);
+    espos_sk_inbound_tick(t0 + 65500);
+    TEST_ASSERT_EQUAL(1, s_put_calls);
     snprintf(reply, sizeof(reply), "{\"requestId\":\"%s\",\"state\":\"COMPLETED\",\"statusCode\":200}", id);
     espos_sk_inbound_handle_frame(reply, strlen(reply), err, sizeof(err));
     TEST_ASSERT_EQUAL(2, s_put_calls);
     TEST_ASSERT_EQUAL_STRING("COMPLETED", s_put_state);
 
     /* and one that never comes still ends */
+    uint32_t t1 = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put("pm38.state", "false", on_put_result, NULL));
     drain();
     at = strstr(s_frames[0], "\"requestId\":\"") + strlen("\"requestId\":\"");
@@ -1124,10 +1130,49 @@ TEST_CASE("a PENDING answer extends the wait for the final one", "[inbound][putm
     snprintf(reply, sizeof(reply), "{\"requestId\":\"%s\",\"state\":\"PENDING\",\"statusCode\":202}", id);
     espos_sk_inbound_handle_frame(reply, strlen(reply), err, sizeof(err));
     TEST_ASSERT_EQUAL(3, s_put_calls);
-    espos_sk_inbound_tick(t0 + 30000);
+    espos_sk_inbound_tick(t1 + 30000);
     TEST_ASSERT_EQUAL(3, s_put_calls);
-    espos_sk_inbound_tick(t0 + 70000);
+    espos_sk_inbound_tick(t1 + 70000);
     TEST_ASSERT_EQUAL(4, s_put_calls);
     TEST_ASSERT_EQUAL_STRING("TIMEOUT", s_put_state);
+    stream_down();
+}
+
+static int s_admit_calls;
+
+static esp_err_t on_put_admit_count(const char *path, const char *value_json, void *arg)
+{
+    (void)path;
+    (void)value_json;
+    (void)arg;
+    s_admit_calls++;
+    return ESP_OK;
+}
+
+/* A device about to sleep takes no new PUT: it would be cut off or never
+ * confirmed. The client hears 503 instead of nothing. */
+TEST_CASE("a closed admission answers 503 without the handler", "[inbound][putmeta]")
+{
+    stream_up();
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm39.state", on_put_admit_count, NULL));
+    drain();
+    s_admit_calls = 0;
+    espos_sk_put_admit(false);
+    TEST_ASSERT_TRUE(put_frame("req-39a", "{\"path\":\"pm39.state\",\"value\":true}"));
+    TEST_ASSERT_EQUAL(0, s_admit_calls);
+    drain();
+    TEST_ASSERT_EQUAL(1, frames_with("\"statusCode\":503"));
+    espos_sk_put_admit(true);
+    TEST_ASSERT_TRUE(put_frame("req-39b", "{\"path\":\"pm39.state\",\"value\":true}"));
+    TEST_ASSERT_EQUAL(1, s_admit_calls);
+    drain();
+    /* a new connection takes PUTs again */
+    espos_sk_put_admit(false);
+    stream_up();
+    drain();
+    TEST_ASSERT_TRUE(put_frame("req-39c", "{\"path\":\"pm39.state\",\"value\":true}"));
+    TEST_ASSERT_EQUAL(2, s_admit_calls);
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm39.state"));
+    drain();
     stream_down();
 }

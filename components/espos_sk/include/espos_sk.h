@@ -383,6 +383,17 @@ esp_err_t espos_sk_put_complete(espos_sk_put_token_t token, int status_code, con
  */
 bool espos_sk_put_live(espos_sk_put_token_t token);
 
+/**
+ * Stop (false) or resume (true) taking PUTs from the server. While stopped,
+ * a PUT is answered 503 without reaching its handler; requests a handler
+ * already took, deferred ones included, are not affected, and
+ * espos_sk_flush() still waits for them. For a device about to sleep:
+ * espos_power stops PUTs before its flush, so none can start in the last
+ * moments before the device goes dark. A new connection takes PUTs again.
+ * Any task.
+ */
+void espos_sk_put_admit(bool admit);
+
 #define ESPOS_SK_MAX_PUT_HANDLERS 16
 esp_err_t espos_sk_put_handler_register(const char *path, espos_sk_put_handler_t cb, void *arg);
 /**

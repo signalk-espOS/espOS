@@ -114,6 +114,9 @@ static esp_err_t go_to_sleep(const char *why)
 {
     uint32_t awake_ms = espos_power_port_uptime_ms();
 #if ESPOS_POWER_HAVE_SK
+    /* No PUT may start from here on: one a handler took after the flush,
+     * during the grace below, would be cut off or never confirmed. */
+    espos_sk_put_admit(false);
     espos_sk_ws_status_t ws;
     if (s.flush_ms > 0 && espos_sk_ws_get_status(&ws) == ESP_OK && ws.connected) {
         esp_err_t err = espos_sk_flush(s.flush_ms);
@@ -127,7 +130,11 @@ static esp_err_t go_to_sleep(const char *why)
      * so the next boot is one more. */
     espos_power_port_rtc_save(s.wake_count + 1, awake_ms);
     ESP_LOGI(TAG, "sleeping %u s after %u ms awake (%s)", (unsigned)s.interval_s, (unsigned)awake_ms, why);
-    return espos_power_port_deep_sleep((uint64_t)s.interval_s * 1000000ULL);
+    esp_err_t err = espos_power_port_deep_sleep((uint64_t)s.interval_s * 1000000ULL);
+#if ESPOS_POWER_HAVE_SK
+    espos_sk_put_admit(true); /* still awake: the platform refused */
+#endif
+    return err;
 }
 
 static void power_task(void *arg)
