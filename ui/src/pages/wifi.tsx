@@ -93,11 +93,14 @@ export function WifiPage() {
   const nets = SLOTS.map((i) => ({ i, ssid: (cfg?.[`ssid${i}`] as string) || "", psk: (cfg?.[`psk${i}`] as string) || "", bssid: (cfg?.[`bssid${i}`] as string) || "" }));
   // As the firmware prints a pin: lower case, two digits an octet.
   // Read by the firmware's rule (wifi_bssid.c); it skips a slot whose pin it cannot read.
-  const macKey = (b: string) => { const s = b.trim(); return /^[0-9a-f]{1,2}(:[0-9a-f]{1,2}){5}$/i.test(s) ? s.split(":").map((o) => o.padStart(2, "0")).join(":").toLowerCase() : ""; };
+  // The firmware's isspace() in the C locale: trim() would also strip a
+  // no-break space the firmware refuses as part of the pin.
+  const asciiTrim = (b: string) => b.replace(/^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/g, "");
+  const macKey = (b: string) => { const s = asciiTrim(b); return /^[0-9a-f]{1,2}(:[0-9a-f]{1,2}){5}$/i.test(s) ? s.split(":").map((o) => o.padStart(2, "0")).join(":").toLowerCase() : ""; };
   // The status names only the slot: a pin fixed since, by this page or another,
   // is no longer what WiFi skipped, so the row shows only while the pin here
   // is still one the firmware's rule cannot read.
-  const pinUnreadable = (b: string) => b.trim() !== "" && macKey(b) === "";
+  const pinUnreadable = (b: string) => asciiTrim(b) !== "" && macKey(b) === "";
   // The status may still describe the entry a newer config row replaced: match all of it.
   const refusedOf = (n: { i: number; ssid: string; bssid: string }) =>
     (wifi?.refused ?? []).find((r) => r.slot === n.i && r.ssid === n.ssid && (r.bssid ?? "") === macKey(n.bssid));
