@@ -54,6 +54,11 @@ typedef void (*espos_ota_progress_cb_t)(size_t received, size_t total, void *arg
 esp_err_t espos_ota_port_install(const char *url, bool allow_insecure, const char *expect_project,
                                  const char *expect_version, espos_ota_progress_cb_t cb, void *arg, char *err_text, size_t err_size);
 
+/** The version the image at url carries, read from its first bytes without
+ *  writing anything. err_text as for install. */
+esp_err_t espos_ota_port_peek_version(const char *url, bool allow_insecure, char version[32], char *err_text,
+                                      size_t err_size);
+
 /** Fetch a small text resource (manifest). malloc'ed, NUL-terminated. */
 esp_err_t espos_ota_port_fetch(const char *url, bool allow_insecure, size_t max, char **out, size_t *len, int *status);
 

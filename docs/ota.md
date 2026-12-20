@@ -124,8 +124,11 @@ and a small recovery app in the `factory` slot (1344 KB), the idea of
    A build confirmed on the OTA page goes over with its version in an NVS
    key of its own beside the record, so the record keeps its format. A
    recovery from espOS 0.44 on refuses an image of another version when it
-   retries the job; an older one installs what the URL serves. An install
-   asked for by hand in the recovery is not held to the job's version.
+   retries the job. The app reads the image's version from its first bytes
+   before it hands over, so an older recovery, which installs what the URL
+   serves, is open only to a change in the seconds until it downloads. An
+   install asked for by hand in the recovery is not held to the job's
+   version.
 
 The price is the second app. A failed update leaves the device in the
 recovery, reachable and waiting for the next install, but without its app

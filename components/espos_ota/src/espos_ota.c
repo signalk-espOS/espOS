@@ -617,6 +617,23 @@ static void hand_off(const char *url, const char *project, bool insecure, const 
     snprintf(job.project, sizeof(job.project), "%s", project);
     snprintf(job.url, sizeof(job.url), "%s", url);
     espos_ota_port_app_id(job.from);
+    if (expect_version) {
+        /* A recovery flashed before the expectation key installs whatever
+         * the URL serves when it gets there; checking here first leaves only
+         * a change in the seconds until then, and a newer recovery checks
+         * again before it writes. */
+        char found[32];
+        char e[96];
+        err = espos_ota_port_peek_version(url, insecure, found, e, sizeof(e));
+        if (err == ESP_OK && !espos_ota_version_same(found, expect_version)) {
+            snprintf(e, sizeof(e), "image is version %s, not the confirmed %s", found, expect_version);
+            err = ESP_ERR_INVALID_VERSION;
+        }
+        if (err != ESP_OK) {
+            set_state(ESPOS_OTA_FAILED, e);
+            return;
+        }
+    }
     lock();
     if (s.have_avail && strcmp(s.avail.url, url) == 0) {
         snprintf(job.build, sizeof(job.build), "%s", s.avail.version);

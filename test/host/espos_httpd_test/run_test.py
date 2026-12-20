@@ -1973,6 +1973,7 @@ class FirmwareServer:
 
     def __init__(self):
         self.files = {}
+        self.after_get = {}     # path -> body it serves from the second GET on
         srv = self
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -1999,6 +2000,8 @@ class FirmwareServer:
                     self.wfile.write(body)
                 except (BrokenPipeError, ConnectionResetError):
                     pass            # the device aborts rejected images mid-download
+                if self.path in srv.after_get:
+                    srv.files[self.path] = srv.after_get.pop(self.path)
 
         self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
         self.port = self.httpd.server_address[1]
@@ -2280,10 +2283,8 @@ class OtaSafebootTests(unittest.TestCase):
         self.assertEqual(js["error"], "no_rollback")
         self.assertEqual(self.ota()["running"]["layout"], "safeboot_app")
 
-    def test_06_recovery_checks_the_confirmed_version(self):
-        # The confirmed version travels with the hand-off: the recovery refuses
-        # what a shared release URL serves by then if it is another build. A
-        # label of the longest length the API takes must make the trip whole.
+    def test_06_confirmed_version_is_checked_before_and_after_the_handoff(self):
+        # A label of the longest length the API takes must make the trip whole.
         label = "9.0.0-rc.1+build.20261220.abcde"
         self.assertEqual(len(label), 31)
         url = self.fw.base + "/fw/espos-9.0.0.bin"
@@ -2294,6 +2295,20 @@ class OtaSafebootTests(unittest.TestCase):
         self.assertEqual(st, 202, js)
         js = wait_for(lambda: (lambda o: o if o["state"] == "available" else None)(self.ota()), timeout=15)
         self.assertIsNotNone(js, self.ota())
+        # The app reads the image's version before it hands anything over, so
+        # an old recovery never gets a build the user did not confirm...
+        st, _, _, js = req("POST", "/api/v1/ota", {"expect": {"version": label, "url": url}})
+        self.assertEqual(st, 202, js)
+        js = wait_for(lambda: (lambda o: o if o["state"] == "failed"
+                               and f"not the confirmed {label}" in (o.get("last_error") or "") else None)(self.ota()), timeout=15)
+        self.assertIsNotNone(js, self.ota())
+        self.assertEqual(js["running"]["layout"], "safeboot_app")
+        # ...and the recovery checks again, for an image replaced in between.
+        self.fw.image("/fw/espos-9.0.0.bin", version=label)
+        good = self.fw.files["/fw/espos-9.0.0.bin"]
+        self.fw.image("/fw/espos-9.0.0.bin", version="9.0.1")
+        self.fw.after_get["/fw/espos-9.0.0.bin"] = self.fw.files["/fw/espos-9.0.0.bin"]
+        self.fw.files["/fw/espos-9.0.0.bin"] = good
         st, _, _, js = req("POST", "/api/v1/ota", {"expect": {"version": label, "url": url}})
         self.assertEqual(st, 202, js)
         js = wait_for(lambda: (lambda o: o if o["running"]["layout"] == "safeboot_recovery" and o["state"] == "failed"

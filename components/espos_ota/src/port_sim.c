@@ -206,6 +206,49 @@ esp_err_t espos_ota_port_install(const char *url, bool allow_insecure, const cha
     return ESP_OK;
 }
 
+esp_err_t espos_ota_port_peek_version(const char *url, bool allow_insecure, char version[32], char *err_text,
+                                      size_t err_size)
+{
+    (void)allow_insecure;
+    esp_http_client_config_t hc = { .url = url, .timeout_ms = 10000, .buffer_size = 2048 };
+    esp_http_client_handle_t c = esp_http_client_init(&hc);
+    if (!c) {
+        snprintf(err_text, err_size, "no client");
+        return ESP_ERR_NO_MEM;
+    }
+    esp_err_t err = esp_http_client_open(c, 0);
+    if (err != ESP_OK) {
+        snprintf(err_text, err_size, "connect failed: %s", esp_err_to_name(err));
+        esp_http_client_cleanup(c);
+        return err;
+    }
+    (void)esp_http_client_fetch_headers(c);
+    int status = esp_http_client_get_status_code(c);
+    char head[128];
+    size_t n = 0;
+    while (status == 200 && n < sizeof(head) - 1 && !memchr(head, '\n', n)) {
+        int r = esp_http_client_read(c, head + n, (int)(sizeof(head) - 1 - n));
+        if (r <= 0) {
+            break;
+        }
+        n += (size_t)r;
+    }
+    head[n] = '\0';
+    esp_http_client_close(c);
+    esp_http_client_cleanup(c);
+    if (status != 200) {
+        snprintf(err_text, err_size, "HTTP %d", status);
+        return ESP_FAIL;
+    }
+    char proj[32], ver[32];
+    if (sscanf(head, "ESPOS-IMAGE %31s %31s", proj, ver) != 2) {
+        snprintf(err_text, err_size, "not a firmware image");
+        return ESP_ERR_INVALID_ARG;
+    }
+    snprintf(version, 32, "%s", ver);
+    return ESP_OK;
+}
+
 esp_err_t espos_ota_port_fetch(const char *url, bool allow_insecure, size_t max, char **out, size_t *len, int *status)
 {
     (void)allow_insecure;

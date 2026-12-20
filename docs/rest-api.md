@@ -1048,10 +1048,11 @@ rather than installing the new pick. The OTA page sends what it showed. The
 image's own version must be the confirmed one too, since a publisher may
 serve every release from one URL: the install fails ("image is version …,
 not the confirmed …") before anything is written. Only a leading `v` is
-ignored there: `0.7.0+2` is not `0.7.0+1`. An empty `version` is `400`. A safeboot device hands
-the confirmed version to the recovery, which checks it the same way; a
-recovery flashed before espOS 0.44 reads the hand-off but installs without
-the check (the recovery is only ever updated over USB). The signature check (`docs/ota.md`) is what vouches for the bytes
+ignored there: `0.7.0+2` is not `0.7.0+1`. An empty `version` is `400`. A safeboot device checks
+the image's version before it hands the install to the recovery, and hands
+the confirmed version over, so the recovery checks it again; a recovery
+flashed before espOS 0.44 skips that second check (the recovery is only
+ever updated over USB). The signature check (`docs/ota.md`) is what vouches for the bytes
 themselves. `url` and `expect` together are
 `400 validation`. Firmware before espOS 0.44 ignores `expect` and installs
 whatever is available; firmware that honours it says so with

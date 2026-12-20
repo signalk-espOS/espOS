@@ -244,6 +244,59 @@ esp_err_t espos_ota_port_install(const char *url, bool allow_insecure, const cha
     return ESP_OK;
 }
 
+esp_err_t espos_ota_port_peek_version(const char *url, bool allow_insecure, char version[32], char *err_text,
+                                      size_t err_size)
+{
+    if (unverifiable_https(url, allow_insecure)) {
+        snprintf(err_text, err_size,
+                 "https needs a certificate bundle this firmware was built without "
+                 "(MBEDTLS_CERTIFICATE_BUNDLE); use http, or set ota.allow_insecure");
+        return ESP_ERR_INVALID_STATE;
+    }
+    esp_http_client_config_t hc;
+    http_cfg(&hc, url, allow_insecure);
+    hc.keep_alive_enable = false;
+    esp_http_client_handle_t c = esp_http_client_init(&hc);
+    if (!c) {
+        snprintf(err_text, err_size, "no client");
+        return ESP_ERR_NO_MEM;
+    }
+    esp_err_t err = esp_http_client_open(c, 0);
+    if (err != ESP_OK) {
+        snprintf(err_text, err_size, "connect failed: %s", esp_err_to_name(err));
+        esp_http_client_cleanup(c);
+        return err;
+    }
+    (void)esp_http_client_fetch_headers(c);
+    int status = esp_http_client_get_status_code(c);
+    /* The app description sits right after the image and first segment
+     * headers, as esp_https_ota_get_img_desc() reads it. */
+    uint8_t buf[sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) + sizeof(esp_app_desc_t)];
+    size_t n = 0;
+    while (status == 200 && n < sizeof(buf)) {
+        int r = esp_http_client_read(c, (char *)buf + n, (int)(sizeof(buf) - n));
+        if (r <= 0) {
+            break;
+        }
+        n += (size_t)r;
+    }
+    esp_http_client_close(c);
+    esp_http_client_cleanup(c);
+    if (status != 200) {
+        snprintf(err_text, err_size, "HTTP %d", status);
+        return ESP_FAIL;
+    }
+    esp_app_desc_t desc;
+    memcpy(&desc, buf + sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t), sizeof(desc));
+    if (n < sizeof(buf) || buf[0] != ESP_IMAGE_HEADER_MAGIC || desc.magic_word != ESP_APP_DESC_MAGIC_WORD) {
+        snprintf(err_text, err_size, "not a firmware image");
+        return ESP_ERR_INVALID_ARG;
+    }
+    desc.version[sizeof(desc.version) - 1] = '\0';
+    snprintf(version, 32, "%s", desc.version);
+    return ESP_OK;
+}
+
 esp_err_t espos_ota_port_fetch(const char *url, bool allow_insecure, size_t max, char **out, size_t *len, int *status)
 {
     if (unverifiable_https(url, allow_insecure)) {
