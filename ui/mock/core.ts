@@ -904,19 +904,20 @@ export function createMock(opts: MockOptions): Mock {
     if (r === "/ota/check" && m === "POST") { const bad = needJson(h); if (bad) return bad; if (["checking", "downloading", "ready"].includes(ota.state)) return err(409, "busy", "an update or check is in progress"); otaCheck(); return json(202, { status: "checking" }); }
     if (r === "/ota" && m === "POST") {
       const bad = needJson(h); if (bad) return bad;
-      if (["checking", "downloading", "ready"].includes(ota.state)) return err(409, "busy", "an update or check is in progress");
       const doc = parseBody(req.body, "{}");
       if (!doc || typeof doc !== "object") return err(400, "validation", "expected a JSON object");
       const target = field(doc, "url");
-      if (target) { if (typeof target !== "string" || !/^https?:\/\//.test(target)) return err(400, "validation", "expected an http(s) URL"); otaInstall(target); }
-      else if (field(doc, "expect") !== undefined) {
-        const e = field(doc, "expect");
-        const ev = e && typeof e === "object" ? field(e, "version") : undefined, eu = e && typeof e === "object" ? field(e, "url") : undefined;
+      const expect = field(doc, "expect");
+      // The firmware compares an expectation before it looks at busy.
+      if (expect !== undefined) {
+        if (target !== undefined) return err(400, "validation", "url and expect exclude each other");
+        const ev = field(expect, "version"), eu = field(expect, "url");
         if (typeof ev !== "string" || typeof eu !== "string" || !eu) return err(400, "validation", "expect needs a version and a url");
         if (!ota.available) return err(404, "not_found", "no update known; check first");
         if (ota.available.version !== ev || ota.available.url !== eu) return err(409, "changed", "the available build is no longer the one expected; check it again");
-        otaInstall(ota.available.url);
       }
+      if (["checking", "downloading", "ready"].includes(ota.state)) return err(409, "busy", "an update or check is in progress");
+      if (target) { if (typeof target !== "string" || !/^https?:\/\//.test(target)) return err(400, "validation", "expected an http(s) URL"); otaInstall(target); }
       else if (ota.available) otaInstall(ota.available.url);
       else return err(404, "not_found", "no update known; check first");
       return json(202, { status: "installing" });

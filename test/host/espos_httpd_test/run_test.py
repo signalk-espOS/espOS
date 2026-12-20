@@ -1791,8 +1791,11 @@ class WifiTests(unittest.TestCase):
             st, _, _, js = req("POST", "/api/v1/wifi/scan", None)
             self.assertEqual((st, js["status"]), (202, "queued"))
             # The stall tick (10 s) lets it go once the band scan is written off.
-            done = wait_for(lambda: not req("GET", "/api/v1/wifi/scan")[3]["scanning"], timeout=29, step=0.25)
+            done = wait_for(lambda: (lambda sc: sc if not sc["scanning"] else None)(req("GET", "/api/v1/wifi/scan")[3]),
+                            timeout=29, step=0.25)
             self.assertTrue(done, "a band scan that never reported back still holds the queued scan")
+            self.assertFalse(done["failed"], done)
+            self.assertEqual(sorted(r["ssid"] for r in done["results"]), ["Boat", "Marina-Guest"])
         finally:
             req("POST", "/__harness/wifi/band_scan?end", {})
 
@@ -2086,6 +2089,8 @@ class OtaTests(unittest.TestCase):
             self.assertEqual((st, js["error"]), (409, "changed"), exp)
         st, _, _, js = req("POST", "/api/v1/ota", {"expect": {"version": "0.7.0"}})
         self.assertEqual((st, js["error"]), (400, "validation"))
+        st, _, _, js = req("POST", "/api/v1/ota", {"url": url, "expect": {"version": "0.7.0", "url": url}})
+        self.assertEqual((st, js["error"]), (400, "validation"))   # two selectors: neither wins
         self.assertEqual(self.ota()["state"], "available")   # nothing started
 
     def test_04_install_available_downloads_with_progress(self):

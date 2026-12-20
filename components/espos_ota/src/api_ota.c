@@ -86,6 +86,11 @@ static esp_err_t install_post(httpd_req_t *req)
     const cJSON *url = cJSON_GetObjectItem(j, "url");
     const cJSON *expect = cJSON_GetObjectItem(j, "expect");
     esp_err_t err;
+    if (url && expect) {
+        /* Two selectors: honouring one would drop the other's guard. */
+        cJSON_Delete(j);
+        return espos_httpd_send_error(req, "400 Bad Request", "validation", "url and expect exclude each other");
+    }
     if (cJSON_IsString(url) && url->valuestring[0]) {
         err = espos_ota_install_url(url->valuestring);
     } else if (expect) {
