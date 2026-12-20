@@ -54,8 +54,11 @@ typedef struct {
      * predecessor's result (espos_wifi_scanq_late). */
     uint8_t dropped;
     /* Per dropped entry, oldest first: until when its result may still come,
-     * its lost_ms again from when it was written off. */
+     * its lost_ms again from when it was written off. The first pop after
+     * the drop moves it out to the end of the popped scan's own time: if
+     * that pop was the late result, the popped scan's own comes within it. */
     uint32_t credit_until[ESPOS_WIFI_SCANQ_LEN];
+    bool credit_moved[ESPOS_WIFI_SCANQ_LEN];
     uint8_t last_owner; /* the owner pop handed the last SCAN_DONE to, its tag, */
     uint32_t last_tag;
     uint32_t last_ms;      /* when that entry was pushed, */

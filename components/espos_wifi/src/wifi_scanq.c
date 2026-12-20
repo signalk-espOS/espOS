@@ -38,6 +38,7 @@ static void drop(espos_wifi_scanq_t *q, uint8_t i)
 static void forget_credit(espos_wifi_scanq_t *q, uint8_t i)
 {
     memmove(&q->credit_until[i], &q->credit_until[i + 1], (size_t)(q->dropped - i - 1) * sizeof(q->credit_until[0]));
+    memmove(&q->credit_moved[i], &q->credit_moved[i + 1], (size_t)(q->dropped - i - 1) * sizeof(q->credit_moved[0]));
     q->dropped--;
 }
 
@@ -46,6 +47,7 @@ static void note_dropped(espos_wifi_scanq_t *q, const espos_wifi_scanq_entry_t *
     if (q->dropped == ESPOS_WIFI_SCANQ_LEN) {
         forget_credit(q, 0);
     }
+    q->credit_moved[q->dropped] = false;
     q->credit_until[q->dropped++] = now_ms + e->lost_ms;
 }
 
@@ -92,6 +94,20 @@ espos_wifi_scan_owner_t espos_wifi_scanq_pop(espos_wifi_scanq_t *q, uint32_t *ta
     q->last_tag = q->e[0].tag;
     q->last_ms = q->e[0].ms;
     q->last_lost_ms = q->e[0].lost_ms;
+    uint32_t start = q->e[0].ms, own_end = start + q->e[0].lost_ms;
+    for (uint8_t i = 0; i < q->dropped;) {
+        if ((int32_t)(start - q->credit_until[i]) >= 0) {
+            forget_credit(q, i); /* lost before this scan began: not what ends it */
+            continue;
+        }
+        if (!q->credit_moved[i]) {
+            q->credit_moved[i] = true;
+            if ((int32_t)(own_end - q->credit_until[i]) > 0) {
+                q->credit_until[i] = own_end;
+            }
+        }
+        i++;
+    }
     drop(q, 0);
     return owner;
 }
