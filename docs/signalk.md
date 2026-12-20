@@ -387,7 +387,10 @@ espos_sk_send_raw("{\"context\":\"vessels.self\",\"updates\":[…]}");
   `{"context":"vessels.self","requestId":<uuid4>,"put":{"path","value"}}`. The
   answer (`state` COMPLETED or FAILED, `statusCode`, `message`) is matched by
   `requestId` and passed to your callback; without an answer in 10 s the
-  callback gets `"TIMEOUT"`. Up to 8 can be waiting at once. While the stream
+  callback gets `"TIMEOUT"`. A `PENDING` answer (the device behind the path,
+  such as an espOS device that defers its answer, is still at work) is passed
+  on too and extends the wait to about 65 s from then, since signalk-server
+  waits 60 s for that device. Up to 8 can be waiting at once. While the stream
   is down the call returns `ESP_ERR_INVALID_STATE`, and nothing is kept for
   later: a control action must not fire minutes after someone pressed the
   button. A real server with no handler for the path answers `COMPLETED`

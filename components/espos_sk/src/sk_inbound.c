@@ -26,9 +26,13 @@ static const char *TAG = "espos_skin";
 
 #define MAX_PUTS       8
 #define PUT_TIMEOUT_MS 10000
-#define MAX_RAW        16
-#define MAX_OWED       4
-#define MAX_LATE       4 /* kept answers without a reservation */
+/* After PENDING the server waits up to 60 s for the device that took the
+ * PUT (signalk-server's put timeout); a deferring espOS device answers
+ * within that, so the callback has to stay as long. */
+#define PUT_PENDING_TIMEOUT_MS 65000
+#define MAX_RAW                16
+#define MAX_OWED               4
+#define MAX_LATE               4 /* kept answers without a reservation */
 /* Reservations for answers: the owed ones, the frame being handled, and
  * those kept while they wait for room. Never more than MAX_HELD. */
 #define MAX_HELD (MAX_OWED + 1)
@@ -74,6 +78,7 @@ typedef struct {
     espos_sk_put_cb_t cb;
     void *arg;
     uint32_t sent_ms;
+    bool pending; /* PENDING seen: waits PUT_PENDING_TIMEOUT_MS from then */
     bool used;
 } put_t;
 
@@ -1402,7 +1407,10 @@ bool espos_sk_inbound_handle_frame(const char *json, size_t len, char *err_out, 
         for (size_t i = 0; i < MAX_PUTS; i++) {
             if (s.puts[i].used && info.request_id && strcmp(s.puts[i].id, info.request_id) == 0) {
                 p = s.puts[i];
-                if (!info.state || strcmp(info.state, "PENDING") != 0) {
+                if (info.state && strcmp(info.state, "PENDING") == 0) {
+                    s.puts[i].pending = true;
+                    s.puts[i].sent_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+                } else {
                     s.puts[i].used = false;
                     if (info.status_code >= 400 || (info.state && strcmp(info.state, "FAILED") == 0)) {
                         s.puts_failed++;
@@ -1457,7 +1465,8 @@ void espos_sk_inbound_tick(uint32_t now_ms)
         late_send_locked();
     }
     for (size_t i = 0; i < MAX_PUTS; i++) {
-        if (s.puts[i].used && (int32_t)(now_ms - (s.puts[i].sent_ms + PUT_TIMEOUT_MS)) >= 0) {
+        uint32_t wait = s.puts[i].pending ? PUT_PENDING_TIMEOUT_MS : PUT_TIMEOUT_MS;
+        if (s.puts[i].used && (int32_t)(now_ms - (s.puts[i].sent_ms + wait)) >= 0) {
             put_t p = s.puts[i];
             s.puts[i].used = false;
             s.puts_failed++;

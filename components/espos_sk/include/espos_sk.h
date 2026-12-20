@@ -261,7 +261,10 @@ esp_err_t espos_sk_unsubscribe(int handle);
 /**
  * PUT a value (JSON text) to a vessels.self path over the stream. cb (may
  * be NULL) gets the server's response — state COMPLETED/FAILED with
- * statusCode — or state "TIMEOUT" after 10 s. Queued if the stream is
+ * statusCode — or state "TIMEOUT" after 10 s without an answer. A PENDING
+ * answer (the device behind the path is still at work) is passed on and
+ * extends the wait to about 65 s from then, as signalk-server itself waits
+ * 60 s for that device. Queued if the stream is
  * momentarily busy; ESP_ERR_INVALID_STATE when not connected, ESP_ERR_NO_MEM
  * when 8 requests are already in flight or the stream's queue of 16 frames
  * is full. Slots held for answers to PUTs from the server come on top of

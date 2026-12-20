@@ -1067,3 +1067,67 @@ TEST_CASE("a path's failure ends the deferral at once", "[inbound][putmeta]")
     drain();
     stream_down();
 }
+
+static char s_put_state[16];
+static int s_put_calls;
+
+static void on_put_result(const char *request_id, const char *state, int status_code, const char *message, void *arg)
+{
+    (void)request_id;
+    (void)status_code;
+    (void)message;
+    (void)arg;
+    snprintf(s_put_state, sizeof(s_put_state), "%s", state);
+    s_put_calls++;
+}
+
+/* A device that defers its answer sends PENDING first and the final answer
+ * up to 60 s later; the sending side must still be waiting for it. */
+TEST_CASE("a PENDING answer extends the wait for the final one", "[inbound][putmeta]")
+{
+    stream_up();
+    drain();
+    s_put_calls = 0;
+    uint32_t t0 = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put("pm38.state", "true", on_put_result, NULL));
+    drain();
+    TEST_ASSERT_EQUAL(1, s_n);
+    const char *at = strstr(s_frames[0], "\"requestId\":\"");
+    TEST_ASSERT_NOT_NULL(at);
+    at += strlen("\"requestId\":\"");
+    char id[48] = { 0 };
+    const char *end = strchr(at, '"');
+    TEST_ASSERT_NOT_NULL(end);
+    memcpy(id, at, (size_t)(end - at));
+
+    char reply[160];
+    snprintf(reply, sizeof(reply), "{\"requestId\":\"%s\",\"state\":\"PENDING\",\"statusCode\":202}", id);
+    char err[64];
+    espos_sk_inbound_handle_frame(reply, strlen(reply), err, sizeof(err));
+    TEST_ASSERT_EQUAL(1, s_put_calls);
+    TEST_ASSERT_EQUAL_STRING("PENDING", s_put_state);
+
+    espos_sk_inbound_tick(t0 + 30000); /* past the 10 s for a first answer */
+    TEST_ASSERT_EQUAL(1, s_put_calls);
+    snprintf(reply, sizeof(reply), "{\"requestId\":\"%s\",\"state\":\"COMPLETED\",\"statusCode\":200}", id);
+    espos_sk_inbound_handle_frame(reply, strlen(reply), err, sizeof(err));
+    TEST_ASSERT_EQUAL(2, s_put_calls);
+    TEST_ASSERT_EQUAL_STRING("COMPLETED", s_put_state);
+
+    /* and one that never comes still ends */
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put("pm38.state", "false", on_put_result, NULL));
+    drain();
+    at = strstr(s_frames[0], "\"requestId\":\"") + strlen("\"requestId\":\"");
+    end = strchr(at, '"');
+    memset(id, 0, sizeof(id));
+    memcpy(id, at, (size_t)(end - at));
+    snprintf(reply, sizeof(reply), "{\"requestId\":\"%s\",\"state\":\"PENDING\",\"statusCode\":202}", id);
+    espos_sk_inbound_handle_frame(reply, strlen(reply), err, sizeof(err));
+    TEST_ASSERT_EQUAL(3, s_put_calls);
+    espos_sk_inbound_tick(t0 + 30000);
+    TEST_ASSERT_EQUAL(3, s_put_calls);
+    espos_sk_inbound_tick(t0 + 70000);
+    TEST_ASSERT_EQUAL(4, s_put_calls);
+    TEST_ASSERT_EQUAL_STRING("TIMEOUT", s_put_state);
+    stream_down();
+}
