@@ -551,6 +551,7 @@ esp_err_t espos_config_import_json_ex(const char *json, size_t json_len, const e
         }                                              \
     } while (0)
 
+    bool stale_rev = false;
     /* Pass 1: validate everything, build the plan. Nothing is written yet. */
     for (cJSON *jns = root->child; jns; jns = jns->next) {
         const char *nsname = jns->string ? jns->string : "";
@@ -572,6 +573,8 @@ esp_err_t espos_config_import_json_ex(const char *json, size_t json_len, const e
                 have_rev = cJSON_IsString(jrev) && espos_config_revision_parse(jrev->valuestring, &since);
                 if (!have_rev) {
                     PROBLEM(false, "_expect._rev", NULL, "not a revision");
+                } else if (!stale_rev) {
+                    stale_rev = !espos_config_revision_issued(jrev->valuestring);
                 }
             }
             for (cJSON *jx = jns->child; jx; jx = jx->next) {
@@ -695,6 +698,16 @@ esp_err_t espos_config_import_json_ex(const char *json, size_t json_len, const e
 
     if (errors.n || errors.more) {
         err = ESP_ERR_INVALID_ARG;
+        goto out;
+    }
+    /* A revision from another boot, or one never handed out, holds for
+     * nothing, with or without a secret to check against it. */
+    if (stale_rev) {
+        err = ESP_ERR_INVALID_VERSION;
+        set_error(result, "_expect", "_rev", "has changed");
+        if (out_report_json) {
+            *out_report_json = make_conflict_report(result);
+        }
         goto out;
     }
 

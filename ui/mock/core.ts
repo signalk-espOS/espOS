@@ -269,8 +269,11 @@ export function createMock(opts: MockOptions): Mock {
     // As load_cfg: a slot whose pin cannot be read (wifi_bssid.c) is skipped
     // and listed in bad_pin, so it cannot join another AP of that name.
     const pinOk = (b: Scalar | undefined) => { const s = typeof b === "string" ? b.trim() : ""; return !s || /^[0-9a-f]{1,2}(:[0-9a-f]{1,2}){5}$/i.test(s); };
-    wifi.bad_pin = [0, 1, 2, 3].filter((i) => c[`ssid${i}`] && !pinOk(c[`bssid${i}`]));
-    const nets = [0, 1, 2, 3].filter((i) => c[`ssid${i}`] && pinOk(c[`bssid${i}`])).map((i) => c[`ssid${i}`]);
+    // A password of 1 to 7 characters is no valid WPA: the device skips the
+    // slot before it reads the pin.
+    const pskOk = (p: Scalar | undefined) => { const n = typeof p === "string" ? new TextEncoder().encode(p).length : 0; return n === 0 || n >= 8; };
+    wifi.bad_pin = [0, 1, 2, 3].filter((i) => c[`ssid${i}`] && pskOk(c[`psk${i}`]) && !pinOk(c[`bssid${i}`]));
+    const nets = [0, 1, 2, 3].filter((i) => c[`ssid${i}`] && pinOk(c[`bssid${i}`]) && pskOk(c[`psk${i}`])).map((i) => c[`ssid${i}`]);
     if (!c["sta_enabled"]) {
       Object.assign(wifi, { state: "disabled", reason: { code: 1005, text: "station disabled by configuration" } });
       wifi.portal.active = true; delete wifi.ip; return wifiEmit();
@@ -583,7 +586,8 @@ export function createMock(opts: MockOptions): Mock {
     if (p.type === "integer" && !Number.isInteger(v)) return "expected integer";
     if (p.type === "string" && typeof v !== "string") return "expected string";
     if (typeof v === "number" && ((p.minimum !== undefined && v < p.minimum) || (p.maximum !== undefined && v > p.maximum))) return `out of range [${p.minimum},${p.maximum}]`;
-    if (typeof v === "string" && p.maxLength !== undefined && v.length > p.maxLength) return `longer than ${p.maxLength}`;
+    // The device stores UTF-8 and counts its bytes.
+    if (typeof v === "string" && p.maxLength !== undefined && new TextEncoder().encode(v).length > p.maxLength) return `longer than ${p.maxLength} bytes`;
     if (p.enum && !p.enum.some((e) => e === v)) return `not one of ${p.enum.join(", ")}`;
     // No pattern check: the device enforces none (espos_config checks type,
     // range, length and enum), and the component reading the key decides.
@@ -704,6 +708,7 @@ export function createMock(opts: MockOptions): Mock {
       const expects: [string, string, unknown][] = [];
       const unchanged: [string, string][] = [];
       let since: number | null = null;
+      let revStale = false; // a revision this device never handed out: it holds for nothing
       const ex = doc["_expect"];
       if (ex !== undefined) {
         if (!ex || typeof ex !== "object" || Array.isArray(ex)) problems.push({ path: "_expect", message: "expected object of namespaces" });
@@ -712,7 +717,10 @@ export function createMock(opts: MockOptions): Mock {
           if (rev !== undefined) {
             const mm = typeof rev === "string" ? /^([0-9a-f]{8})-(\d+)$/.exec(rev) : null;
             if (!mm) problems.push({ path: "_expect._rev", message: "not a revision" });
-            else since = mm[1] === bootId ? Number(mm[2]) : 0;
+            else {
+              since = mm[1] === bootId ? Number(mm[2]) : 0;
+              revStale = mm[1] !== bootId || Number(mm[2]) > writeStamp;
+            }
           }
           for (const [ns, o] of Object.entries(ex)) {
             if (ns === "_rev") continue;
@@ -745,6 +753,7 @@ export function createMock(opts: MockOptions): Mock {
       const listed = problems.slice(0, MAX_PROBLEMS);
       const more = problems.length - listed.length;
       if ((!fit && problems.length) || forced) return err(400, "validation", problems[0]!.message, { path: problems[0]!.path, errors: listed, ...(more ? { errors_more: more } : {}) });
+      if (revStale) return err(409, "conflict", "has changed", { path: "_expect._rev" });
       const skippedDoc = { skipped: listed, ...(more ? { skipped_more: more } : {}) };
       const before = effective();
       for (const [ns, k, v] of expects) {

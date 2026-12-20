@@ -164,7 +164,8 @@ guess the secret. A secret can only be expected unchanged: with
 goes through only if `psk1` has not changed since that revision. Saving the
 same password again is no change (it notifies nobody, so WiFi keeps the
 revision it reported); changing it and back is. A revision from before a reboot, or
-one later than the device's current one, is `409`; a revision is taken as
+one later than the device's current one, is `409` (path `_expect._rev`) even
+with no secret to check against it; a revision is taken as
 the client gives it, so send the one read with the config, not a made-up one; `"********"` without `_rev` is
 `400`. Firmware older than `_expect` refuses it as an unknown
 namespace in strict mode but skips it with `mode=fit`, so send a

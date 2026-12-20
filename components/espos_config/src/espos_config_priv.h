@@ -51,6 +51,9 @@ typedef struct {
  * an earlier boot gives 0, which every key has been written since. false:
  * not a revision at all. */
 bool espos_config_revision_parse(const char *rev, uint64_t *since);
+/* A revision this store handed out: this boot's, and not later than its
+ * current one. Stays true once true, as the stamp only grows. */
+bool espos_config_revision_issued(const char *rev);
 
 /* Apply a validated plan under one lock. Fills changed[] with entries whose
  * effective value changed (indexes into plan) and returns their count.

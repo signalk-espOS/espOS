@@ -449,6 +449,13 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(js["path"], "app.api_key")
         st, _, _, js = req("PUT", "/api/v1/config", {"_expect": {"app": {"api_key": "********"}}})
         self.assertEqual(st, 400, js)
+        # A revision this boot never handed out holds for nothing, values only too.
+        boot, at = got["_rev"].split("-")
+        other = "%08x" % (int(boot, 16) ^ 1)
+        for rev in ("%s-%s" % (other, at), "%s-%d" % (boot, int(at) + 10**6)):
+            for path in ("/api/v1/config", "/api/v1/config?dry_run=1"):
+                st, _, _, js = req("PUT", path, {"_expect": {"_rev": rev}, "app": {"label": "x"}})
+                self.assertEqual((st, js.get("path")), (409, "_expect._rev"), js)
         # A document read with its revision goes back in strict mode.
         st, _, _, js = req("PUT", "/api/v1/config", got)
         self.assertEqual(st, 200, js)

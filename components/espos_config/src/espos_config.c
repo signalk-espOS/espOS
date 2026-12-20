@@ -1779,6 +1779,18 @@ bool espos_config_revision_parse(const char *rev, uint64_t *since)
     return true;
 }
 
+bool espos_config_revision_issued(const char *rev)
+{
+    uint64_t at = 0;
+    if (!s.inited || !espos_config_revision_parse(rev, &at) || strtoul(rev, NULL, 16) != s_boot_id) {
+        return false;
+    }
+    cfg_lock();
+    bool issued = at <= s_wlog_stamp;
+    cfg_unlock();
+    return issued;
+}
+
 static esp_err_t check_expect_locked(const espos_config_plan_entry_t *plan, size_t n, size_t *conflict_idx)
 {
     for (size_t i = 0; i < n; i++) {
