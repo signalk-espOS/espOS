@@ -136,7 +136,12 @@ and a small recovery app in the `factory` slot (1344 KB), the idea of
    allows esp-tls to skip the server check
    (`CONFIG_ESP_TLS_SKIP_SERVER_CERT_VERIFY`, set in the recovery's own
    build). An app without either needs `ota.allow_insecure` or an http
-   URL for such an install.
+   URL for such an install. Since the app reads the image first, an image
+   server that does not answer fails a confirmed install at once, before
+   anything is handed over: ask again once it answers. The version inside
+   the image must match the manifest's version for the build (only a
+   leading `v` aside), so a publisher whose manifest labels a build
+   differently from the image it serves must align the two.
 
 The price is the second app. A failed update leaves the device in the
 recovery, reachable and waiting for the next install, but without its app
