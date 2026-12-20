@@ -35,20 +35,25 @@ static void drop(espos_wifi_scanq_t *q, uint8_t i)
     q->n--;
 }
 
-static void note_dropped(espos_wifi_scanq_t *q, const espos_wifi_scanq_entry_t *e)
+static void forget_credit(espos_wifi_scanq_t *q, uint8_t i)
 {
-    if (q->dropped < ESPOS_WIFI_SCANQ_LEN) {
-        q->dropped++;
+    memmove(&q->credit_until[i], &q->credit_until[i + 1], (size_t)(q->dropped - i - 1) * sizeof(q->credit_until[0]));
+    q->dropped--;
+}
+
+static void note_dropped(espos_wifi_scanq_t *q, const espos_wifi_scanq_entry_t *e, uint32_t now_ms)
+{
+    if (q->dropped == ESPOS_WIFI_SCANQ_LEN) {
+        forget_credit(q, 0);
     }
-    q->dropped_ms = e->ms;
-    q->dropped_lost_ms = e->lost_ms;
+    q->credit_until[q->dropped++] = now_ms + e->lost_ms;
 }
 
 static void expire(espos_wifi_scanq_t *q, uint32_t now_ms)
 {
     for (uint8_t i = 0; i < q->n;) {
         if (now_ms - q->e[i].ms >= q->e[i].lost_ms) {
-            note_dropped(q, &q->e[i]);
+            note_dropped(q, &q->e[i], now_ms);
             drop(q, i);
         } else {
             i++;
@@ -61,7 +66,7 @@ void espos_wifi_scanq_push(espos_wifi_scanq_t *q, espos_wifi_scan_owner_t owner,
 {
     expire(q, now_ms);
     if (q->n == ESPOS_WIFI_SCANQ_LEN) {
-        note_dropped(q, &q->e[0]);
+        note_dropped(q, &q->e[0], now_ms);
         drop(q, 0);
     }
     q->e[q->n++] = (espos_wifi_scanq_entry_t) { .owner = (uint8_t)owner, .tag = tag, .ms = now_ms, .lost_ms = lost_ms };
@@ -96,14 +101,25 @@ espos_wifi_scan_owner_t espos_wifi_scanq_late(espos_wifi_scanq_t *q, uint32_t *t
     if (q->n || !q->dropped || q->last_owner == ESPOS_WIFI_SCAN_NONE) {
         return ESPOS_WIFI_SCAN_NONE;
     }
-    /* The owner's own result comes within its own scan's time, and the
-     * dropped scan's late one within twice its: past either, that result
-     * was lost after all, and a SCAN_DONE with nothing owed is nobody's. */
-    if (now_ms - q->last_ms >= q->last_lost_ms || now_ms - q->dropped_ms >= 2u * q->dropped_lost_ms) {
+    /* The owner's own result comes within its own scan's time: past it, a
+     * SCAN_DONE with nothing owed is nobody's. */
+    if (now_ms - q->last_ms >= q->last_lost_ms) {
         q->dropped = 0;
         return ESPOS_WIFI_SCAN_NONE;
     }
-    q->dropped--;
+    /* A dropped entry whose result has not come within its own time again
+     * was lost after all, and gives nobody a credit. */
+    for (uint8_t i = 0; i < q->dropped;) {
+        if ((int32_t)(now_ms - q->credit_until[i]) >= 0) {
+            forget_credit(q, i);
+        } else {
+            i++;
+        }
+    }
+    if (!q->dropped) {
+        return ESPOS_WIFI_SCAN_NONE;
+    }
+    forget_credit(q, 0);
     if (tag) {
         *tag = q->last_tag;
     }

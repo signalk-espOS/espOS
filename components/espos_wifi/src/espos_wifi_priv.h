@@ -21,7 +21,7 @@ typedef struct {
     esp_err_t (*deinit)(void);
     const espos_wifi_port_t *sm_port;            /* connect/disconnect/portal/timer/now/random */
     int8_t (*rssi)(void);                        /* current STA RSSI, 0 if unknown */
-    esp_err_t (*scan_start)(void);               /* results via espos_wifi_scan_done() */
+    esp_err_t (*scan_start)(uint32_t gen);       /* results via espos_wifi_scan_done(gen, …) */
     esp_err_t (*set_ps)(const char *mode);       /* "none" | "min" | "max" */
     /* wifi.tx_power in dBm, 0 = the driver default. The port keeps it and
      * applies it again whenever the radio restarts or changes mode. NULL =
@@ -56,9 +56,9 @@ void espos_wifi_request_fresh_reconnect(void);
 void espos_wifi_request_band(bool move);
 /* The port's band scan has ended (or never started). */
 void espos_wifi_band_scan_end(void);
-void espos_wifi_scan_done(const espos_wifi_scan_entry_t *entries, size_t n);
+void espos_wifi_scan_done(uint32_t gen, const espos_wifi_scan_entry_t *entries, size_t n);
 /* The driver ran the scan but it failed: reported apart from an empty result. */
-void espos_wifi_scan_failed(void);
+void espos_wifi_scan_failed(uint32_t gen);
 /* Effective portal SSID/PSK for the port to bring the AP up with. */
 void espos_wifi_portal_credentials(char ssid[33], char psk[65]);
 

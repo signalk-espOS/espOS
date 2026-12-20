@@ -689,7 +689,7 @@ static void drain_all(void)
             if (!go) {
                 break;
             }
-            esp_err_t e = s.drv->scan_start();
+            esp_err_t e = s.drv->scan_start(gen);
             lock();
             bool same = s.scanning && s.scan_gen == gen;
             bool failed = e != ESP_OK && e != ESP_ERR_INVALID_STATE && same;
@@ -1135,7 +1135,7 @@ esp_err_t espos_wifi_scan_start(void)
         return ESP_OK;
     }
     unlock();
-    esp_err_t err = s.drv->scan_start();
+    esp_err_t err = s.drv->scan_start(gen);
     if (err == ESP_ERR_INVALID_STATE) {
         /* The driver is busy for a reason the machine does not show (its
          * association, or a scan it runs for one): wait for the next change. */
@@ -1190,12 +1190,14 @@ static void scan_publish(void)
     }
 }
 
-void espos_wifi_scan_failed(void)
+void espos_wifi_scan_failed(uint32_t gen)
 {
     lock();
-    if (s.scanning && s.scan_queued) {
+    /* The late end of one written off: a newer scan, started or still
+     * queued, is not the one that failed. */
+    if (gen != s.scan_gen || (s.scanning && s.scan_queued)) {
         unlock();
-        return; /* the late end of one written off: the queued one is not started yet */
+        return;
     }
     scan_failed_locked();
     unlock();
@@ -1219,12 +1221,13 @@ void espos_wifi_set_verifying(bool verifying)
     }
 }
 
-void espos_wifi_scan_done(const espos_wifi_scan_entry_t *entries, size_t n)
+void espos_wifi_scan_done(uint32_t gen, const espos_wifi_scan_entry_t *entries, size_t n)
 {
     lock();
-    if (s.scanning && s.scan_queued) {
-        /* The late result of a scan written off. The queued one has not
-         * reached the radio, so this is not its survey: it keeps waiting. */
+    if (gen != s.scan_gen || (s.scanning && s.scan_queued)) {
+        /* The late result of a scan written off. A newer scan is on the radio
+         * or waiting for it, and this is not its survey; with none, the late
+         * survey is still the newest there is. */
         unlock();
         return;
     }

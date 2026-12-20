@@ -1144,7 +1144,7 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         if (e && e->status != 0) {
             ESP_LOGW(TAG, "scan failed (status %" PRIu32 ")", (uint32_t)e->status);
             esp_wifi_clear_ap_list();
-            espos_wifi_scan_failed();
+            espos_wifi_scan_failed(tag);
             break;
         }
         uint16_t n = 0;
@@ -1186,10 +1186,10 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         }
         if (read_failed) {
             if (!late) {
-                espos_wifi_scan_failed(); /* not an empty result: the last one stays */
+                espos_wifi_scan_failed(tag); /* not an empty result: the last one stays */
             }
         } else {
-            espos_wifi_scan_done(out, count);
+            espos_wifi_scan_done(tag, out, count);
         }
         free(out);
         free(recs);
@@ -1703,9 +1703,9 @@ static int8_t d_rssi(void)
     return 0;
 }
 
-static esp_err_t d_scan_start(void)
+static esp_err_t d_scan_start(uint32_t gen)
 {
-    scanq_push(ESPOS_WIFI_SCAN_WEB, 0, ESPOS_WIFI_SCANQ_WEB_LOST_MS);
+    scanq_push(ESPOS_WIFI_SCAN_WEB, gen, ESPOS_WIFI_SCANQ_WEB_LOST_MS);
     esp_err_t err = esp_wifi_scan_start(NULL, false);
     if (err != ESP_OK) {
         scanq_unpush();

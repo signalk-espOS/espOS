@@ -156,3 +156,20 @@ TEST_CASE("a dropped scan's credit runs out with that scan, not with later ones"
     /* an event no scan owes, within that web scan's time, is still nobody's */
     TEST_ASSERT_EQUAL(ESPOS_WIFI_SCAN_NONE, espos_wifi_scanq_late(&q, NULL, t + 1000));
 }
+
+TEST_CASE("each dropped scan's credit ends with its own time", "[scanq]")
+{
+    espos_wifi_scanq_t q;
+    espos_wifi_scanq_reset(&q);
+    uint32_t tag = 0;
+    espos_wifi_scanq_push(&q, ESPOS_WIFI_SCAN_BAND, 1, 0, BAND_LOST);
+    espos_wifi_scanq_push(&q, ESPOS_WIFI_SCAN_WEB, 2, BAND_LOST, WEB_LOST);            /* writes the band scan off */
+    espos_wifi_scanq_push(&q, ESPOS_WIFI_SCAN_WEB, 3, BAND_LOST + WEB_LOST, WEB_LOST); /* and the first web scan */
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_SCAN_WEB, espos_wifi_scanq_pop(&q, &tag));
+    TEST_ASSERT_EQUAL_UINT32(3, tag);
+    /* the band scan's time is up, the first web scan's is not: one credit left */
+    uint32_t t = BAND_LOST + WEB_LOST + 1000;
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_SCAN_WEB, espos_wifi_scanq_late(&q, &tag, t));
+    TEST_ASSERT_EQUAL_UINT32(3, tag);
+    TEST_ASSERT_EQUAL(ESPOS_WIFI_SCAN_NONE, espos_wifi_scanq_late(&q, &tag, t + 10));
+}
