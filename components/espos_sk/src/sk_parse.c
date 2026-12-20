@@ -254,25 +254,17 @@ char *espos_sk_put_response_frame(const char *request_id, const char *state, int
     if (!request_id || !*request_id || !state) {
         return NULL;
     }
-    size_t n = strlen(request_id) + strlen(state) + (message ? strlen(message) : 0) + 128;
-    char *frame = malloc(n);
-    if (!frame) {
+    /* Built with cJSON so a quote in the id or the message cannot break
+     * the frame. An unparseable response is never resolved by the server
+     * -- the failure mode is a 60 s hang, not a visible error. */
+    cJSON *o = cJSON_CreateObject();
+    if (!o || !cJSON_AddStringToObject(o, "requestId", request_id) || !cJSON_AddStringToObject(o, "state", state) ||
+        !cJSON_AddNumberToObject(o, "statusCode", status_code) ||
+        (message && *message && !cJSON_AddStringToObject(o, "message", message))) {
+        cJSON_Delete(o);
         return NULL;
     }
-    int w = snprintf(frame, n, "{\"requestId\":\"%s\",\"state\":\"%s\",\"statusCode\":%d", request_id, state, status_code);
-    if (message && *message) {
-        /* Built with cJSON so a message containing a quote cannot break the
-         * frame. An unescaped quote here would make the whole response
-         * unparseable, and the server would then never resolve the request
-         * -- the failure mode is a 60 s hang, not a visible error. */
-        cJSON *m = cJSON_CreateString(message);
-        char *esc = m ? cJSON_PrintUnformatted(m) : NULL;
-        if (esc) {
-            w += snprintf(frame + w, n - w, ",\"message\":%s", esc);
-            free(esc);
-        }
-        cJSON_Delete(m);
-    }
-    snprintf(frame + w, n - w, "}");
+    char *frame = cJSON_PrintUnformatted(o);
+    cJSON_Delete(o);
     return frame;
 }

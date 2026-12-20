@@ -45,6 +45,7 @@
 #include <string>
 #include <string_view>
 
+#include "esp_log.h"
 #include "espos_flow/flow.hpp"
 #include "espos_health.h"
 #include "espos_net.h"
@@ -391,8 +392,13 @@ class PutRequest : public NodeBase, public Consumer<T> {
     char buf[64];
     detail::to_json(buf, sizeof(buf), v);
     // Fire and forget: the response is logged by espos_sk, and a node that
-    // waited for it would block the flow task for the round trip.
-    espos_sk_put(path_, buf, nullptr, nullptr);
+    // waited for it would block the flow task for the round trip. A request
+    // that never left (no stream, full queue) has no response to log.
+    esp_err_t err = espos_sk_put(path_, buf, nullptr, nullptr);
+    if (err != ESP_OK) {
+      ESP_LOGW("espos_sk_flow", "PUT %s not sent: %s", path_,
+               esp_err_to_name(err));
+    }
   }
 
  private:

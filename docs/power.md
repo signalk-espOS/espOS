@@ -36,12 +36,18 @@ in this order, each winning over every later one:
 
 In a fixed order, because it cannot be taken back:
 
-1. `espos_sk_flush(power.flush_ms)` while the stream is still connected — a
+1. `espos_sk_put_admit(false)`: a PUT from now on is answered 503 without
+   reaching its handler, so none can start in the last moments awake (if
+   the platform refuses to sleep, PUTs are taken again);
+2. `espos_sk_flush(power.flush_ms)` while the stream is still connected — a
    message still being written counts as pending ([signalk.md](signalk.md),
-   "Flushing before sleep");
-2. a short pause, because handed to the socket is not yet on the wire;
-3. the wake counter and this wake's duration into RTC memory;
-4. deep sleep with a timer wake after `power.interval_s`.
+   "Flushing before sleep"), and so does a PUT whose handler deferred its
+   answer. The wait ends after `flush_ms` either way: a duty-cycled device
+   whose PUT work takes longer either raises `flush_ms` or does not defer,
+   or it sleeps with the change half made or unconfirmed;
+3. a short pause, because handed to the socket is not yet on the wire;
+4. the wake counter and this wake's duration into RTC memory;
+5. deep sleep with a timer wake after `power.interval_s`.
 
 `espos_power_sleep_now()` does the same on the application's schedule, and
 still refuses while an update is unconfirmed.

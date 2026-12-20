@@ -784,6 +784,23 @@ static void set_stream_connected(bool up)
     (void)espos_event_post(up ? ESPOS_EVENT_SK_STREAM_CONNECTED : ESPOS_EVENT_SK_STREAM_DISCONNECTED, NULL, 0);
 }
 
+/* The status first: espos_sk_flush() must see the drop before the queues it
+ * waits on are cleared. Before both, the inbound side stops taking answers,
+ * so a worker that checks espos_sk_put_live() after the close is told no.
+ * Revoking clears nothing, so flush still finds the answer owed. */
+static void mark_dropped(void)
+{
+    espos_sk_inbound_revoke();
+    lock();
+    s.st.connected = false;
+    espos_sk_delta_set_online(s.delta, false);
+    if (s.delta) {
+        /* close the window offline: its live values go, as on a close */
+        espos_sk_delta_flush(s.delta, now_ms());
+    }
+    unlock();
+}
+
 /* skLinkStalled: the device is trying (enabled, WiFi up, server and token in
  * hand, or a token check that gets no reply), the stream has worked at least once this boot, and it has now been
  * down for sk.stall_s. The WiFi state machine cannot see a wedged radio link
@@ -901,16 +918,11 @@ static void ws_task(void *arg)
                     snprintf(why, sizeof(why), "no server");
                 }
                 ESP_LOGI(TAG, "closing stream (%s)", why);
+                espos_sk_inbound_revoke();
                 esp_transport_close(ws);
                 connected = false;
+                mark_dropped();
                 set_stream_connected(false);
-                lock();
-                s.st.connected = false;
-                espos_sk_delta_set_online(s.delta, false);
-                if (s.delta) {
-                    espos_sk_delta_flush(s.delta, now_ms());
-                }
-                unlock();
                 publish_status();
             }
         }
@@ -1165,14 +1177,18 @@ static void ws_task(void *arg)
         char *frame = espos_sk_inbound_take_frame();
         if (frame) {
             ESP_LOGD(TAG, "tx %.160s", frame);
-            int w = esp_transport_ws_send_raw(ws, WS_TRANSPORT_OPCODES_TEXT | WS_TRANSPORT_OPCODES_FIN, frame, (int)strlen(frame), 3000);
+            int len = (int)strlen(frame);
+            int w = esp_transport_ws_send_raw(ws, WS_TRANSPORT_OPCODES_TEXT | WS_TRANSPORT_OPCODES_FIN, frame, len, 3000);
             free(frame);
             /* 0 is a socket that stayed unwritable for the whole timeout
              * (esp_transport_ws_send_raw returns the poll's 0): the frame did
              * not go. Counted as sent, a supportsPut withdrawal would be lost
-             * for good. Every frame here has a payload, so 0 is never a send. */
-            if (w <= 0) {
+             * for good. Every frame here has a payload, so 0 is never a send.
+             * A short count is one send() taking part of the payload: the
+             * rest never follows, and the stream is mid-frame for good. */
+            if (w < len) {
                 ESP_LOGW(TAG, "send failed; reconnecting");
+                espos_sk_inbound_revoke(); /* as in mark_dropped() */
                 lock();
                 s.st.send_errors++;
                 s.st.connected = false;
@@ -1203,9 +1219,11 @@ static void ws_task(void *arg)
         s.sending = msg != NULL;
         unlock();
         if (msg) {
-            int w = esp_transport_ws_send_raw(ws, WS_TRANSPORT_OPCODES_TEXT | WS_TRANSPORT_OPCODES_FIN, msg, (int)strlen(msg), 3000);
-            if (w <= 0) { /* 0: unwritable for the whole timeout, as above */
+            int len = (int)strlen(msg);
+            int w = esp_transport_ws_send_raw(ws, WS_TRANSPORT_OPCODES_TEXT | WS_TRANSPORT_OPCODES_FIN, msg, len, 3000);
+            if (w < len) { /* unwritable or cut short, as above */
                 ESP_LOGW(TAG, "send failed; reconnecting");
+                espos_sk_inbound_revoke(); /* as in mark_dropped() */
                 lock();
                 espos_sk_delta_requeue(s.delta, msg);
                 s.sending = false;
@@ -1366,6 +1384,7 @@ static void ws_task(void *arg)
                 } else {
                     ESP_LOGW(TAG, "stream closed by server");
                 }
+                espos_sk_inbound_revoke(); /* as in mark_dropped() */
                 lock();
                 s.st.connected = false;
                 espos_sk_delta_set_online(s.delta, false);
@@ -1382,14 +1401,7 @@ static void ws_task(void *arg)
                 publish_status();
             }
         } else if (pr < 0) {
-            lock();
-            s.st.connected = false;
-            espos_sk_delta_set_online(s.delta, false);
-            if (s.delta) {
-                /* close the window offline: its live values go, as on a close */
-                espos_sk_delta_flush(s.delta, now_ms());
-            }
-            unlock();
+            mark_dropped();
             set_error("connection error");
             esp_transport_close(ws);
             connected = false;
@@ -1399,7 +1411,9 @@ static void ws_task(void *arg)
         }
     }
     if (connected) {
+        espos_sk_inbound_revoke();
         esp_transport_close(ws);
+        mark_dropped();
         set_stream_connected(false);
     }
     if (ws) {
@@ -1425,6 +1439,12 @@ esp_err_t espos_sk_flush(uint32_t timeout_ms)
     }
     lock();
     bool connected = s.st.connected;
+    /* A drop clears what was queued: empty then means lost, not sent. So
+     * any connection but this one fails the flush. */
+    uint32_t conn = s.st.reconnects;
+    /* answers dropped after waiting too long for room: a flush that saw
+     * one go did not deliver everything it was asked to */
+    uint32_t lost = espos_sk_inbound_answers_lost();
     /* Close the current batch so what was just published becomes a message
      * the stream task can take, instead of waiting out sk.batch_ms. */
     if (s.delta && connected) {
@@ -1447,13 +1467,23 @@ esp_err_t espos_sk_flush(uint32_t timeout_ms)
         if (espos_sk_ws_get_status(&st) != ESP_OK) {
             return ESP_ERR_INVALID_STATE;
         }
-        if (!st.connected) {
+        if (!st.connected || st.reconnects != conn) {
             return ESP_ERR_INVALID_STATE;
         }
         /* A supportsPut withdrawal lives in RAM only: one still owed when
-         * the device sleeps is lost, and the path stays writable to clients. */
-        if (st.pending == 0 && st.buffered == 0 && !espos_sk_inbound_put_meta_owed()) {
-            return ESP_OK;
+         * the device sleeps is lost, and the path stays writable to clients.
+         * So is a PUT answer: a change made and never confirmed reads to the
+         * client as one that failed. */
+        if (st.pending == 0 && st.buffered == 0 && !espos_sk_inbound_put_meta_owed() &&
+            !espos_sk_inbound_frames_owed()) {
+            /* the queues may have emptied because the stream dropped since,
+             * and a worker that just finished may have published again */
+            if (espos_sk_ws_get_status(&st) != ESP_OK || !st.connected || st.reconnects != conn) {
+                return ESP_ERR_INVALID_STATE;
+            }
+            if (st.pending == 0 && st.buffered == 0) {
+                return espos_sk_inbound_answers_lost() == lost ? ESP_OK : ESP_FAIL;
+            }
         }
         if ((int32_t)(now_ms() - deadline) >= 0) {
             return ESP_ERR_TIMEOUT;

@@ -15,6 +15,17 @@ pull request. The `[Unreleased]` block below was written by hand before the
 switch; its entries belong to the next feature release and are folded into
 that section when it is cut.
 
+## 0.44.0 (2026-12-18)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Added
+* feat(sk): announce supportsPut for PUT handler paths by @dirkwa in https://github.com/signalk-espOS/espOS/pull/428
+
+
+**Full Changelog**: https://github.com/signalk-espOS/espOS/compare/v0.43.0...v0.44.0
+
 ## 0.43.0 (2026-12-17)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->

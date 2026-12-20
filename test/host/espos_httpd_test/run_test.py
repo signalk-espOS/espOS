@@ -2574,6 +2574,24 @@ class SkInboundTests(unittest.TestCase):
         self.assertEqual(res["state"], "TIMEOUT")
         self.mock.put_reply = {"state": "COMPLETED", "statusCode": 200}
 
+    def test_04b_put_pending_waits_for_final_answer(self):
+        # A device that defers its answer sends PENDING, then the final answer
+        # up to 60 s later; the 10 s for a first answer must not cut it off.
+        self.mock.put_reply = {"state": "PENDING", "statusCode": 202}
+        req("POST", "/__harness/sk/put", {"path": "deferred.path", "value": 1})
+        res = wait_for(lambda: (lambda r: r if r and r.get("state") == "PENDING" else None)
+                       (req("GET", "/__harness/sk/put")[3]), timeout=5)
+        self.assertIsNotNone(res)
+        rid = res["request_id"]
+        time.sleep(12)
+        self.assertEqual(req("GET", "/__harness/sk/put")[3]["state"], "PENDING")
+        self.mock.push({"requestId": rid, "state": "COMPLETED", "statusCode": 200})
+        res = wait_for(lambda: (lambda r: r if r and r.get("state") == "COMPLETED" else None)
+                       (req("GET", "/__harness/sk/put")[3]), timeout=5)
+        self.assertIsNotNone(res)
+        self.assertEqual(res["request_id"], rid)
+        self.mock.put_reply = {"state": "COMPLETED", "statusCode": 200}
+
     def test_05_raw_frame(self):
         frame = json.dumps({"context": "vessels.self", "updates": [{"values": [{"path": "notifications.mob", "value": {"state": "normal"}}]}]})
         st, _, _, js = req("POST", "/__harness/sk/put", {"raw": frame})

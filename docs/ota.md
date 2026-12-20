@@ -123,7 +123,7 @@ and a small recovery app in the `factory` slot (1344 KB), the idea of
    `-4mb-safeboot` image of a newer release.
    A build confirmed on the OTA page goes over with its version in an NVS
    key of its own beside the record, so the record keeps its format. A
-   recovery from espOS 0.44 on refuses an image of another version when it
+   recovery from espOS 0.45 on refuses an image of another version when it
    retries the job. The app reads the image's version from its first bytes
    before it hands over, so an older recovery, which installs what the URL
    serves, is open only to a change in the seconds until it downloads. An
