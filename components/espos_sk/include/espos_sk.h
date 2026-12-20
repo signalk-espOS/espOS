@@ -345,7 +345,10 @@ typedef uint32_t espos_sk_put_token_t;
  *
  * A request gets one answer, once every path in it has run: the first
  * failure if a path failed (the deferred answer is then dropped), else the
- * deferred answer, else 200.
+ * deferred answer, else 200. Paths run in order, so a worker that answered
+ * before a later path failed has acted, just as a handler that returned
+ * ESP_OK before it; the client sees the failure for the request as a whole.
+ * espos_sk_put_live() turns false the moment a later path fails.
  */
 espos_sk_put_token_t espos_sk_put_defer(void);
 
