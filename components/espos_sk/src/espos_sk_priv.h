@@ -498,6 +498,7 @@ static inline espos_sk_ws_zero_t espos_sk_ws_zero_read(bool data_frame, bool con
 
 /* sk_inbound.c ↔ sk_ws.c */
 void espos_sk_inbound_set_connected(bool connected);
+void espos_sk_inbound_revoke(void); /* closing: no more answers taken; clears nothing */
 char *espos_sk_inbound_take_frame(void);            /* malloc'ed; NULL when nothing to send */
 bool espos_sk_inbound_handle_frame(const char *json, size_t len, char *err_out, size_t err_size); /* false = server error frame */
 

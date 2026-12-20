@@ -356,7 +356,8 @@ espos_sk_put_token_t espos_sk_put_defer(void);
  * kept for it; if it cannot be queued at once, espOS tries again itself.
  * ESP_ERR_NOT_FOUND when the request needs no answer any more: it was
  * answered (a token is spent once its answer is queued), another path
- * failed, it expired, or its connection ended. ESP_ERR_INVALID_STATE when
+ * failed, it expired, or its connection is closing or ended.
+ * ESP_ERR_INVALID_STATE when
  * this token was answered but that answer is still waiting to be queued.
  * Any task.
  */
@@ -365,7 +366,7 @@ esp_err_t espos_sk_put_complete(espos_sk_put_token_t token, int status_code, con
 /**
  * True while a deferred PUT still waits for its worker's answer: not
  * answered yet, no other path of its request failed, its connection still
- * up, and less than about 60 s since the defer (when the server stops
+ * up and not closing, and less than about 60 s since the defer (when the server stops
  * waiting, a little before the answer itself expires). Any task. A check, not a lock: the request may be
  * given up right after it returns true, so a worker still serializes the
  * actuator itself.
@@ -374,6 +375,13 @@ bool espos_sk_put_live(espos_sk_put_token_t token);
 
 #define ESPOS_SK_MAX_PUT_HANDLERS 16
 esp_err_t espos_sk_put_handler_register(const char *path, espos_sk_put_handler_t cb, void *arg);
+/**
+ * Stop answering PUTs to path and tell the server it is no longer writable.
+ * Requests already deferred keep their tokens: the server still waits for
+ * their answers, so a worker may still complete them. Unregistering is
+ * therefore no barrier for the actuator; a caller handing the path to other
+ * code stops or drains its worker first.
+ */
 esp_err_t espos_sk_put_handler_unregister(const char *path);
 
 /**

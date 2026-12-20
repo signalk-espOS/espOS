@@ -972,8 +972,15 @@ TEST_CASE("a deferred request is live until answered or given up", "[inbound][pu
 
     TEST_ASSERT_TRUE(put_frame("req-35d", "{\"path\":\"pm35.a\",\"value\":true}"));
     espos_sk_put_token_t dropped = s_kept;
+    /* closing: answers are refused at once, but still count as owed until
+     * the queues are cleared, so a flush sees the drop and not success */
+    espos_sk_inbound_revoke();
+    TEST_ASSERT_FALSE(espos_sk_put_live(dropped));
+    TEST_ASSERT_EQUAL(ESP_ERR_NOT_FOUND, espos_sk_put_complete(dropped, 200, NULL));
+    TEST_ASSERT_TRUE(espos_sk_inbound_frames_owed());
     espos_sk_inbound_set_connected(false);
     TEST_ASSERT_FALSE(espos_sk_put_live(dropped));
+    TEST_ASSERT_FALSE(espos_sk_inbound_frames_owed());
     s_kept = 0;
     stream_up();
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm35.a"));

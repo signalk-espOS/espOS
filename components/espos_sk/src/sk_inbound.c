@@ -764,7 +764,7 @@ bool espos_sk_put_live(espos_sk_put_token_t token)
     ensure_init();
     lock();
     int k = owed_find_locked(token);
-    bool live = k >= 0 && !s.owed[k].fail_code && !s.owed[k].answered &&
+    bool live = k >= 0 && s.connected && !s.owed[k].fail_code && !s.owed[k].answered &&
                 (int32_t)(s.now_ms - (s.owed[k].since_ms + LIVE_TTL_MS)) < 0 &&
                 xTaskGetTickCount() - s.owed[k].deferred_at < pdMS_TO_TICKS(LIVE_TTL_MS);
     unlock();
@@ -785,6 +785,10 @@ esp_err_t espos_sk_put_complete(espos_sk_put_token_t token, int status_code, con
         err = ESP_ERR_NOT_FOUND; /* a later path's failure answers it */
     } else if (s.owed[k].answered) {
         err = ESP_ERR_INVALID_STATE; /* answered once already */
+    } else if (!s.connected || xTaskGetTickCount() - s.owed[k].deferred_at >= pdMS_TO_TICKS(OWED_TTL_MS)) {
+        /* the stream is closing, or the server stopped waiting before the
+         * tick got round to dropping the entry */
+        err = ESP_ERR_NOT_FOUND;
     } else {
         s.owed[k].answered = true;
         s.owed[k].code = status_code;
@@ -800,6 +804,14 @@ esp_err_t espos_sk_put_complete(espos_sk_put_token_t token, int status_code, con
 }
 
 /* ------------------------------------------- called by the stream task */
+
+void espos_sk_inbound_revoke(void)
+{
+    ensure_init();
+    lock();
+    s.connected = false;
+    unlock();
+}
 
 void espos_sk_inbound_set_connected(bool connected)
 {
@@ -1266,6 +1278,9 @@ static esp_err_t keep_unbuilt_locked(const char *request_id, bool kept, int code
     int k = -1;
     for (int i = 0; i < MAX_OWED && k < 0; i++) {
         k = s.owed[i].used ? -1 : i;
+    }
+    if (!*request_id) {
+        return ESP_ERR_INVALID_ARG; /* no response frame can carry it */
     }
     if (k < 0 || strlen(request_id) >= OWED_ID_MAX || (!kept && owed_count_locked() >= MAX_HELD)) {
         return ESP_ERR_NO_MEM;

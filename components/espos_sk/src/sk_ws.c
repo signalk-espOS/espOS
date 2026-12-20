@@ -784,6 +784,23 @@ static void set_stream_connected(bool up)
     (void)espos_event_post(up ? ESPOS_EVENT_SK_STREAM_CONNECTED : ESPOS_EVENT_SK_STREAM_DISCONNECTED, NULL, 0);
 }
 
+/* The status first: espos_sk_flush() must see the drop before the queues it
+ * waits on are cleared. Before both, the inbound side stops taking answers,
+ * so a worker that checks espos_sk_put_live() after the close is told no.
+ * Revoking clears nothing, so flush still finds the answer owed. */
+static void mark_dropped(void)
+{
+    espos_sk_inbound_revoke();
+    lock();
+    s.st.connected = false;
+    espos_sk_delta_set_online(s.delta, false);
+    if (s.delta) {
+        /* close the window offline: its live values go, as on a close */
+        espos_sk_delta_flush(s.delta, now_ms());
+    }
+    unlock();
+}
+
 /* skLinkStalled: the device is trying (enabled, WiFi up, server and token in
  * hand, or a token check that gets no reply), the stream has worked at least once this boot, and it has now been
  * down for sk.stall_s. The WiFi state machine cannot see a wedged radio link
@@ -901,17 +918,10 @@ static void ws_task(void *arg)
                     snprintf(why, sizeof(why), "no server");
                 }
                 ESP_LOGI(TAG, "closing stream (%s)", why);
+                espos_sk_inbound_revoke();
                 esp_transport_close(ws);
                 connected = false;
-                /* the status first: espos_sk_flush() must see the drop
-                 * before the queues it waits on are cleared */
-                lock();
-                s.st.connected = false;
-                espos_sk_delta_set_online(s.delta, false);
-                if (s.delta) {
-                    espos_sk_delta_flush(s.delta, now_ms());
-                }
-                unlock();
+                mark_dropped();
                 set_stream_connected(false);
                 publish_status();
             }
@@ -1384,14 +1394,7 @@ static void ws_task(void *arg)
                 publish_status();
             }
         } else if (pr < 0) {
-            lock();
-            s.st.connected = false;
-            espos_sk_delta_set_online(s.delta, false);
-            if (s.delta) {
-                /* close the window offline: its live values go, as on a close */
-                espos_sk_delta_flush(s.delta, now_ms());
-            }
-            unlock();
+            mark_dropped();
             set_error("connection error");
             esp_transport_close(ws);
             connected = false;
@@ -1401,7 +1404,9 @@ static void ws_task(void *arg)
         }
     }
     if (connected) {
+        espos_sk_inbound_revoke();
         esp_transport_close(ws);
+        mark_dropped();
         set_stream_connected(false);
     }
     if (ws) {
