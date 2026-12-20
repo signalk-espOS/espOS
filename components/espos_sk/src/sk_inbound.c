@@ -833,9 +833,6 @@ void espos_sk_inbound_set_connected(bool connected)
     ensure_init();
     lock();
     s.connected = connected;
-    if (connected) {
-        s.puts_closed = false;
-    }
     /* What the server can do is learned again from each connection's hello. */
     s.server_ids = false;
     if (!connected) {
@@ -1107,6 +1104,11 @@ static espos_sk_put_token_t s_frame_token;
  * 0 while none failed. */
 static int s_frame_fail_code;
 static char s_frame_fail_msg[64];
+/* espos_sk_put_admit() as the frame's first path found it: all paths of a
+ * frame are taken or none, whatever happens to admission meanwhile. */
+static enum { FRAME_ADMIT_UNDECIDED,
+              FRAME_ADMITTED,
+              FRAME_REFUSED } s_frame_admit;
 static _Atomic(TaskHandle_t) s_put_task;
 
 espos_sk_put_token_t espos_sk_put_defer(void)
@@ -1211,7 +1213,10 @@ static bool dispatch_put(const espos_sk_update_t *u, void *arg)
             break;
         }
     }
-    bool closed = s.puts_closed;
+    if (s_frame_admit == FRAME_ADMIT_UNDECIDED) {
+        s_frame_admit = s.puts_closed ? FRAME_REFUSED : FRAME_ADMITTED;
+    }
+    bool closed = s_frame_admit == FRAME_REFUSED;
     unlock();
 
     if (!can_answer) {
@@ -1393,6 +1398,7 @@ bool espos_sk_inbound_handle_frame(const char *json, size_t len, char *err_out, 
     bool answered = false;
     s_frame_token = 0;
     s_frame_fail_code = 0;
+    s_frame_admit = FRAME_ADMIT_UNDECIDED;
     espos_sk_frame_parse(json, len, &info, route_item, &answered);
     if (answered && info.request_id) {
         answer_frame(info.request_id);

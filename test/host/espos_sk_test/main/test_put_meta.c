@@ -1166,13 +1166,46 @@ TEST_CASE("a closed admission answers 503 without the handler", "[inbound][putme
     TEST_ASSERT_TRUE(put_frame("req-39b", "{\"path\":\"pm39.state\",\"value\":true}"));
     TEST_ASSERT_EQUAL(1, s_admit_calls);
     drain();
-    /* a new connection takes PUTs again */
+    /* a reconnect while going to sleep does not take PUTs again */
     espos_sk_put_admit(false);
     stream_up();
     drain();
     TEST_ASSERT_TRUE(put_frame("req-39c", "{\"path\":\"pm39.state\",\"value\":true}"));
-    TEST_ASSERT_EQUAL(2, s_admit_calls);
+    TEST_ASSERT_EQUAL(1, s_admit_calls);
+    espos_sk_put_admit(true);
+    drain();
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm39.state"));
+    drain();
+    stream_down();
+}
+
+static esp_err_t on_put_close(const char *path, const char *value_json, void *arg)
+{
+    (void)path;
+    (void)value_json;
+    (void)arg;
+    s_admit_calls++;
+    espos_sk_put_admit(false);
+    return ESP_OK;
+}
+
+/* Admission is decided once per request: closing it while one runs must not
+ * answer "not applied" for a request whose first path already acted. */
+TEST_CASE("a request admitted before the close runs all its paths", "[inbound][putmeta]")
+{
+    stream_up();
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm41.a", on_put_close, NULL));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_register("pm41.b", on_put_admit_count, NULL));
+    drain();
+    s_admit_calls = 0;
+    TEST_ASSERT_TRUE(put_frame("req-41", "{\"path\":\"pm41.a\",\"value\":true},{\"path\":\"pm41.b\",\"value\":true}"));
+    TEST_ASSERT_EQUAL(2, s_admit_calls);
+    drain();
+    TEST_ASSERT_EQUAL(0, frames_with("\"statusCode\":503"));
+    TEST_ASSERT_EQUAL(1, frames_with("\"statusCode\":200"));
+    espos_sk_put_admit(true);
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm41.a"));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_put_handler_unregister("pm41.b"));
     drain();
     stream_down();
 }
