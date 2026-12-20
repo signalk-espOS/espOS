@@ -380,7 +380,8 @@ esp_err_t espos_sk_put_handler_register(const char *path, espos_sk_put_handler_t
  * Requests already deferred keep their tokens: the server still waits for
  * their answers, so a worker may still complete them. Unregistering is
  * therefore no barrier for the actuator; a caller handing the path to other
- * code stops or drains its worker first.
+ * code stops or drains its worker first. The same holds when
+ * espos_sk_put_handler_register() replaces a path's handler.
  */
 esp_err_t espos_sk_put_handler_unregister(const char *path);
 
