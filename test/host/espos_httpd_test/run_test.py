@@ -1846,7 +1846,7 @@ class WifiTests(unittest.TestCase):
 
     def test_05_unreadable_pin_skips_the_slot_and_says_so(self):
         # Tried unpinned, the slot could join another access point of that name.
-        st, _, _, js = req("PUT", "/api/v1/config", {"wifi": {"ssid2": "Boat", "psk2": "longenough", "bssid2": "aa:bb:cc:dd:e:f x"}})
+        st, _, _, js = req("PUT", "/api/v1/config", {"wifi": {"ssid2": "Boat", "psk2": "longenough", "bssid2": "aa-bb-cc-dd-ee-ff"}})
         self.assertEqual(st, 200)
         js = wait_for(lambda: (lambda r: r[3] if r[3].get("bad_pin") == [2] else None)(req("GET", "/api/v1/wifi/status")))
         self.assertIsNotNone(js)
@@ -1854,6 +1854,10 @@ class WifiTests(unittest.TestCase):
         req("PUT", "/api/v1/config", {"wifi": {"bssid2": " aa:bb:c:dd:ee:f "}})
         js = wait_for(lambda: (lambda r: r[3] if r[3].get("bad_pin") == [] else None)(req("GET", "/api/v1/wifi/status")))
         self.assertIsNotNone(js)
+        # Nor is text after the sixth octet, which earlier releases ignored too.
+        req("PUT", "/api/v1/config", {"wifi": {"bssid2": "aa:bb:cc:dd:e:f x"}})
+        js = wait_for(lambda: (lambda r: r[3] if r[3].get("bad_pin") == [2] else None)(req("GET", "/api/v1/wifi/status")), timeout=2)
+        self.assertIsNone(js)
         req("PUT", "/api/v1/config", {"wifi": {"ssid2": None, "psk2": None, "bssid2": None}})
 
 

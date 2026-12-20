@@ -268,7 +268,9 @@ export function createMock(opts: MockOptions): Mock {
     const c = cfg("wifi");
     // As load_cfg: a slot whose pin cannot be read (wifi_bssid.c) is skipped
     // and listed in bad_pin, so it cannot join another AP of that name.
-    const pinOk = (b: Scalar | undefined) => { const s = typeof b === "string" ? b.replace(/^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/g, "") : ""; return !s || /^[0-9a-f]{1,2}(:[0-9a-f]{1,2}){5}$/i.test(s); };
+    // wifi_bssid.c: blanks before each octet, anything after the sixth ignored.
+    const pinOk = (b: Scalar | undefined) => typeof b !== "string" || !/[^ \t\n\v\f\r]/.test(b) ||
+      new RegExp(`^${Array(6).fill("[ \\t\\n\\v\\f\\r]*[0-9a-f]{1,2}").join(":")}`, "i").test(b);
     // A password of 1 to 7 characters is no valid WPA: the device skips the
     // slot before it reads the pin.
     const pskOk = (p: Scalar | undefined) => { const n = typeof p === "string" ? new TextEncoder().encode(p).length : 0; return n === 0 || n >= 8; };

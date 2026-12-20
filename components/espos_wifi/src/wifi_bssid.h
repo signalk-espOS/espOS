@@ -15,8 +15,9 @@ typedef enum {
 } espos_wifi_bssid_parse_t;
 
 /* A pin as the config holds it: six colon-separated octets of one or two hex
- * digits, either case, blanks around them allowed. The web UI reads it by the
- * same rule (ui/src/pages/wifi.tsx macKey). */
+ * digits, either case, each after optional blanks; whatever follows the sixth
+ * octet is ignored, as earlier releases did. The web UI reads a stored pin by
+ * the same rule (ui/src/pages/wifi.tsx pinKey). */
 espos_wifi_bssid_parse_t espos_wifi_parse_bssid(const char *str, uint8_t out[6]);
 
 #ifdef __cplusplus

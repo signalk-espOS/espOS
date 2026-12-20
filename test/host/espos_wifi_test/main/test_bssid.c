@@ -28,14 +28,25 @@ TEST_CASE("one or two digits an octet, either case", "[bssid]")
     TEST_ASSERT_EQUAL_UINT8_ARRAY(want, b, 6);
 }
 
+TEST_CASE("text after the sixth octet is ignored, as earlier releases read it", "[bssid]")
+{
+    static const char *const legacy[] = { "aa:bb:cc:dd:ee:ff:00", "aa:bb:cc:dd:ee:ffjunk", "aa:bb:cc:dd:ee:fff",
+                                          "aa: bb:cc:dd:ee:ff", "aa:bb:cc:dd:ee:f x" };
+    for (size_t i = 0; i < sizeof(legacy) / sizeof(legacy[0]); i++) {
+        uint8_t b[6] = { 0 };
+        const uint8_t want[6] = { 0xaa, 0xbb, 0xcc, 0xdd, 0xee, i == 4 ? 0x0f : 0xff };
+        TEST_ASSERT_EQUAL_MESSAGE(ESPOS_WIFI_BSSID_OK, espos_wifi_parse_bssid(legacy[i], b), legacy[i]);
+        TEST_ASSERT_EQUAL_UINT8_ARRAY_MESSAGE(want, b, 6, legacy[i]);
+    }
+}
+
 TEST_CASE("anything else is a bad pin, and leaves out alone", "[bssid]")
 {
     static const char *const bad[] = {
         "aa:bb:cc:dd:ee",        /* truncated */
         "aa:bb:cc:dd:ee:",       /* empty last octet */
-        "aa:bb:cc:dd:ee:ff:00",  /* extra octet */
-        "aa:bb:cc:dd:ee:f x",    /* trailing text */
-        "aa:bb:cc:dd:ee:fff",    /* three digits */
+        "aa:bbb:cc:dd:ee:ff",    /* three digits before the end */
+        "aa :bb:cc:dd:ee:ff",    /* blank before a colon */
         "aa-bb-cc-dd-ee-ff",     /* other separator */
         "0xa:bb:cc:dd:ee:ff",    /* prefix */
         "gg:bb:cc:dd:ee:ff",

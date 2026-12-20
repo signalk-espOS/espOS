@@ -41,6 +41,7 @@ espos_wifi_bssid_parse_t espos_wifi_parse_bssid(const char *str, uint8_t out[6])
         if (i && *str++ != ':') {
             return ESPOS_WIFI_BSSID_BAD;
         }
+        str = skip_blank(str); /* sscanf's %x did too: "aa: bb" was a pin */
         int v = hex_digit(*str);
         if (v < 0) {
             return ESPOS_WIFI_BSSID_BAD;
@@ -53,9 +54,10 @@ espos_wifi_bssid_parse_t espos_wifi_parse_bssid(const char *str, uint8_t out[6])
         }
         b[i] = (uint8_t)v;
     }
-    if (*skip_blank(str)) {
-        return ESPOS_WIFI_BSSID_BAD;
-    }
+    /* Text after the sixth octet is ignored, as the sscanf() reading of
+     * earlier releases did: a pin saved then ("aa:bb:cc:dd:ee:ff:00") keeps
+     * the device on the AP it joined, rather than leaving it without WiFi
+     * after an update, unable to confirm the new image. */
     for (int i = 0; i < 6; i++) {
         out[i] = b[i];
     }

@@ -10,6 +10,10 @@ const SLOTS = [0, 1, 2, 3] as const;
 const isKey = (psk: string) => /^[0-9a-fA-F]{64}$/.test(psk);
 const wpa3 = (auth: string | undefined) => auth === "wpa3" || auth === "wpa2/wpa3";
 
+// A blank as the firmware's isspace() in the C locale, then one or two hex digits.
+const PIN_OCTET = "[ \\t\\n\\v\\f\\r]*([0-9a-f]{1,2})";
+const PIN_RE = new RegExp(`^${Array(6).fill(PIN_OCTET).join(":")}`, "i");
+
 export function WifiPage() {
   const wifi = useStore(wifiStore);
   const scan = useStore(scanStore);
@@ -100,10 +104,17 @@ export function WifiPage() {
   // The status names only the slot: a pin fixed since, by this page or another,
   // is no longer what WiFi skipped, so the row shows only while the pin here
   // is still one the firmware's rule cannot read.
-  const pinUnreadable = (b: string) => asciiTrim(b) !== "" && macKey(b) === "";
+  // A stored pin as the firmware reads it: blanks before each octet allowed and
+  // anything after the sixth ignored, as earlier releases did. A pin typed
+  // here goes through macKey and so is saved whole.
+  const pinKey = (b: string) => {
+    const o = PIN_RE.exec(b);
+    return o ? o.slice(1, 7).map((x) => x.padStart(2, "0")).join(":").toLowerCase() : "";
+  };
+  const pinUnreadable = (b: string) => asciiTrim(b) !== "" && pinKey(b) === "";
   // The status may still describe the entry a newer config row replaced: match all of it.
   const refusedOf = (n: { i: number; ssid: string; bssid: string }) =>
-    (wifi?.refused ?? []).find((r) => r.slot === n.i && r.ssid === n.ssid && (r.bssid ?? "") === macKey(n.bssid));
+    (wifi?.refused ?? []).find((r) => r.slot === n.i && r.ssid === n.ssid && (r.bssid ?? "") === pinKey(n.bssid));
   const refusedSsids = new Set((wifi?.refused ?? []).map((r) => r.ssid));
   const draftKey = (n: { i: number; ssid: string; bssid: string }) => `${n.i}\u0000${n.ssid}\u0000${n.bssid}`;
   function typeFix(n: { i: number; ssid: string; bssid: string }, psk: string) {

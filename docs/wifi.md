@@ -108,8 +108,10 @@ order; empty slots are skipped.
   networks never drops the link. Changing the current network's password
   reconnects from the top of the list.
 * `bssidN` (`aa:bb:cc:dd:ee:ff`) pins one access point and turns off roaming
-  for that slot. Each octet takes one or two hex digits; a value that is no
-  such pin skips the slot, since trying it unpinned could join another
+  for that slot. Each octet takes one or two hex digits, with blanks before
+  it allowed, and text after the sixth is ignored, as releases before 0.44
+  read it, so a pin saved then keeps working. A value that is no such pin
+  skips the slot, since trying it unpinned could join another
   access point of that name. The status lists such slots in `bad_pin`, and
   the WiFi page asks for the right pin there or offers to join without one;
   an OTA image that skips a slot this way does not count as having no
