@@ -426,7 +426,7 @@ export function createMock(opts: MockOptions): Mock {
     manifest: { url: "" as Scalar | undefined, channel: "stable" as Scalar | undefined, auto_check: true as Scalar | undefined, auto_install: false as Scalar | undefined,
       last_check_s: null as number | null, next_check_s: null as number | null },
     progress: { received: 0, total: 0 },
-    available: null as { version: string; url: string; size: number; sha256: string; notes: string; newer: boolean } | null,
+    available: null as { version: string; url: string; size: number; sha256: string; notes: string; newer: boolean; expect: boolean } | null,
   };
   let checkAt = 0;
   const otaStatus = () => { const c = cfg("ota"); const last = checkAt ? Math.round((Date.now() - checkAt) / 1000) : null; ota.manifest.url = c["manifest_url"]; ota.manifest.channel = c["channel"]; ota.manifest.auto_check = c["auto_check"]; ota.manifest.auto_install = c["auto_install"]; ota.manifest.last_check_s = last; ota.manifest.next_check_s = last !== null && c["auto_check"] ? Number(c["check_h"]) * 3600 - last : null; return ota; };
@@ -437,7 +437,7 @@ export function createMock(opts: MockOptions): Mock {
     Object.assign(ota, { state: "checking", last_error: "" }); otaEmit();
     later(() => {
       checkAt = Date.now();
-      ota.available = { version: "0.5.1", url: new URL("espos-esp32c6-0.5.1.bin", String(c["manifest_url"])).href, size: 1180000, sha256: "", notes: "mock: bug fixes", newer: true };
+      ota.available = { version: "0.5.1", url: new URL("espos-esp32c6-0.5.1.bin", String(c["manifest_url"])).href, size: 1180000, sha256: "", notes: "mock: bug fixes", newer: true, expect: true };
       ota.state = "available"; otaEmit();
       logAndMark("I", "espos_ota", "manifest: 0.5.1 available (running 0.5.0-mock)");
     }, 900);
@@ -586,7 +586,13 @@ export function createMock(opts: MockOptions): Mock {
     if ((p.type === "integer" || p.type === "number") && typeof v !== "number") return "expected number";
     if (p.type === "integer" && !Number.isInteger(v)) return "expected integer";
     if (p.type === "string" && typeof v !== "string") return "expected string";
-    if (typeof v === "number" && ((p.minimum !== undefined && v < p.minimum) || (p.maximum !== undefined && v > p.maximum))) return `out of range [${p.minimum},${p.maximum}]`;
+    if (typeof v === "number" && p.type === "number") {
+      // The device converts to float first and words a float's range its own way.
+      const f = Math.fround(v), g = (x: number) => String(Number(Math.fround(x).toPrecision(6)));
+      if (!Number.isFinite(f)) return "not a finite number";
+      if (p.minimum !== undefined && f < Math.fround(p.minimum)) return `below minimum ${g(p.minimum)}`;
+      if (p.maximum !== undefined && f > Math.fround(p.maximum)) return `above maximum ${g(p.maximum)}`;
+    } else if (typeof v === "number" && ((p.minimum !== undefined && v < p.minimum) || (p.maximum !== undefined && v > p.maximum))) return `out of range [${p.minimum},${p.maximum}]`;
     // The device stores UTF-8 and counts its bytes.
     if (typeof v === "string" && p.maxLength !== undefined && new TextEncoder().encode(v).length > p.maxLength) return `longer than ${p.maxLength} bytes`;
     if (p.enum && !p.enum.some((e) => e === v)) return `not one of ${p.enum.join(", ")}`;

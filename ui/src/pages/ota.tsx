@@ -82,9 +82,11 @@ export function OtaPage() {
               {ota.available.notes && <Row k="Notes">{ota.available.notes}</Row>}
               <Row k="Image"><span class="mono small">{ota.available.url}</span>{ota.available.size ? <span class="muted"> · {fmtBytes(ota.available.size)}</span> : null}</Row>
               <div class="row" style="margin-top:.5rem">
-                <ConfirmButton class="primary" disabled={busy} ask={`Install ${ota.available.version} and reboot?`} target={`${ota.available.version} ${ota.available.url}`} onConfirm={() => { if (avail) void act(() => post("/ota", { expect: { version: avail.version, url: avail.url } }), "Installing…", true); }}>Install {ota.available.version}</ConfirmButton>
+                <ConfirmButton class="primary" disabled={busy || !ota.available.expect} ask={`Install ${ota.available.version} and reboot?`} target={`${ota.available.version} ${ota.available.url}`} onConfirm={() => { if (avail) void act(() => post("/ota", { expect: { version: avail.version, url: avail.url } }), "Installing…", true); }}>Install {ota.available.version}</ConfirmButton>
                 <button disabled={busy} onClick={() => act(() => post("/ota/check"), "Checking…", true)}>Check again</button>
               </div>
+              {/* A page left open across a rollback talks to firmware that would ignore the build it names. */}
+              {!ota.available.expect && <p class="small muted">The device now runs firmware this page was not loaded from. Reload the page to install.</p>}
             </>
           ) : (
             <div class="row">

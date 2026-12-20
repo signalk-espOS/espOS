@@ -221,7 +221,9 @@ export interface OtaStatus {
     layout?: "ab" | "safeboot_app" | "safeboot_recovery" | "single" };
   manifest: { url: string; channel: string; auto_check: boolean; auto_install: boolean; last_check_s: number | null; next_check_s: number | null };
   progress: { received: number; total: number };
-  available: { version: string; url: string; size: number; sha256: string; notes: string; newer: boolean } | null;
+  available: { version: string; url: string; size: number; sha256: string; notes: string; newer: boolean;
+    /** POST /ota honours {"expect"}; absent from firmware that ignores it */
+    expect?: boolean } | null;
 }
 export type ConfigDoc = Record<string, Record<string, unknown>>;
 export interface JsonSchemaProp {

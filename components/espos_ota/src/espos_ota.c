@@ -1425,7 +1425,7 @@ char *espos_ota_status_json(void)
                  (unsigned)s.received, (unsigned)s.total);
     n = clamp_len(n);
     if (s.have_avail) {
-        n += snprintf(out + n, STATUS_JSON_MAX - n, ",\"available\":{\"version\":\"%s\",\"url\":\"%s\",\"size\":%u,\"sha256\":\"%s\",\"notes\":\"%s\",\"newer\":%s}",
+        n += snprintf(out + n, STATUS_JSON_MAX - n, ",\"available\":{\"version\":\"%s\",\"url\":\"%s\",\"size\":%u,\"sha256\":\"%s\",\"notes\":\"%s\",\"newer\":%s,\"expect\":true}",
                       s.avail.version, url, (unsigned)s.avail.size, s.avail.sha256, notes, s.avail.newer ? "true" : "false");
     } else {
         n += snprintf(out + n, STATUS_JSON_MAX - n, ",\"available\":null");

@@ -1048,8 +1048,9 @@ rather than installing the new pick. The OTA page sends what it showed. It
 binds the manifest entry, not the bytes at its URL: an image signature check
 (`docs/ota.md`) is what vouches for those. `url` and `expect` together are
 `400 validation`. Firmware before espOS 0.44 ignores `expect` and installs
-whatever is available, so a client other than the device's own page checks
-the running version first. `409 busy` while a check or install is
+whatever is available; firmware that honours it says so with
+`available.expect: true` in the status, which the OTA page requires before it
+offers Install, so a page left open across a rollback does not send it. `409 busy` while a check or install is
 running; `409 coprocessor_busy` for an install or rollback while a radio
 co-processor update runs (`/system/coprocessor/update`), so a client that
 adopts a running install on `busy` can tell that no install is coming;

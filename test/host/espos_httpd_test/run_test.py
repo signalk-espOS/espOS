@@ -1796,6 +1796,7 @@ class WifiTests(unittest.TestCase):
             self.assertTrue(done, "a band scan that never reported back still holds the queued scan")
             self.assertFalse(done["failed"], done)
             self.assertEqual(sorted(r["ssid"] for r in done["results"]), ["Boat", "Marina-Guest"])
+            self.assertEqual(done["age_s"], 0, done)   # its own survey, not the one before the stall
         finally:
             req("POST", "/__harness/wifi/band_scan?end", {})
 
@@ -2077,6 +2078,7 @@ class OtaTests(unittest.TestCase):
         self.assertEqual(js["available"]["url"], self.fw.base + "/fw/espos-0.7.0.bin")   # relative → resolved
         self.assertTrue(js["available"]["newer"])
         self.assertEqual(js["available"]["notes"], "test build")
+        self.assertTrue(js["available"]["expect"])   # POST /ota honours {"expect"}
         self.assertIsNotNone(js["manifest"]["last_check_s"])
         events = [e for e, _ in sse.events(timeout=1.5)]
         sse.close()
