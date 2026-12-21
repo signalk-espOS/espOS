@@ -111,7 +111,7 @@ dependencies:
     - esp32s31
     version: 3.0.1
   espressif/esp_websocket_client:
-    component_hash: dc00233af846f3a744ada283a300e0d586040aadc3ee67361645ecdce4523672
+    component_hash: 5a1afd42ebf82269a50245fcc163c69e1b71b3c9d920836d8ddcc47cbadac398
     dependencies:
     - name: idf
       require: private
@@ -119,9 +119,9 @@ dependencies:
     source:
       registry_url: https://components.espressif.com/
       type: service
-    version: 1.8.0
+    version: 1.9.0
   espressif/mdns:
-    component_hash: 29c9a54a0ac5bc47ef6bc6fad0e25562e93e4daba858a9742b7a8e3c3077503f
+    component_hash: 2fa43caa78cc170842255bc7bf71f306bc815cae12e9496bfb12372423019ac7
     dependencies:
     - name: idf
       require: private
@@ -129,7 +129,7 @@ dependencies:
     source:
       registry_url: https://components.espressif.com/
       type: service
-    version: 1.16.1
+    version: 1.15.1
   espressif/w5500:
     component_hash: f76a95ce7a6029cf93aa39d47067588b24263852031f11c71e5d192ad915ec07
     dependencies:
@@ -276,7 +276,7 @@ dependencies:
     - name: espressif/mdns
       rules:
       - if: target != linux
-      version: ==1.16.1
+      version: ==1.15.1
     source:
       path: components/espos_net
       type: local
@@ -414,6 +414,6 @@ direct_dependencies:
 - signalk-espos/espos_sk_flow
 - signalk-espos/espos_time
 - signalk-espos/espos_wifi
-manifest_hash: 7474775b82b3809099e1d46edfe087ccb1bfb2d465e58620fd96f1e434780a3e
+manifest_hash: c5ec1d84cb5cf234c9b4f2943e6e7682960f6dc21bb7f46505080d77c2493d54
 target: esp32s3
 version: 3.0.0
