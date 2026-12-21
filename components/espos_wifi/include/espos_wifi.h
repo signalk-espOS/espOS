@@ -118,6 +118,31 @@ typedef struct {
     char hostname[33];
     char portal_ssid[33];
     char portal_ip[16];
+    /* The networks whose last attempt was refused on its credentials
+     * (sm.refused_mask), by SSID: the index alone does not name a slot of
+     * the config, which skips empty ones. */
+    char refused_ssid[ESPOS_WIFI_MAX_NETWORKS][33];
+    bool refused_key[ESPOS_WIFI_MAX_NETWORKS]; /* its password is a 64-digit key (espos_wifi_psk_is_key) */
+    uint8_t refused_slot[ESPOS_WIFI_MAX_NETWORKS]; /* the config slot (ssidN) it is saved in */
+    /* Its BSSID pin ("aa:bb:cc:dd:ee:ff", "" for none): with slot and SSID it
+     * names the saved entry, so a page whose config already shows another
+     * entry in that slot does not offer it the repair. */
+    char refused_bssid[ESPOS_WIFI_MAX_NETWORKS][18];
+    uint8_t refused_count;
+    /* Config slots (bit N: ssidN) whose BSSID pin is no BSSID: joined
+     * unpinned, as releases before 0.45 did. */
+    uint8_t bad_pin_slots;
+    /* Config slots whose pin failed to read: left out while it may still
+     * read, since the pin may be good, then joined unpinned. */
+    uint8_t unread_pin_slots;
+    /* The config slot (ssidN) of sm.net_index, -1 if none: the index counts
+     * only the networks WiFi tries, which skip empty slots and unread pins. */
+    int8_t network_slot;
+    /* The config revision (espos_config_revision()) taken before the
+     * credentials the station tries were read, "" if none: a repair that
+     * expects the password unchanged since then cannot overwrite one written
+     * after the refused one, even before WiFi has read it. */
+    char cfg_rev[30];
 } espos_wifi_status_t;
 
 esp_err_t espos_wifi_get_status(espos_wifi_status_t *out);
@@ -143,8 +168,19 @@ esp_err_t espos_wifi_refresh_rssi(void);
 esp_err_t espos_wifi_status_json(char **out_json);
 
 /* Scan API: start is asynchronous; results are cached and a "wifi_scan"
- * SSE event fires when they are ready. */
+ * SSE event fires when they are ready. While the radio is busy (an
+ * association in flight, or the 5 GHz check's scan) the scan is queued and
+ * starts once it is free: ESP_OK either way, espos_wifi_scan_queued() tells
+ * which. ESP_ERR_INVALID_STATE while WiFi is stopped or stopping. */
 esp_err_t espos_wifi_scan_start(void);
+/** True while a scan asked for is waiting for the radio. */
+bool espos_wifi_scan_queued(void);
+/** Set while a new firmware image waits to reach the network (espos_ota does,
+ * until it confirms the image or stops): the station then neither holds its
+ * attempts for the setup portal nor waits backoff_max after a refused
+ * password, so neither can run out the verification deadline. Callable
+ * before espos_wifi_start(). */
+void espos_wifi_set_verifying(bool verifying);
 typedef struct {
     char ssid[33];
     uint8_t bssid[6];
@@ -152,7 +188,7 @@ typedef struct {
     uint8_t channel;
     uint8_t authmode;          /* wifi_auth_mode_t value */
 } espos_wifi_scan_entry_t;
-/** JSON: {"scanning":bool,"age_s":n,"results":[{"ssid","bssid","rssi","channel","auth"}]} */
+/** JSON: {"scanning":bool,"queued":bool,"age_s":n,"results":[{"ssid","bssid","rssi","channel","auth"}]} */
 esp_err_t espos_wifi_scan_json(char **out_json);
 
 /** Deprecated: espos_net_short_id() (same value; removed in 0.9). The id is

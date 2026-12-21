@@ -179,13 +179,13 @@ static int8_t d_rssi(void)
     return -55;
 }
 
-static esp_err_t d_scan_start(void)
+static esp_err_t d_scan_start(uint32_t gen)
 {
     static const espos_wifi_scan_entry_t fake[] = {
         { .ssid = "Marina-Guest", .bssid = { 1, 2, 3, 4, 5, 6 }, .rssi = -70, .channel = 1, .authmode = 0 },
         { .ssid = "Boat", .bssid = { 0xde, 0xad, 0xbe, 0xef, 0, 1 }, .rssi = -48, .channel = 6, .authmode = 3 },
     };
-    espos_wifi_scan_done(fake, 2);
+    espos_wifi_scan_done(gen, fake, 2);
     return ESP_OK;
 }
 

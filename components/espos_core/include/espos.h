@@ -117,8 +117,15 @@ const char *espos_board(void);
  * A binding generated from the headers records the value it was built
  * against and compares it with espos_abi_version() at run time.
  */
-#define ESPOS_ABI_VERSION 15
+#define ESPOS_ABI_VERSION 16
 /* History, so that a binding pinned to an older value can tell what moved:
+ *   16 espos_wifi_sm_status_t gained portal_hold + refused_mask,
+ *      espos_wifi_sm_t gained round_not_auth, portal_idle_since_ms,
+ *      portal_hold_since_ms, verifying and hold_released, and espos_wifi_status_t gained refused_ssid,
+ *      refused_key, refused_slot, refused_bssid, refused_count and cfg_rev (all appended, sizeof; the first also moves the
+ *      members of espos_wifi_sm_t after `st`), so that the station waits
+ *      while someone uses the setup portal and says which password was
+ *      refused -- espOS #430.
  *   15 a PUT handler that returns ESPOS_SK_PUT_PENDING without calling
  *      espos_sk_put_defer() is answered COMPLETED 502 instead of PENDING
  *      202, since nothing else held the requestId to answer with;

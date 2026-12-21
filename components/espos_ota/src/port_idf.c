@@ -25,6 +25,7 @@
 #include "freertos/task.h"
 
 #include "espos_net.h"
+#include "espos_ota_manifest.h"
 #include "ota_port.h"
 
 static const char *TAG = "espos_ota";
@@ -146,7 +147,7 @@ static bool unverifiable_https(const char *url, bool allow_insecure)
 }
 
 esp_err_t espos_ota_port_install(const char *url, bool allow_insecure, const char *expect_project,
-                                 espos_ota_progress_cb_t cb, void *arg, char *err_text, size_t err_size)
+                                 const char *expect_version, espos_ota_progress_cb_t cb, void *arg, char *err_text, size_t err_size)
 {
     if (unverifiable_https(url, allow_insecure)) {
         snprintf(err_text, err_size,
@@ -176,6 +177,11 @@ esp_err_t espos_ota_port_install(const char *url, bool allow_insecure, const cha
         snprintf(err_text, err_size, "image is '%s', this device runs '%s'", desc.project_name, expect_project);
         esp_https_ota_abort(h);
         return ESP_ERR_INVALID_ARG;
+    }
+    if (expect_version && !espos_ota_version_same(desc.version, expect_version)) {
+        snprintf(err_text, err_size, "image is version %s, not the confirmed %s", desc.version, expect_version);
+        esp_https_ota_abort(h);
+        return ESP_ERR_INVALID_VERSION;
     }
     ESP_LOGI(TAG, "downloading %s %s (%s)", desc.project_name, desc.version, url);
     int total = esp_https_ota_get_image_size(h);
@@ -235,6 +241,88 @@ esp_err_t espos_ota_port_install(const char *url, bool allow_insecure, const cha
         return err;
     }
     ESP_LOGI(TAG, "image %s installed, boot partition switched", desc.version);
+    return ESP_OK;
+}
+
+esp_err_t espos_ota_port_peek_version(const char *url, bool allow_insecure, char version[32], char *err_text,
+                                      size_t err_size)
+{
+#if CONFIG_SECURE_SIGNED_ON_UPDATE && CONFIG_ESP_TLS_SKIP_SERVER_CERT_VERIFY
+    /* The recovery fetches a handed-over https job unverified when it has no
+     * bundle, as the signature decides what it writes; reading the version
+     * the same way keeps such a job possible from an app without one. A
+     * forged answer here gains nothing: the recovery checks the signature,
+     * and one from 0.45 on the version again. esp-tls connects unverified
+     * only in a build that allows it, as the recovery's does. */
+    if (unverifiable_https(url, allow_insecure)) {
+        allow_insecure = true;
+    }
+#endif
+    if (unverifiable_https(url, allow_insecure)) {
+        snprintf(err_text, err_size,
+                 "https needs a certificate bundle this firmware was built without "
+                 "(MBEDTLS_CERTIFICATE_BUNDLE); use http, or set ota.allow_insecure");
+        return ESP_ERR_INVALID_STATE;
+    }
+    esp_http_client_config_t hc;
+    http_cfg(&hc, url, allow_insecure);
+    hc.keep_alive_enable = false;
+    esp_http_client_handle_t c = esp_http_client_init(&hc);
+    if (!c) {
+        snprintf(err_text, err_size, "no client");
+        return ESP_ERR_NO_MEM;
+    }
+    /* Release assets are commonly served through a redirect (GitHub's to its
+     * CDN), which esp_https_ota follows for the install; open/fetch_headers
+     * alone do not. */
+    int status = 0;
+    for (int hop = 0;; hop++) {
+        esp_err_t err = esp_http_client_open(c, 0);
+        if (err != ESP_OK) {
+            snprintf(err_text, err_size, "connect failed: %s", esp_err_to_name(err));
+            esp_http_client_cleanup(c);
+            return err;
+        }
+        (void)esp_http_client_fetch_headers(c);
+        status = esp_http_client_get_status_code(c);
+        bool redirect = status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
+        if (!redirect || hop >= 5) {
+            break;
+        }
+        (void)esp_http_client_flush_response(c, NULL);
+        err = esp_http_client_set_redirection(c);
+        esp_http_client_close(c);
+        if (err != ESP_OK) {
+            snprintf(err_text, err_size, "redirect failed: %s", esp_err_to_name(err));
+            esp_http_client_cleanup(c);
+            return err;
+        }
+    }
+    /* The app description sits right after the image and first segment
+     * headers, as esp_https_ota_get_img_desc() reads it. */
+    uint8_t buf[sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) + sizeof(esp_app_desc_t)];
+    size_t n = 0;
+    while (status == 200 && n < sizeof(buf)) {
+        int r = esp_http_client_read(c, (char *)buf + n, (int)(sizeof(buf) - n));
+        if (r <= 0) {
+            break;
+        }
+        n += (size_t)r;
+    }
+    esp_http_client_close(c);
+    esp_http_client_cleanup(c);
+    if (status != 200) {
+        snprintf(err_text, err_size, "HTTP %d", status);
+        return ESP_FAIL;
+    }
+    esp_app_desc_t desc;
+    memcpy(&desc, buf + sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t), sizeof(desc));
+    if (n < sizeof(buf) || buf[0] != ESP_IMAGE_HEADER_MAGIC || desc.magic_word != ESP_APP_DESC_MAGIC_WORD) {
+        snprintf(err_text, err_size, "not a firmware image");
+        return ESP_ERR_INVALID_ARG;
+    }
+    desc.version[sizeof(desc.version) - 1] = '\0';
+    snprintf(version, 32, "%s", desc.version);
     return ESP_OK;
 }
 

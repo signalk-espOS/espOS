@@ -386,6 +386,7 @@ static esp_err_t coproc_clear(httpd_req_t *req)
  * can see the auth reload keep the loaded key and retry (AuthTests). */
 static espos_config_backend_t s_faulty_nvs;
 static volatile bool s_fail_key_read;
+static volatile bool s_fail_pin_read; /* wifi.bssid0, for WifiTests */
 
 static esp_err_t faulty_get(void *ctx, espos_config_bh_t h, const char *key, espos_cfg_type_t type, void *buf,
                             size_t *len)
@@ -393,17 +394,29 @@ static esp_err_t faulty_get(void *ctx, espos_config_bh_t h, const char *key, esp
     if (s_fail_key_read && strcmp(key, ESPOS_CFG_HTTPD_API_KEY) == 0) {
         return ESP_FAIL;
     }
+    if (s_fail_pin_read && strcmp(key, ESPOS_CFG_WIFI_BSSID0) == 0) {
+        return ESP_FAIL;
+    }
     return espos_config_backend_nvs()->get(ctx, h, key, type, buf, len);
 }
 
+/* `?pin`: wifi.bssid0 instead; the URI handler table is full. */
 static esp_err_t fail_key_post(httpd_req_t *req)
 {
+    if (strstr(req->uri, "?pin")) {
+        s_fail_pin_read = true;
+        return espos_httpd_send_json(req, NULL, "{\"status\":\"failing\"}");
+    }
     s_fail_key_read = true;
     return espos_httpd_send_json(req, NULL, "{\"status\":\"failing\"}");
 }
 
 static esp_err_t fail_key_clear(httpd_req_t *req)
 {
+    if (strstr(req->uri, "?pin")) {
+        s_fail_pin_read = false;
+        return espos_httpd_send_json(req, NULL, "{\"status\":\"cleared\"}");
+    }
     s_fail_key_read = false;
     return espos_httpd_send_json(req, NULL, "{\"status\":\"cleared\"}");
 }

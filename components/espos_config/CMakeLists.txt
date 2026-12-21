@@ -21,11 +21,18 @@ set(srcs
 # the file-backed flash emulation) for the linux host too.
 list(APPEND srcs src/backend_nvs.c)
 
+# bootloader_support lends its entropy source for the boot id; the linux host
+# has no such component and draws from the OS instead.
+set(priv_requires espressif__cjson espos_health esp_hw_support)
+if(NOT IDF_TARGET STREQUAL "linux")
+    list(APPEND priv_requires bootloader_support)
+endif()
+
 idf_component_register(
     SRCS ${srcs}
     INCLUDE_DIRS include "${ESPOS_CONFIG_GEN_DIR}/include"
     REQUIRES nvs_flash
-    PRIV_REQUIRES espressif__cjson espos_health)
+    PRIV_REQUIRES ${priv_requires})
 
 # Generate schema + tables from every descriptor registered via
 # espos_config_add_descriptor(). The list is read at generate time.

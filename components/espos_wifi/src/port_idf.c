@@ -212,12 +212,19 @@ static void scanq_unpush(void)
 }
 
 /* *newer: another scan of the same owner is owed after this one. */
-static espos_wifi_scan_owner_t scanq_pop(uint32_t *tag, bool *newer)
+/* *late: nothing was owed, and this is the owner's own result after the one
+ * it got was its predecessor's (espos_wifi_scanq_late). */
+static espos_wifi_scan_owner_t scanq_pop(uint32_t *tag, bool *newer, bool *late)
 {
     uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
     taskENTER_CRITICAL(&s_scanq_mux);
     espos_wifi_scan_owner_t owner = espos_wifi_scanq_pop(&s_scanq, tag);
     *newer = owner != ESPOS_WIFI_SCAN_NONE && espos_wifi_scanq_has(&s_scanq, owner, now);
+    *late = false;
+    if (owner == ESPOS_WIFI_SCAN_NONE) {
+        owner = espos_wifi_scanq_late(&s_scanq, tag, now);
+        *late = owner != ESPOS_WIFI_SCAN_NONE;
+    }
     taskEXIT_CRITICAL(&s_scanq_mux);
     return owner;
 }
@@ -1116,8 +1123,14 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
     case WIFI_EVENT_SCAN_DONE: {
         const wifi_event_sta_scan_done_t *e = data;
         uint32_t tag = 0;
-        bool newer = false;
-        espos_wifi_scan_owner_t owner = scanq_pop(&tag, &newer);
+        bool newer = false, late = false;
+        espos_wifi_scan_owner_t owner = scanq_pop(&tag, &newer, &late);
+        if (late && (owner != ESPOS_WIFI_SCAN_WEB || (e && e->status != 0))) {
+            /* The band check has moved on by now, and a failure must not
+             * replace the list the web UI already got: only a survey helps. */
+            esp_wifi_clear_ap_list();
+            break;
+        }
 #if BAND_RETURN
         if (owner == ESPOS_WIFI_SCAN_BAND) {
             band_scan_done(e && e->status == 0, tag, newer);
@@ -1131,11 +1144,18 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         if (e && e->status != 0) {
             ESP_LOGW(TAG, "scan failed (status %" PRIu32 ")", (uint32_t)e->status);
             esp_wifi_clear_ap_list();
-            espos_wifi_scan_done(NULL, 0);
+            espos_wifi_scan_failed(tag);
             break;
         }
         uint16_t n = 0;
         esp_wifi_scan_get_ap_num(&n);
+        if (late && n == 0) {
+            /* The event before this one may have read and freed the list
+             * already: an empty one here cannot tell that from an empty
+             * survey, so the web UI keeps the one it has. */
+            esp_wifi_clear_ap_list();
+            break;
+        }
         if (n > 20) {
             n = 20;
         }
@@ -1143,12 +1163,14 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         wifi_ap_record_t *recs = calloc(n ? n : 1, sizeof(wifi_ap_record_t));
         espos_wifi_scan_entry_t *out = calloc(n ? n : 1, sizeof(espos_wifi_scan_entry_t));
         size_t count = 0;
+        bool read_failed = false;
         if (recs && out && n) {
             uint16_t got = n;
             esp_err_t rec_err = esp_wifi_scan_get_ap_records(&got, recs); /* frees the driver list */
             if (rec_err != ESP_OK) {
                 esp_wifi_clear_ap_list(); /* which a failed read leaves */
                 got = 0;
+                read_failed = true;
             }
             for (uint16_t i = 0; i < got && count < n; i++) {
                 espos_wifi_scan_entry_t *o = &out[count++];
@@ -1160,8 +1182,15 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
             }
         } else {
             esp_wifi_clear_ap_list();
+            read_failed = n != 0; /* out of memory for what the scan found */
         }
-        espos_wifi_scan_done(out, count);
+        if (read_failed) {
+            if (!late) {
+                espos_wifi_scan_failed(tag); /* not an empty result: the last one stays */
+            }
+        } else {
+            espos_wifi_scan_done(tag, out, count);
+        }
         free(out);
         free(recs);
         break;
@@ -1674,9 +1703,9 @@ static int8_t d_rssi(void)
     return 0;
 }
 
-static esp_err_t d_scan_start(void)
+static esp_err_t d_scan_start(uint32_t gen)
 {
-    scanq_push(ESPOS_WIFI_SCAN_WEB, 0, ESPOS_WIFI_SCANQ_WEB_LOST_MS);
+    scanq_push(ESPOS_WIFI_SCAN_WEB, gen, ESPOS_WIFI_SCANQ_WEB_LOST_MS);
     esp_err_t err = esp_wifi_scan_start(NULL, false);
     if (err != ESP_OK) {
         scanq_unpush();

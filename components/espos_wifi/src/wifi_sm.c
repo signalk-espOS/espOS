@@ -20,6 +20,25 @@
 
 #define BASE_BACKOFF_MS 1000u
 
+bool espos_wifi_reason_is_auth(int reason)
+{
+    /* AUTH_FAIL and 4WAY_HANDSHAKE_TIMEOUT (wifi_reason.c). Not 204
+     * (HANDSHAKE_TIMEOUT), which a weak signal causes as often. */
+    return reason == 202 || reason == 15 || reason == ESPOS_WIFI_REASON_KEY_NOT_PASSPHRASE;
+}
+
+bool espos_wifi_psk_is_key(const char *psk)
+{
+    size_t n = 0;
+    for (; psk && psk[n]; n++) {
+        char c = psk[n];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
+            return false;
+        }
+    }
+    return n == 64;
+}
+
 static void set_state(espos_wifi_sm_t *sm, espos_wifi_state_t s)
 {
     if (sm->st.state != s) {
@@ -66,9 +85,38 @@ static void portal_up(espos_wifi_sm_t *sm)
         if (sm->port->portal_start && sm->port->portal_start(sm->port_ctx) == ESP_OK) {
             sm->st.portal_active = true;
             sm->st.portal_clients = 0;
+            sm->portal_idle_since_ms = 0;
         }
     }
     sm->portal_due_ms = 0;
+}
+
+static void end_hold(espos_wifi_sm_t *sm)
+{
+    sm->st.portal_hold = false;
+    sm->portal_hold_since_ms = 0;
+}
+
+/* A held attempt is due now. Callers re-arm for state_due_ms, and it goes on
+ * the next timer fire. hold_released: a client event already on its way must
+ * not find the hold set and push the attempt back out (arm_hold). */
+static bool release_hold(espos_wifi_sm_t *sm)
+{
+    if (!sm->st.portal_hold) {
+        return false;
+    }
+    end_hold(sm);
+    sm->hold_released = true;
+    sm->st.backoff_until_ms = now(sm);
+    sm->state_due_ms = sm->st.backoff_until_ms ? sm->st.backoff_until_ms : 1;
+    return true;
+}
+
+/* The portal stopped, whoever stopped it: nobody is left to wait for. */
+static bool portal_gone(espos_wifi_sm_t *sm)
+{
+    sm->portal_idle_since_ms = 0;
+    return release_hold(sm);
 }
 
 static void portal_down(espos_wifi_sm_t *sm)
@@ -79,6 +127,7 @@ static void portal_down(espos_wifi_sm_t *sm)
         }
         sm->st.portal_active = false;
         sm->st.portal_clients = 0;
+        portal_gone(sm);
     }
     sm->portal_due_ms = 0;
 }
@@ -248,6 +297,8 @@ static void rearm_after_policy(espos_wifi_sm_t *sm)
 
 static void start_attempt(espos_wifi_sm_t *sm)
 {
+    end_hold(sm);
+    sm->hold_released = false;
     if (sm->cfg.net_count == 0) {
         set_state(sm, ESPOS_WIFI_ST_UNCONFIGURED);
         sm->st.net_index = -1;
@@ -286,13 +337,30 @@ static void start_attempt(espos_wifi_sm_t *sm)
  * of a drop (ESPOS_WIFI_EV_STA_DISCONNECTED_HELD). */
 static void attempt_failed(espos_wifi_sm_t *sm, int reason, bool held)
 {
+    bool auth = espos_wifi_reason_is_auth(reason);
+    /* Only while associating: once associated (DHCP included), the key got
+     * through, and a rekey that fails later says nothing about it. */
+    bool before_assoc = sm->st.state == ESPOS_WIFI_ST_CONNECTING;
+    if (auth && before_assoc && sm->st.net_index >= 0 && (size_t)sm->st.net_index < sm->cfg.net_count &&
+        espos_wifi_psk_is_key(sm->cfg.nets[sm->st.net_index].psk)) {
+        /* "Wrong password" would send the user looking for a typo in a key
+         * that WPA2 takes: say what the key cannot do instead. */
+        reason = ESPOS_WIFI_REASON_KEY_NOT_PASSPHRASE;
+    }
     sm->st.reason = reason;
     sm->connect_in_flight = false;
+    if (auth && before_assoc && sm->st.net_index >= 0 && sm->st.net_index < 8) {
+        sm->st.refused_mask |= (uint8_t)(1u << sm->st.net_index);
+    }
     if (sm->st.state == ESPOS_WIFI_ST_CONNECTED) {
         sm->st.disconnect_count++;
         sm->st.disconnected_since_ms = now(sm);
+        sm->round_not_auth = false; /* a new round starts here */
         start_attempt(sm);
         return;
+    }
+    if (!auth || !before_assoc) {
+        sm->round_not_auth = true;
     }
     int next = sm->st.net_index + 1;
     if ((size_t)next < sm->cfg.net_count) {
@@ -316,8 +384,27 @@ static void attempt_failed(espos_wifi_sm_t *sm, int reason, bool held)
      * last only until the hold runs out: wait the first step, and leave the
      * round alone, so that the backoff after the hold starts at 1 s and not
      * at whatever the rounds of the hold would have added up to. */
-    uint32_t delay = espos_wifi_backoff_ms(held ? 0 : sm->st.round, sm->cfg.backoff_max_ms,
-                                           sm->port->random(sm->port_ctx));
+    /* A round in which every access point refused the credentials gets the
+     * longest wait at once: the next round would be refused the same way,
+     * and each one drags the setup portal across channels (espOS #430). A
+     * config write still starts the next attempt at once. */
+    uint32_t step = sm->st.round;
+    if (held) {
+        step = 0;
+    } else if (!sm->round_not_auth && !sm->verifying) {
+        /* Not while a new image waits for the network: its deadline may be
+         * shorter than backoff_max_ms, and the password may start to work. */
+        step = 31; /* doubles past any backoff_max_ms: the cap */
+    }
+    sm->round_not_auth = false;
+    uint32_t cap = sm->cfg.backoff_max_ms;
+    if (sm->verifying && cap > ESPOS_WIFI_VERIFY_BACKOFF_MAX_MS) {
+        cap = ESPOS_WIFI_VERIFY_BACKOFF_MAX_MS;
+    }
+    uint32_t delay = espos_wifi_backoff_ms(step, cap, sm->port->random(sm->port_ctx));
+    if (sm->verifying && delay > ESPOS_WIFI_VERIFY_BACKOFF_MAX_MS) {
+        delay = ESPOS_WIFI_VERIFY_BACKOFF_MAX_MS; /* jitter must not pass the documented limit */
+    }
     if (!held && sm->st.round < 30) {
         sm->st.round++;
     }
@@ -346,9 +433,100 @@ static void go_idle(espos_wifi_sm_t *sm, espos_wifi_state_t s, int reason)
      * no result will arrive for it. Cleared here rather than in the callers
      * because this is the one place that leaves the attempt cycle. */
     sm->connect_in_flight = false;
+    sm->round_not_auth = false;
+    end_hold(sm);
     set_state(sm, s);
     portal_policy(sm);
     arm_portal_only(sm);
+    notify(sm);
+}
+
+/* ------------------------------------------------------------ portal hold */
+
+/* Is someone using the setup portal, or was until moments ago? */
+static bool portal_in_use(const espos_wifi_sm_t *sm, uint32_t t)
+{
+    if (!sm->st.portal_active || sm->verifying) {
+        return false;
+    }
+    if (sm->st.portal_clients > 0) {
+        return true;
+    }
+    /* Elapsed time, unsigned: a departure long ago never reads as recent. */
+    return sm->portal_idle_since_ms && (uint32_t)(t - sm->portal_idle_since_ms) < ESPOS_WIFI_PORTAL_IDLE_MS;
+}
+
+/* When a running hold ends at the latest: its cap, or the idle window after
+ * the last client left, whichever is first. */
+static uint32_t hold_end(const espos_wifi_sm_t *sm)
+{
+    uint32_t end = sm->portal_hold_since_ms + ESPOS_WIFI_PORTAL_HOLD_MAX_MS;
+    if (sm->st.portal_clients == 0 && sm->portal_idle_since_ms) {
+        uint32_t idle_end = sm->portal_idle_since_ms + ESPOS_WIFI_PORTAL_IDLE_MS;
+        if ((int32_t)(idle_end - end) < 0) {
+            end = idle_end;
+        }
+    }
+    return end;
+}
+
+/* Stay in BACKOFF until the hold ends: the backoff deadline moves to it. */
+static void arm_hold(espos_wifi_sm_t *sm)
+{
+    uint32_t t = now(sm);
+    uint32_t end = hold_end(sm);
+    int32_t left = (int32_t)(end - t);
+    sm->st.backoff_until_ms = end;
+    arm(sm, left > 0 ? (uint32_t)left : 1, false);
+}
+
+/* A departure whose idle window is over is forgotten, before the 32-bit
+ * clock can wrap back into it. */
+static void expire_idle(espos_wifi_sm_t *sm, uint32_t t)
+{
+    if (sm->portal_idle_since_ms && (uint32_t)(t - sm->portal_idle_since_ms) >= ESPOS_WIFI_PORTAL_IDLE_MS) {
+        sm->portal_idle_since_ms = 0;
+    }
+}
+
+void espos_wifi_sm_expire_idle(espos_wifi_sm_t *sm)
+{
+    expire_idle(sm, now(sm));
+}
+
+/* The backoff is over: the next attempt, unless the portal is in use. */
+static void backoff_over(espos_wifi_sm_t *sm)
+{
+    uint32_t t = now(sm);
+    expire_idle(sm, t);
+    if (!sm->hold_released && portal_in_use(sm, t)) {
+        if (!sm->st.portal_hold) {
+            sm->st.portal_hold = true;
+            sm->portal_hold_since_ms = t;
+        }
+        if ((int32_t)(t - (sm->portal_hold_since_ms + ESPOS_WIFI_PORTAL_HOLD_MAX_MS)) < 0) {
+            arm_hold(sm);
+            notify(sm);
+            return;
+        }
+    }
+    start_attempt(sm); /* ends the hold */
+}
+
+void espos_wifi_sm_set_verifying(espos_wifi_sm_t *sm, bool verifying)
+{
+    bool was = sm->verifying;
+    sm->verifying = verifying;
+    if (!verifying || was || !sm->started || sm->st.state != ESPOS_WIFI_ST_BACKOFF) {
+        return;
+    }
+    /* Neither a hold nor a long wait may eat into the deadline: the next
+     * attempt now. The hold ends first, or a portal client arriving before
+     * the timer fires would re-arm it (arm_hold). */
+    end_hold(sm);
+    sm->st.backoff_until_ms = now(sm);
+    sm->state_due_ms = sm->st.backoff_until_ms ? sm->st.backoff_until_ms : 1;
+    rearm_state(sm);
     notify(sm);
 }
 
@@ -427,6 +605,7 @@ void espos_wifi_sm_event(espos_wifi_sm_t *sm, espos_wifi_event_t ev, const void 
         sm->st.disconnected_since_ms = now(sm);
         sm->st.round = 0;
         sm->st.attempt = 0;
+        sm->round_not_auth = false;
         if (!sm->cfg.sta_enabled) {
             go_idle(sm, ESPOS_WIFI_ST_DISABLED, ESPOS_WIFI_REASON_DISABLED);
         } else {
@@ -442,12 +621,14 @@ void espos_wifi_sm_event(espos_wifi_sm_t *sm, espos_wifi_event_t ev, const void 
         sm->port->cancel_timer(sm->port_ctx);
         sm->timer_due_ms = 0;
         sm->state_due_ms = 0;
+        end_hold(sm); /* first: a hold would re-arm for the portal going down */
         portal_down(sm);
         if (sm->st.state == ESPOS_WIFI_ST_CONNECTED || sm->st.state == ESPOS_WIFI_ST_OBTAINING_IP ||
             sm->st.state == ESPOS_WIFI_ST_CONNECTING) {
             sm->port->disconnect(sm->port_ctx);
         }
         sm->started = false;
+        sm->round_not_auth = false;
         set_state(sm, ESPOS_WIFI_ST_DISABLED);
         sm->st.net_index = -1;
         notify(sm);
@@ -462,9 +643,15 @@ void espos_wifi_sm_event(espos_wifi_sm_t *sm, espos_wifi_event_t ev, const void 
             /* timing / portal knobs only: take them, re-evaluate the portal, keep going */
             sm->cfg = *ncfg;
             if (sm->started) {
+                bool held = sm->st.portal_hold;
                 portal_policy(sm);
                 if (sm->st.state == ESPOS_WIFI_ST_UNCONFIGURED || sm->st.state == ESPOS_WIFI_ST_DISABLED) {
                     arm_portal_only(sm);
+                } else if (held) {
+                    /* A config write ends the wait, whatever it changed. */
+                    sm->portal_idle_since_ms = 0;
+                    release_hold(sm);
+                    rearm_state(sm);
                 }
                 notify(sm);
             }
@@ -475,6 +662,17 @@ void espos_wifi_sm_event(espos_wifi_sm_t *sm, espos_wifi_event_t ev, const void 
                     (sm->st.state == ESPOS_WIFI_ST_CONNECTED || sm->st.state == ESPOS_WIFI_ST_OBTAINING_IP) &&
                     current_net_still_valid(sm, ncfg, &keep_index);
         bool was_enabled = sm->cfg.sta_enabled;
+        /* A slot whose network changed has not been refused yet; a refused
+         * one that moved to another index is tried afresh too. */
+        for (size_t i = 0; i < ESPOS_WIFI_MAX_NETWORKS && i < 8; i++) {
+            const espos_wifi_net_t *a = &ncfg->nets[i], *b = &sm->cfg.nets[i];
+            bool same = i < ncfg->net_count && i < sm->cfg.net_count && strcmp(a->ssid, b->ssid) == 0 &&
+                        strcmp(a->psk, b->psk) == 0 && a->has_bssid == b->has_bssid &&
+                        (!a->has_bssid || memcmp(a->bssid, b->bssid, 6) == 0);
+            if (!same) {
+                sm->st.refused_mask &= (uint8_t)~(1u << i);
+            }
+        }
         sm->cfg = *ncfg;
         sm->st.sta_enabled = ncfg->sta_enabled;
         if (!sm->started) {
@@ -502,6 +700,8 @@ void espos_wifi_sm_event(espos_wifi_sm_t *sm, espos_wifi_event_t ev, const void 
         }
         (void)was_enabled;
         sm->st.reason = ESPOS_WIFI_REASON_CONFIG_CHANGE;
+        sm->portal_idle_since_ms = 0;
+        sm->round_not_auth = false;
         sm->st.round = 0;
         sm->st.attempt = 0;
         sm->st.net_index = 0;
@@ -554,6 +754,9 @@ void espos_wifi_sm_event(espos_wifi_sm_t *sm, espos_wifi_event_t ev, const void 
             sm->st.round = 0;
             sm->st.attempt = 0;
             sm->st.reason = ESPOS_WIFI_REASON_NONE;
+            if (sm->st.net_index >= 0 && sm->st.net_index < 8) {
+                sm->st.refused_mask &= (uint8_t)~(1u << sm->st.net_index);
+            }
         }
         set_state(sm, ESPOS_WIFI_ST_CONNECTED);
         sm->port->cancel_timer(sm->port_ctx);
@@ -597,7 +800,7 @@ void espos_wifi_sm_event(espos_wifi_sm_t *sm, espos_wifi_event_t ev, const void 
             switch (sm->st.state) {
             case ESPOS_WIFI_ST_BACKOFF:
                 if (espos_wifi_sm_backoff_remaining_ms(sm) == 0) {
-                    start_attempt(sm);
+                    backoff_over(sm);
                 } else {
                     rearm_state(sm);
                 }
@@ -616,7 +819,7 @@ void espos_wifi_sm_event(espos_wifi_sm_t *sm, espos_wifi_event_t ev, const void 
         sm->state_due_ms = 0;
         switch (sm->st.state) {
         case ESPOS_WIFI_ST_BACKOFF:
-            start_attempt(sm);
+            backoff_over(sm);
             break;
         case ESPOS_WIFI_ST_CONNECTING:
             sm->port->disconnect(sm->port_ctx);
@@ -635,15 +838,27 @@ void espos_wifi_sm_event(espos_wifi_sm_t *sm, espos_wifi_event_t ev, const void 
         /* The port counts on the event loop while the portal is stopped
          * elsewhere, so a late count can arrive after the stop. Nobody is on a
          * portal that is down, and the stall check must not think otherwise. */
-        sm->st.portal_clients = sm->st.portal_active && arg ? *(const int *)arg : 0;
-        notify(sm);
-        return;
+        {
+            int was = sm->st.portal_clients;
+            sm->st.portal_clients = sm->st.portal_active && arg ? *(const int *)arg : 0;
+            if (was > 0 && sm->st.portal_clients == 0) {
+                sm->portal_idle_since_ms = now(sm) ? now(sm) : 1;
+            }
+            /* Not for a late count from a stopped portal: its stop made the
+             * attempt due, which a re-arm here would push back to the cap. */
+            if (sm->started && sm->st.portal_active && sm->st.portal_hold && sm->st.state == ESPOS_WIFI_ST_BACKOFF) {
+                arm_hold(sm); /* a client back moves the end out to the cap, the last one gone pulls it in */
+            }
+            notify(sm);
+            return;
+        }
 
     case ESPOS_WIFI_EV_PORTAL_FAILED:
         /* the driver could not bring the AP up: forget it and retry in 10 s */
         if (sm->st.portal_active) {
             sm->st.portal_active = false;
             sm->st.portal_clients = 0;
+            portal_gone(sm);
             sm->portal_due_ms = now(sm) + 10000;
             if (sm->portal_due_ms == 0) {
                 sm->portal_due_ms = 1;
@@ -660,8 +875,12 @@ void espos_wifi_sm_event(espos_wifi_sm_t *sm, espos_wifi_event_t ev, const void 
     case ESPOS_WIFI_EV_PORTAL_RECONFIG:
         /* portal SSID/password changed while it is up: bounce it */
         if (sm->st.portal_active) {
+            bool held = sm->st.portal_hold;
             portal_down(sm);
             portal_policy(sm);
+            if (held) {
+                rearm_state(sm); /* the bounce dropped every client: the held attempt is due */
+            }
             notify(sm);
         }
         return;

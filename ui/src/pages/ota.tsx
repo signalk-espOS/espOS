@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Dirk Wahrheit
 // SPDX-License-Identifier: Apache-2.0
 import { useEffect, useRef, useState } from "preact/hooks";
-import { get, put, post, useStore, otaStore, fwLinksStore, fmtBytes, fmtDuration, errText, type OtaStatus, type ConfigDoc, type PutResult } from "../api";
-import { Badge, Row, LinksRow, Msg, hrefFor, navigate } from "../app";
+import { get, put, post, useStore, otaStore, otaFreshStore, currentLinkEpoch, fwLinksStore, fmtBytes, fmtDuration, errText, type OtaStatus, type ConfigDoc, type PutResult } from "../api";
+import { Badge, ConfirmButton, Row, LinksRow, Msg, hrefFor, navigate } from "../app";
 
 const STATE_KIND: Record<OtaStatus["state"], "ok" | "warn" | "bad" | "muted"> = {
   idle: "muted", checking: "warn", available: "ok", downloading: "warn", verifying: "warn", ready: "ok", failed: "bad",
@@ -10,6 +10,11 @@ const STATE_KIND: Record<OtaStatus["state"], "ok" | "warn" | "bad" | "muted"> = 
 
 export function OtaPage() {
   const ota = useStore(otaStore);
+  // The build the button showed: a check landing before the install runs may
+  // pick another one, which the device then refuses instead of installing.
+  const avail = ota?.available;
+  // A snapshot from before a lost link may be another firmware's.
+  const fresh = useStore(otaFreshStore) !== false;
   const links = useStore(fwLinksStore);
   const [cfg, setCfg] = useState<Record<string, unknown> | null>(null);
   const [msg, setMsg] = useState("");
@@ -23,7 +28,7 @@ export function OtaPage() {
     setCfg(c);
     setManifest({ manifest_url: (c["manifest_url"] as string) || "", channel: (c["channel"] as string) || "stable" });
   }, (e: unknown) => setMsg(errText(e)));
-  useEffect(() => { void load(); if (!otaStore.value) void get<OtaStatus>("/ota/status").then((d) => otaStore.set(d), () => undefined); }, []);
+  useEffect(() => { void load(); if (!otaStore.value) { const epoch = currentLinkEpoch(); void get<OtaStatus>("/ota/status").then((d) => { if (currentLinkEpoch() !== epoch || otaStore.value) return; otaStore.set(d); otaFreshStore.set(true); }, () => undefined); } }, []);
 
   async function act(fn: () => Promise<unknown>, done: string, step = false) {
     setMsg(""); setOk("");
@@ -58,7 +63,7 @@ export function OtaPage() {
               {r.rolled_back && <Msg kind="warn" text={`The last update (${r.other_version || "unknown version"}) failed to boot or to confirm and was rolled back.`} />}
               <div class="row" style="margin-top:.5rem">
                 {r.pending_verify && <button class="primary" onClick={() => act(() => post("/ota/confirm"), "Image confirmed.")}>Confirm now</button>}
-                {r.other_version && !r.rolled_back && (!r.layout || r.layout === "ab") && <button class="danger" onClick={() => { if (confirm(`Reboot into the previous firmware (${r.other_version}) and mark this one invalid?`)) void act(() => post("/ota/rollback"), "Rolling back…", true); }}>Roll back to {r.other_version}</button>}
+                {r.other_version && !r.rolled_back && (!r.layout || r.layout === "ab") && <ConfirmButton ask={`Reboot into ${r.other_version} and drop this one?`} onConfirm={() => void act(() => post("/ota/rollback"), "Rolling back…", true)}>Roll back to {r.other_version}</ConfirmButton>}
               </div>
             </>
           )}
@@ -79,9 +84,11 @@ export function OtaPage() {
               {ota.available.notes && <Row k="Notes">{ota.available.notes}</Row>}
               <Row k="Image"><span class="mono small">{ota.available.url}</span>{ota.available.size ? <span class="muted"> · {fmtBytes(ota.available.size)}</span> : null}</Row>
               <div class="row" style="margin-top:.5rem">
-                <button class="primary" disabled={busy} onClick={() => { if (confirm(`Install ${ota.available!.version} now? The device reboots afterwards.`)) void act(() => post("/ota", {}), "Installing…", true); }}>Install {ota.available.version}</button>
+                <ConfirmButton class="primary" disabled={busy || !fresh || !ota.available.expect || !ota.available.version} ask={`Install ${ota.available.version} and reboot?`} target={`${ota.available.version} ${ota.available.url}`} onConfirm={() => { if (avail) void act(() => post("/ota", { expect: { version: avail.version, url: avail.url } }), "Installing…", true); }}>Install {ota.available.version}</ConfirmButton>
                 <button disabled={busy} onClick={() => act(() => post("/ota/check"), "Checking…", true)}>Check again</button>
               </div>
+              {/* A page left open across a rollback talks to firmware that would ignore the build it names. */}
+              {!ota.available.expect && <p class="small muted">The device now runs firmware this page was not loaded from. Reload the page to install.</p>}
             </>
           ) : (
             <div class="row">
@@ -90,9 +97,9 @@ export function OtaPage() {
             </div>
           )}
           <h3>From a URL</h3>
-          <form class="row" onSubmit={(e) => { e.preventDefault(); if (url && confirm(`Install the image at ${url}? Only images signed for this device are accepted; the device reboots afterwards.`)) void act(() => post("/ota", { url }), "Installing…", true); }}>
+          <form class="row" onSubmit={(e) => e.preventDefault()}>
             <input type="url" placeholder="http(s)://…/espos.bin" style="min-width:20rem" value={url} onInput={(e) => setUrl((e.target as HTMLInputElement).value)} />
-            <button type="submit" disabled={busy || !url}>Install</button>
+            <ConfirmButton class="" type="submit" disabled={busy || !url} ask="Install it and reboot?" target={url} onConfirm={() => void act(() => post("/ota", { url }), "Installing…", true)}>Install</ConfirmButton>
           </form>
         </section>
 

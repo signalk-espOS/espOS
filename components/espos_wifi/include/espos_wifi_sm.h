@@ -40,6 +40,32 @@ typedef enum {
 #define ESPOS_WIFI_REASON_LOST_IP         1003
 #define ESPOS_WIFI_REASON_CONFIG_CHANGE   1004
 #define ESPOS_WIFI_REASON_DISABLED        1005
+/* A refusal (espos_wifi_reason_is_auth) of a 64-hex-digit password,
+ * which IDF takes as the key itself. WPA2-PSK accepts that; WPA3-SAE needs
+ * the passphrase, and the station picks SAE on a WPA2/WPA3 network, so such
+ * a key fails there however right it is (espOS #430). */
+#define ESPOS_WIFI_REASON_KEY_NOT_PASSPHRASE 1006
+
+/* While someone uses the setup portal, the station does not start attempts:
+ * in AP+STA the portal follows the station's channel, and an attempt that
+ * scans every channel and tries a 2.4 and a 5 GHz access point in turn drags
+ * the portal's clients off it (espOS #430). The wait ends this long after the
+ * last client left, at a config write, or after ESPOS_WIFI_PORTAL_HOLD_MAX_MS,
+ * when one attempt goes ahead anyway: a phone that stays on the portal without
+ * anyone using it must not keep the device off its network for good. */
+#define ESPOS_WIFI_PORTAL_IDLE_MS 60000u
+/* The longest backoff while a new image waits for the network (`verifying`):
+ * well inside any verification deadline, however long backoff_max_ms is. */
+#define ESPOS_WIFI_VERIFY_BACKOFF_MAX_MS 10000u
+#define ESPOS_WIFI_PORTAL_HOLD_MAX_MS    600000u
+
+/* The access point refused the credentials: 202 (AUTH_FAIL), 15
+ * (4WAY_HANDSHAKE_TIMEOUT) or ESPOS_WIFI_REASON_KEY_NOT_PASSPHRASE. Not 204
+ * (HANDSHAKE_TIMEOUT), which a weak signal causes as often. Retrying does not fix
+ * these, so a round that failed on nothing else waits backoff_max_ms. */
+bool espos_wifi_reason_is_auth(int reason);
+/* A password of exactly 64 hex digits: the key, not a passphrase. */
+bool espos_wifi_psk_is_key(const char *psk);
 
 typedef struct {
     char ssid[33];
@@ -145,6 +171,16 @@ typedef struct {
      * nothing could observe, cost a reader the one fact they needed
      * (espOS #162 review). */
     espos_wifi_portal_force_t portal_force;
+    /* In BACKOFF: the next attempt waits for the setup portal's user
+     * (ESPOS_WIFI_PORTAL_IDLE_MS); backoff_until_ms is when it goes at the
+     * latest. */
+    bool portal_hold;
+    /* Bit i: an attempt on cfg.nets[i] failed on its credentials
+     * (espos_wifi_reason_is_auth). Cleared by a connection to it, or by a
+     * config change that touches it; a later attempt that fails otherwise
+     * (no AP in range, a weak link) says nothing about the password and
+     * leaves it set. */
+    uint8_t refused_mask;
 } espos_wifi_sm_status_t;
 
 typedef struct espos_wifi_sm {
@@ -172,11 +208,30 @@ typedef struct espos_wifi_sm {
      * ESPOS_WIFI_EV_OTHER_NET rather than read here: this machine never calls
      * out, which is what lets it run on the host. */
     bool other_net_up;
+    /* A failure of the running round was not an auth failure: the round's
+     * backoff is the usual one, not backoff_max_ms. */
+    bool round_not_auth;
+    uint32_t portal_idle_since_ms; /* when the last portal client left (0 = none since the portal came up) */
+    uint32_t portal_hold_since_ms; /* when the running portal hold began (0 = none) */
+    /* A new firmware image must reach the network before its verification
+     * deadline (espos_wifi_set_verifying()): no portal hold, and a round the
+     * password failed waits the usual backoff, not backoff_max_ms. */
+    bool verifying;
+    /* The portal went down under a hold: the attempt it made due goes once,
+     * whatever a client event delivered late says (cleared by the attempt). */
+    bool hold_released;
 } espos_wifi_sm_t;
 
 void espos_wifi_sm_init(espos_wifi_sm_t *sm, const espos_wifi_port_t *port, void *port_ctx,
                         const espos_wifi_cfg_t *cfg);
 void espos_wifi_sm_event(espos_wifi_sm_t *sm, espos_wifi_event_t ev, const void *arg);
+/* See `verifying`. Turning it on during a backoff starts the next attempt
+ * at once, ending any portal hold. */
+void espos_wifi_sm_set_verifying(espos_wifi_sm_t *sm, bool verifying);
+/* Forgets a portal departure once its idle window is over. Call it every
+ * few seconds: a stamp kept through a long connection would read as recent
+ * once the 32-bit clock wraps (49 days), and hold a later retry. */
+void espos_wifi_sm_expire_idle(espos_wifi_sm_t *sm);
 const espos_wifi_sm_status_t *espos_wifi_sm_status(const espos_wifi_sm_t *sm);
 /* Remaining backoff in ms (0 if not in BACKOFF). */
 uint32_t espos_wifi_sm_backoff_remaining_ms(const espos_wifi_sm_t *sm);
