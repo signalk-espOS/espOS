@@ -82,7 +82,7 @@ dependencies:
   # the session lock -- while gateway_task() is what stops and destroys the
   # client. Two tasks, one client.
   espressif/esp_websocket_client:
-    version: "==1.8.0"
+    version: "==1.9.0"
     rules:
       - if: "target != linux"
   # The ESP32-P4 has no radio: the backend routes HCI to the C6 co-processor
