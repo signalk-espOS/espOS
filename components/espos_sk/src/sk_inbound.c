@@ -49,10 +49,10 @@ static const char *TAG = "espos_skin";
  * clock here is the last tick's, and a late tick must not let a worker
  * act after the server stopped waiting. */
 #define LIVE_TTL_MS 60000
-/* Unsubscribes by id that one frame carries. More than this before the
- * stream task gets to them, and it ends them all and subscribes the rest
- * again, which is just as correct. */
-#define MAX_UNSUB 4
+/* Ids one unsubscribe frame carries. A panel that changes the page ends
+ * dozens of subscriptions at once; they go out in frames of this many,
+ * which keeps each frame small. */
+#define UNSUB_PER_FRAME 8
 
 typedef struct {
     int handle;
@@ -134,13 +134,16 @@ static struct {
     int next_handle;
     bool dirty;                /* subs changed: (re)send subscribe frame */
     /* Patterns to end on the server, by the subscriptionId they were sent
-     * with. Sent only to a server whose hello lists "subscriptionIds"
-     * (signalk-server#3288); every other one closes the connection on any
-     * unsubscribe but unsubscribe-all, so for those resync is set instead. */
-    char pending_unsub[MAX_UNSUB][ESPOS_SK_PATH_MAX];
+     * with. Kept only for signalk-server 2.39 or later (signalk-server#3288);
+     * every other server closes the connection on any unsubscribe but
+     * unsubscribe-all, so for those resync is set instead.
+     * ESPOS_SK_SUBS_CAP entries, allocated on the first one: unsubscribes go
+     * out before any subscribe, so no more patterns than that were sent
+     * since they last went out. */
+    char (*pending_unsub)[ESPOS_SK_PATH_MAX];
     size_t n_unsub;
     bool resync;               /* unsubscribe-all, then subscribe what is left */
-    bool server_ids;           /* this connection's hello lists subscriptionIds */
+    bool server_ids;           /* this connection's server ends subscriptions by id */
     put_t puts[MAX_PUTS];
     put_handler_t *handlers;   /* ESPOS_SK_MAX_PUT_HANDLERS, allocated on first register */
     put_withdraw_t *withdraws; /* ESPOS_SK_MAX_PUT_HANDLERS, allocated with handlers */
@@ -260,7 +263,10 @@ esp_err_t espos_sk_unsubscribe(int handle)
                     }
                 }
                 if (!other) {
-                    if (s.n_unsub < MAX_UNSUB) {
+                    if (s.server_ids && !s.pending_unsub) {
+                        s.pending_unsub = calloc(ESPOS_SK_SUBS_CAP, ESPOS_SK_PATH_MAX);
+                    }
+                    if (s.server_ids && s.pending_unsub && s.n_unsub < ESPOS_SK_SUBS_CAP) {
                         snprintf(s.pending_unsub[s.n_unsub++], ESPOS_SK_PATH_MAX, "%s", s.subs[i].pattern);
                     } else {
                         s.resync = true;
@@ -923,7 +929,7 @@ static char *take_put_meta_locked(void)
  *
  * Every pattern goes out in a subscribe of its own, named by a subscriptionId
  * that is the pattern itself, so that a server which knows ids
- * (signalk-server#3288, "subscriptionIds" in the hello) can end it alone. A
+ * (signalk-server#3288, first released in 2.39.0) can end it alone. A
  * server that does not know them ignores the id. Unsubscribes go out before
  * subscribes, so a pattern ended and taken again reaches the server in that
  * order and its id is free when the new subscribe arrives. */
@@ -971,15 +977,19 @@ char *espos_sk_inbound_take_frame(void)
         return out;
     }
     if (s.n_unsub) {
-        size_t cap = 48 + s.n_unsub * (ESPOS_SK_PATH_MAX + 24);
+        /* signalk-server#3288 ends the subscriptions a plain list of ids
+         * names, and nothing else. */
+        const size_t n_ids = s.n_unsub < UNSUB_PER_FRAME ? s.n_unsub : UNSUB_PER_FRAME;
+        size_t cap = 24 + n_ids * (ESPOS_SK_PATH_MAX + 3);
         out = malloc(cap);
         if (out) {
-            int n = snprintf(out, cap, "{\"context\":\"*\",\"unsubscribe\":[");
-            for (size_t i = 0; i < s.n_unsub; i++) {
-                n += snprintf(out + n, cap - n, "%s{\"subscriptionId\":\"%s\"}", i ? "," : "", s.pending_unsub[i]);
+            int n = snprintf(out, cap, "{\"unsubscribe\":[");
+            for (size_t i = 0; i < n_ids; i++) {
+                n += snprintf(out + n, cap - n, "%s\"%s\"", i ? "," : "", s.pending_unsub[i]);
             }
             snprintf(out + n, cap - n, "]}");
-            s.n_unsub = 0;
+            s.n_unsub -= n_ids;
+            memmove(s.pending_unsub, s.pending_unsub + n_ids, s.n_unsub * sizeof(s.pending_unsub[0]));
         }
         unlock();
         return out;
@@ -1416,7 +1426,11 @@ bool espos_sk_inbound_handle_frame(const char *json, size_t len, char *err_out, 
     bool is_error = false;
     switch (info.kind) {
     case ESPOS_SK_FRAME_HELLO: {
-        bool ids = espos_sk_frame_has_capability(&info, "subscriptionIds");
+        /* signalk-server#3288 announces nothing, so its version decides:
+         * 2.39.0 is the first release with it, the 2.38.x ones were cut
+         * without. A build of its master from before the version bump still
+         * says 2.38 and gets unsubscribe-all, which works there too. */
+        bool ids = espos_sk_frame_hello_at_least(&info, "signalk-server", 2, 39);
         lock();
         s.server_ids = ids;
         unlock();
