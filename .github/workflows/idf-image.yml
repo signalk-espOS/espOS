@@ -5,8 +5,11 @@ name: ESP-IDF image mirror
 # refused with 429 in every build job. This copies the pinned version to
 # ghcr.io once, and .github/actions/idf-image pulls it from there.
 #
-# The image is espressif/idf unchanged plus one label, which links the package
-# to this repository so its workflows may read and write it.
+# The copy is espressif/idf unchanged, down to its digest: the idf-image
+# action looks up Espressif's digest on Docker Hub (a HEAD request, which the
+# pull limit does not count) and pulls the mirror by that digest, so a build
+# never runs an image Espressif did not publish, whoever can write the
+# package. The package was linked to this repository when it was created.
 #
 # Only runs on main push the copy: a push to main, the schedule and a run
 # by hand on main. A pull request, or a run by hand on another branch, builds
@@ -27,9 +30,11 @@ on:
     paths:
       - .idf-version
       - .github/workflows/idf-image.yml
-  # Espressif rebuilds a release tag now and then; take the current one weekly.
+  # Espressif rebuilds a release tag now and then, and until the copy follows,
+  # builds fall back to Docker Hub; check daily. An unchanged image copies
+  # nothing but its manifest.
   schedule:
-    - cron: "17 4 * * 1"
+    - cron: "17 4 * * *"
   workflow_dispatch:
     inputs:
       version:
@@ -87,21 +92,28 @@ jobs:
         env:
           PUSH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
           VERSION: ${{ steps.idf.outputs.version }}
-          SOURCE: https://github.com/${{ github.repository }}
         run: |
           set -euo pipefail
+          src="docker://docker.io/espressif/idf:$VERSION"
+          dst="docker://$MIRROR:$VERSION"
+          digest() { skopeo inspect --raw "$1" | sha256sum | cut -d' ' -f1; }
           # A merge to main starts this beside CI, whose jobs may still fall
           # back to Docker Hub and spend the limit; wait the burst out.
           for delay in 0 60 180 300 600; do
             sleep "$delay"
-            docker pull -q "espressif/idf:$VERSION" && break
-            [ "$delay" = 600 ] && { echo "::error::could not pull espressif/idf:$VERSION"; exit 1; }
+            if [ "$PUSH" = true ]; then
+              # Every platform, manifests byte for byte, so the copy keeps
+              # Espressif's digest, which is what the idf-image action checks.
+              skopeo copy -q --all --preserve-digests "$src" "$dst" && break
+            else
+              skopeo inspect --raw "$src" >/dev/null && break
+            fi
+            [ "$delay" = 600 ] && { echo "::error::could not copy espressif/idf:$VERSION"; exit 1; }
           done
-          printf 'FROM espressif/idf:%s\nLABEL org.opencontainers.image.source="%s"\n' "$VERSION" "$SOURCE" \
-            | docker build -q -t "$MIRROR:$VERSION" -
           if [ "$PUSH" = true ]; then
-            docker push -q "$MIRROR:$VERSION"
-            echo "copied espressif/idf:$VERSION to $MIRROR:$VERSION" >> "$GITHUB_STEP_SUMMARY"
+            want="$(digest "$src")"; got="$(digest "$dst")"
+            [ "$want" = "$got" ] || { echo "::error::$MIRROR:$VERSION is sha256:$got, Docker Hub has sha256:$want"; exit 1; }
+            echo "copied espressif/idf:$VERSION (sha256:$got) to $MIRROR:$VERSION" >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "built $MIRROR:$VERSION; only a run on main pushes it" >> "$GITHUB_STEP_SUMMARY"
+            echo "espressif/idf:$VERSION is reachable; only a run on main copies it" >> "$GITHUB_STEP_SUMMARY"
           fi

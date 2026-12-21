@@ -1,9 +1,11 @@
 name: ESP-IDF image
 description: >-
   Puts espressif/idf:<version> on the runner before esp-idf-ci-action runs, so
-  its `docker run` finds the image locally and never asks Docker Hub. The copy
-  comes from espOS's mirror on ghcr.io (idf-image.yml); Docker Hub is only the
-  fallback, for a version the mirror does not hold yet.
+  its `docker run` finds the image locally and never pulls from Docker Hub.
+  The copy comes from espOS's mirror on ghcr.io (idf-image.yml), pulled by the
+  digest Docker Hub reports for the tag, so only Espressif's own image is
+  accepted; Docker Hub is the fallback, for a version the mirror does not hold
+  yet.
 
 inputs:
   version:
@@ -53,16 +55,32 @@ runs:
         if [ -n "$GH_TOKEN" ]; then
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GH_ACTOR" --password-stdin >/dev/null && ours+=(ghcr.io) || true
         fi
-        if docker pull -q "${MIRROR}:${VERSION}" &&
-           docker tag "${MIRROR}:${VERSION}" "$local_ref"; then
-          echo "ESP-IDF image ${VERSION} from ${MIRROR}"
-          exit 0
+        # The digest Espressif publishes for the tag. Docker Hub does not count
+        # a HEAD request against the pull limit, and pulling the mirror by this
+        # digest means whoever can write the mirror cannot swap the toolchain
+        # of a signed build.
+        digest=""
+        if token="$(curl -fsS --max-time 30 "https://auth.docker.io/token?service=registry.docker.io&scope=repository:espressif/idf:pull" | jq -r .token)"; then
+          digest="$(curl -fsSI --max-time 30 -H "Authorization: Bearer ${token}" \
+            -H "Accept: application/vnd.oci.image.index.v1+json" \
+            -H "Accept: application/vnd.docker.distribution.manifest.list.v2+json" \
+            -H "Accept: application/vnd.oci.image.manifest.v1+json" \
+            -H "Accept: application/vnd.docker.distribution.manifest.v2+json" \
+            "https://registry-1.docker.io/v2/espressif/idf/manifests/${VERSION}" \
+            | tr -d '\r' | awk 'tolower($1) == "docker-content-digest:" { print $2 }')" || digest=""
         fi
-
-        # A version the mirror does not hold yet (a pull request that moves
-        # .idf-version) is the usual cause; a job token without packages: read
-        # against a private mirror is the other.
-        echo "::warning::could not pull ${MIRROR}:${VERSION} (see above); pulling ${local_ref} from Docker Hub. The mirror holds the versions espOS builds with; in espOS, run the \"ESP-IDF image mirror\" workflow for a new one."
+        if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+          echo "::warning::Docker Hub did not give the digest of ${local_ref}; the mirror cannot be checked, so the image comes from Docker Hub"
+        elif docker pull -q "${MIRROR}@${digest}" &&
+             docker tag "${MIRROR}@${digest}" "$local_ref"; then
+          echo "ESP-IDF image ${VERSION} (${digest}) from ${MIRROR}"
+          exit 0
+        else
+          # A version the mirror does not hold yet (a pull request that moves
+          # .idf-version), a tag Espressif rebuilt since the last copy, or a
+          # job token without packages: read against a private mirror.
+          echo "::warning::${MIRROR} has no ${local_ref} with Docker Hub's digest ${digest} (see above); pulling it from Docker Hub. The mirror holds the versions espOS builds with; in espOS, run the \"ESP-IDF image mirror\" workflow for a new one."
+        fi
         if [ -n "$DH_USER" ] && [ -n "$DH_TOKEN" ]; then
           printf '%s' "$DH_TOKEN" | docker login -u "$DH_USER" --password-stdin >/dev/null && ours+=("") || true
         fi
