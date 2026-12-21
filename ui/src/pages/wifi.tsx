@@ -111,7 +111,9 @@ export function WifiPage() {
   const refusedOf = (n: { i: number; ssid: string; bssid: string }) =>
     // Not for a slot whose pin fails to read: the guarded save reads that pin
     // too, so the repair could only fail until the pin reads again.
-    (wifi?.refused ?? []).find((r) => r.slot === n.i && r.ssid === n.ssid && (r.bssid ?? "") === pinKey(n.bssid));
+    wifi?.pin_unread?.includes(n.i)
+      ? undefined
+      : (wifi?.refused ?? []).find((r) => r.slot === n.i && r.ssid === n.ssid && (r.bssid ?? "") === pinKey(n.bssid));
   const refusedSsids = new Set((wifi?.refused ?? []).map((r) => r.ssid));
   const draftKey = (n: { i: number; ssid: string; bssid: string }) => `${n.i}\u0000${n.ssid}\u0000${n.bssid}`;
   function typeFix(n: { i: number; ssid: string; bssid: string }, psk: string) {
