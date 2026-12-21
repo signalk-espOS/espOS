@@ -36,20 +36,39 @@ typedef struct {
     const espos_cfg_ns_t *ns;
     const espos_cfg_key_t *key;
     bool reset;               /* true → erase key (null in JSON) */
+    /* A precondition, not a write: the key's effective value must equal val
+     * (its default when reset), or nothing in the plan is written. */
+    bool expect;
+    /* With expect: instead of a value, the key's effective value must not
+     * have changed since `since` (a secret, whose value a precondition must
+     * not test). */
+    bool unchanged;
+    uint64_t since;
     espos_cfg_value_t val;    /* used if !reset; strings/blobs point into caller memory */
 } espos_config_plan_entry_t;
 
+/* A revision from espos_config_revision() back to its write stamp. One from
+ * an earlier boot gives 0, which every key has been written since. false:
+ * not a revision at all. */
+bool espos_config_revision_parse(const char *rev, uint64_t *since);
+/* A revision this store handed out: this boot's, and not later than its
+ * current one. Stays true once true, as the stamp only grows. */
+bool espos_config_revision_issued(const char *rev);
+
 /* Apply a validated plan under one lock. Fills changed[] with entries whose
- * effective value changed (indexes into plan) and returns their count. */
+ * effective value changed (indexes into plan) and returns their count.
+ * Every expect entry is checked first, under the same lock: one that does
+ * not hold returns ESP_ERR_INVALID_VERSION with its index in *conflict_idx
+ * and writes nothing. */
 esp_err_t espos_config_apply_plan(const espos_config_plan_entry_t *plan, size_t n,
                                   size_t *changed_idx, size_t *changed_count,
-                                  bool *restart_required);
+                                  bool *restart_required, size_t *conflict_idx);
 
 /* What espos_config_apply_plan() would report, writing nothing: the dry run
  * of an import. Same arguments and lock discipline. */
 esp_err_t espos_config_preview_plan(const espos_config_plan_entry_t *plan, size_t n,
                                     size_t *changed_idx, size_t *changed_count,
-                                    bool *restart_required);
+                                    bool *restart_required, size_t *conflict_idx);
 
 /* Store lock, for callers that read several keys as one snapshot. */
 void espos_config_lock(void);

@@ -3,7 +3,7 @@
 // Generic settings editor rendered from the JSON Schema (GET /config/schema).
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { get, put, post, useStore, configChangeStore, errText, fetchSystemInfo, randomKey, text, toDisplay, fromDisplay, type ConfigDoc, type ConfigFileMeta, type ConfigSchema, type JsonSchemaProp, type PutResult, type SystemInfo } from "../api";
-import { Msg, useAsync } from "../app";
+import { ConfirmButton, Msg, useAsync } from "../app";
 
 const SENTINEL = "********";
 
@@ -64,7 +64,6 @@ export function ConfigPage() {
     try { await post("/system/reboot"); setRestart(false); setOk("Rebooting…"); } catch (e) { setMsg(errText(e)); }
   }
   async function resetNs() {
-    if (!confirm(`Reset every setting in "${schema.data?.properties[ns]?.title ?? ns}" to its default?`)) return;
     const patch: Record<string, null> = {};
     for (const k of Object.keys(schema.data?.properties[ns]?.properties ?? {})) patch[k] = null;
     try { const r = await put<PutResult>("/config", { [ns]: patch }); setEdits((e) => { const o = { ...e }; delete o[ns]; return o; }); await load(); setOk(`Reset ${r.changed.length} setting(s).`); if (r.restart_required) setRestart(true); } catch (e) { setMsg(errText(e)); }
@@ -84,7 +83,11 @@ export function ConfigPage() {
   // Import is a preview first: the device checks the file as it would import
   // it and says what would change and what it would skip, and nothing is
   // written until that has been seen. A file from another firmware then
-  // restores what fits instead of being refused for one stale key.
+  // restores what fits instead of being refused for one stale key. A file
+  // with preconditions ("_expect") goes in strict mode: firmware older than
+  // them skips an unknown namespace in fit mode, and would write the file
+  // without checking them.
+  const importQuery = (doc: object) => ("_expect" in doc ? "" : "mode=fit");
   async function importJson(e: Event) {
     const input = e.target as HTMLInputElement;
     const f = input.files?.[0];
@@ -95,7 +98,8 @@ export function ConfigPage() {
       const doc = JSON.parse(await f.text()) as unknown;
       if (!doc || typeof doc !== "object" || Array.isArray(doc)) throw new Error("not a configuration file");
       const meta = fileMeta((doc as Record<string, unknown>)["_meta"]);
-      const preview = await put<PutResult>("/config?mode=fit&dry_run=1", doc);
+      const q = importQuery(doc);
+      const preview = await put<PutResult>(`/config?${q ? `${q}&` : ""}dry_run=1`, doc);
       const info = sysInfo.data ?? await fetchSystemInfo().catch(() => null);
       // A device without the preview applies the document instead of
       // checking it, so it has already been imported (or refused) as a whole.
@@ -106,7 +110,8 @@ export function ConfigPage() {
   async function applyImport() {
     if (!pending) return;
     try {
-      const r = await put<PutResult>("/config?mode=fit", pending.doc);
+      const q = importQuery(pending.doc);
+      const r = await put<PutResult>(q ? `/config?${q}` : "/config", pending.doc);
       setPending(null);
       await load();
       const skipped = (r.skipped?.length ?? 0) + (r.skipped_more ?? 0);
@@ -173,7 +178,7 @@ export function ConfigPage() {
             <button class="primary" disabled={!dirtyCount} onClick={save}>Save{dirtyCount ? ` (${dirtyCount})` : ""}</button>
             <button disabled={!dirtyCount} onClick={() => setEdits({})}>Discard</button>
             <span style="flex:1" />
-            <button class="danger" onClick={resetNs}>Reset section to defaults</button>
+            <ConfirmButton ask={`Reset all of "${schema.data?.properties[ns]?.title ?? ns}"?`} target={ns} onConfirm={() => void resetNs()}>Reset section to defaults</ConfirmButton>
           </div>
         </section>
       )}
@@ -192,7 +197,7 @@ function fileMeta(raw: unknown): ConfigFileMeta | null {
   return meta;
 }
 
-interface PendingImport { name: string; doc: unknown; meta: ConfigFileMeta | null; info: SystemInfo | null; preview: PutResult }
+interface PendingImport { name: string; doc: object; meta: ConfigFileMeta | null; info: SystemInfo | null; preview: PutResult }
 
 function ImportPreview({ p, onApply, onCancel }: { p: PendingImport; onApply: () => void; onCancel: () => void }) {
   const { meta, info, preview } = p;

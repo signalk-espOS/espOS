@@ -58,6 +58,17 @@ int espos_ota_version_cmp(const char *a, const char *b)
     return 0;
 }
 
+bool espos_ota_version_same(const char *a, const char *b)
+{
+    if (*a == 'v' || *a == 'V') {
+        a++;
+    }
+    if (*b == 'v' || *b == 'V') {
+        b++;
+    }
+    return strcmp(a, b) == 0;
+}
+
 bool espos_ota_resolve_url(const char *base, const char *rel, char *out, size_t out_size)
 {
     if (!rel || !*rel) {

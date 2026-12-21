@@ -96,6 +96,45 @@ export function LinksRow({ links }: { links: FirmwareLinks | undefined }) {
     </Row>
   );
 }
+/** A button that asks before it acts, without window.confirm(): the sheet a
+ *  phone opens for a captive portal often shows no JS dialogs, and there
+ *  confirm() returns false at once, so the action silently never happens
+ *  (espOS #430). The first press turns the label into the question for a
+ *  few seconds; a second press within them runs the action. */
+export function ConfirmButton({ ask, target, onConfirm, children, class: cls = "danger", disabled, type = "button" }: {
+  /** `target`: what the action acts on, when `ask` does not name it; a change disarms. */
+  ask: string; target?: string; onConfirm: () => void; children: preact.ComponentChildren;
+  class?: string; disabled?: boolean; type?: "button" | "submit";
+}) {
+  // Armed for one thing only, named by ask and target: once either changes
+  // the button reads as disarmed in that very render, so a press cannot act
+  // on whatever replaced the thing it was armed for.
+  const what = `${ask}\u0000${target ?? ""}`;
+  const [armedFor, setArmedFor] = useState<string | null>(null);
+  const armed = armedFor === what;
+  const setArmed = (on: boolean) => setArmedFor(on ? what : null);
+  // And dropped on the change, so coming back to the old thing does not
+  // find it armed still.
+  useEffect(() => setArmedFor((prev) => (prev === what ? prev : null)), [what]);
+  useEffect(() => {
+    if (armedFor === null) return;
+    // Clears only the arm it was set for, not one made since.
+    const t = setTimeout(() => setArmedFor((prev) => (prev === armedFor ? null : prev)), 5000);
+    return () => clearTimeout(t);
+  }, [armedFor]);
+  return (
+    <button type={type} class={armed ? `${cls} armed` : cls} disabled={disabled} aria-live="polite"
+      onClick={(e) => {
+        e.preventDefault();
+        // A submit button keeps the form's own checks (a URL field, for one).
+        const form = e.currentTarget.form;
+        if (type === "submit" && form && !form.reportValidity()) { setArmed(false); return; }
+        if (armed) { setArmed(false); onConfirm(); } else setArmed(true);
+      }}>
+      {armed ? ask : children}
+    </button>
+  );
+}
 export function Msg({ text, kind = "bad" }: { text: string; kind?: "ok" | "bad" | "warn" }) {
   return text ? <div class={`msg ${kind}`}>{text}</div> : null;
 }

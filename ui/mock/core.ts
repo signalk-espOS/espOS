@@ -18,6 +18,7 @@
 
 // Config values are scalars: every schema property has a scalar type, and
 // validate() refuses anything else before it is stored.
+import { readStoredPin } from "../src/pin.ts";
 type Scalar = string | number | boolean | null;
 type ConfigDoc = Record<string, Record<string, Scalar>>;
 type Json = Scalar | Json[] | { [key: string]: Json };
@@ -32,6 +33,8 @@ interface SchemaProperty {
   pattern?: string;
   "x-espos-secret"?: boolean;
   "x-espos-restartRequired"?: boolean;
+  "x-espos-type"?: string;
+  "x-espos-maxBytes"?: number;
 }
 export interface Schema {
   properties: Record<string, { properties: Record<string, SchemaProperty> }>;
@@ -203,6 +206,12 @@ export function createMock(opts: MockOptions): Mock {
   };
   const cfg = (ns: string): Record<string, Scalar> => effective()[ns] ?? {};
   const isSecret = (ns: string, k: string) => !!schema.properties[ns]?.properties[k]?.["x-espos-secret"];
+  // The store's revision: a write stamp per key, tagged with this boot's id.
+  // Setting up the store counts as a write of every key (stamp 1).
+  const bootId = Math.floor(Math.random() * 0xfffffffe + 1).toString(16).padStart(8, "0");
+  let writeStamp = 1;
+  const writtenAt = new Map<string, number>();
+  let resetStamp = 0; // a factory reset writes every key at once
   const redacted = (ns: string | null): ConfigDoc => {
     const doc = effective();
     const pick: ConfigDoc = ns ? { [ns]: doc[ns] ?? {} } : doc;
@@ -233,15 +242,18 @@ export function createMock(opts: MockOptions): Mock {
   interface WifiStatus {
     state: string; sta_enabled: boolean; hostname: string; reason: { code: number; text: string };
     connect_count: number; disconnect_count: number; attempt: number;
-    portal: { active: boolean; ssid: string; force: string; ip: string; clients: number };
-    ssid?: Scalar | undefined; network_index?: number; backoff_ms?: number;
+    portal: { active: boolean; ssid: string; force: string; ip: string; clients: number; hold: boolean };
+    refused: { ssid: string; slot: number; bssid: string; key: boolean; rev?: string }[];
+    bad_pin: number[];
+    pin_unread: number[];
+    ssid?: Scalar | undefined; network_index?: number; network_slot?: number | undefined; backoff_ms?: number;
     ip?: string; gateway?: string; netmask?: string; rssi?: number; channel?: number; bssid?: string;
   }
   const portalSsid = "espOS-" + profile.hostname.replace(/^espos-/, "");
   const wifi: WifiStatus = {
     state: "unconfigured", sta_enabled: true, hostname: profile.hostname, reason: { code: 0, text: "" },
-    connect_count: 0, disconnect_count: 0, attempt: 0,
-    portal: { active: true, ssid: portalSsid, force: "auto", ip: "192.168.4.1", clients: 0 },
+    connect_count: 0, disconnect_count: 0, attempt: 0, refused: [], bad_pin: [], pin_unread: [],
+    portal: { active: true, ssid: portalSsid, force: "auto", ip: "192.168.4.1", clients: 0, hold: false },
   };
   let wifiTimer: Timer | undefined;
   const wifiEmit = () => emit("wifi", wifiStatus());
@@ -256,7 +268,15 @@ export function createMock(opts: MockOptions): Mock {
   function wifiEval() {
     stop(wifiTimer);
     const c = cfg("wifi");
-    const nets = [0, 1, 2, 3].map((i) => c[`ssid${i}`]).filter(Boolean);
+    // As load_cfg: a slot whose pin is no BSSID (wifi_bssid.c) joins without
+    // it, as before 0.45, and is listed in bad_pin so the pin gets fixed.
+    const pinOk = (b: Scalar | undefined) => typeof b !== "string" || !/[^ \t\n\v\f\r]/.test(b) || readStoredPin(b) !== "";
+    // A password of 1 to 7 characters is no valid WPA: the device skips the
+    // slot before it reads the pin.
+    const pskOk = (p: Scalar | undefined) => { const n = typeof p === "string" ? new TextEncoder().encode(p).length : 0; return n === 0 || n >= 8; };
+    wifi.bad_pin = [0, 1, 2, 3].filter((i) => c[`ssid${i}`] && pskOk(c[`psk${i}`]) && !pinOk(c[`bssid${i}`]));
+    const slots = [0, 1, 2, 3].filter((i) => c[`ssid${i}`] && pskOk(c[`psk${i}`]));
+    const nets = slots.map((i) => c[`ssid${i}`]);
     if (!c["sta_enabled"]) {
       Object.assign(wifi, { state: "disabled", reason: { code: 1005, text: "station disabled by configuration" } });
       wifi.portal.active = true; delete wifi.ip; return wifiEmit();
@@ -266,7 +286,7 @@ export function createMock(opts: MockOptions): Mock {
       wifi.portal.active = true; delete wifi.ip; return wifiEmit();
     }
     const idx = nets.findIndex((s) => scanResults.some((r) => r.ssid === s));
-    Object.assign(wifi, { state: "connecting", ssid: nets[Math.max(idx, 0)], network_index: Math.max(idx, 0), attempt: wifi.attempt + 1 });
+    Object.assign(wifi, { state: "connecting", ssid: nets[Math.max(idx, 0)], network_index: Math.max(idx, 0), network_slot: slots[Math.max(idx, 0)], attempt: wifi.attempt + 1 });
     delete wifi.ip; wifiEmit();
     logAndMark("I", "espos_wifi", `connecting to ${String(wifi.ssid)}`);
     wifiTimer = later(() => {
@@ -286,7 +306,7 @@ export function createMock(opts: MockOptions): Mock {
       }, 1200);
     }, 1500);
   }
-  let scan: { scanning: boolean; age_s: number | null; results: typeof scanResults } = { scanning: false, age_s: null, results: [] };
+  let scan: { scanning: boolean; queued: boolean; failed: boolean; age_s: number | null; results: typeof scanResults } = { scanning: false, queued: false, failed: false, age_s: null, results: [] };
   let scanAt = 0;
   const scanDoc = () => ({ ...scan, age_s: scanAt ? Math.round((Date.now() - scanAt) / 1000) : null });
 
@@ -408,7 +428,7 @@ export function createMock(opts: MockOptions): Mock {
     manifest: { url: "" as Scalar | undefined, channel: "stable" as Scalar | undefined, auto_check: true as Scalar | undefined, auto_install: false as Scalar | undefined,
       last_check_s: null as number | null, next_check_s: null as number | null },
     progress: { received: 0, total: 0 },
-    available: null as { version: string; url: string; size: number; sha256: string; notes: string; newer: boolean } | null,
+    available: null as { version: string; url: string; size: number; sha256: string; notes: string; newer: boolean; expect: boolean } | null,
   };
   let checkAt = 0;
   const otaStatus = () => { const c = cfg("ota"); const last = checkAt ? Math.round((Date.now() - checkAt) / 1000) : null; ota.manifest.url = c["manifest_url"]; ota.manifest.channel = c["channel"]; ota.manifest.auto_check = c["auto_check"]; ota.manifest.auto_install = c["auto_install"]; ota.manifest.last_check_s = last; ota.manifest.next_check_s = last !== null && c["auto_check"] ? Number(c["check_h"]) * 3600 - last : null; return ota; };
@@ -419,7 +439,7 @@ export function createMock(opts: MockOptions): Mock {
     Object.assign(ota, { state: "checking", last_error: "" }); otaEmit();
     later(() => {
       checkAt = Date.now();
-      ota.available = { version: "0.5.1", url: new URL("espos-esp32c6-0.5.1.bin", String(c["manifest_url"])).href, size: 1180000, sha256: "", notes: "mock: bug fixes", newer: true };
+      ota.available = { version: "0.5.1", url: new URL("espos-esp32c6-0.5.1.bin", String(c["manifest_url"])).href, size: 1180000, sha256: "", notes: "mock: bug fixes", newer: true, expect: true };
       ota.state = "available"; otaEmit();
       logAndMark("I", "espos_ota", "manifest: 0.5.1 available (running 0.5.0-mock)");
     }, 900);
@@ -560,6 +580,15 @@ export function createMock(opts: MockOptions): Mock {
   const needJson = (h: Headers) => /^application\/json/.test(h["content-type"] ?? "")
     ? null : err(415, "unsupported_media_type", "Content-Type: application/json required");
 
+  function floatForJson(v: number) {
+    const f = Math.fround(v);
+    for (let p = 1; p < 9; p++) {
+      const d = Number(f.toPrecision(p));
+      if (Math.fround(d) === f) return d;
+    }
+    return Number(f.toPrecision(9));
+  }
+
   function validate(ns: string, k: string, v: Json) {
     const p = schema.properties[ns]?.properties[k];
     if (!p) return `unknown key ${ns}.${k}`;
@@ -568,11 +597,27 @@ export function createMock(opts: MockOptions): Mock {
     if ((p.type === "integer" || p.type === "number") && typeof v !== "number") return "expected number";
     if (p.type === "integer" && !Number.isInteger(v)) return "expected integer";
     if (p.type === "string" && typeof v !== "string") return "expected string";
-    if (typeof v === "number" && ((p.minimum !== undefined && v < p.minimum) || (p.maximum !== undefined && v > p.maximum))) return `out of range [${p.minimum},${p.maximum}]`;
-    if (typeof v === "string" && p.maxLength !== undefined && v.length > p.maxLength) return `longer than ${p.maxLength}`;
+    if (typeof v === "number" && p.type === "number") {
+      // The device converts to float first and words a float's range its own way.
+      const f = Math.fround(v), g = (x: number) => String(Number(Math.fround(x).toPrecision(6)));
+      if (!Number.isFinite(f)) return "not a finite number";
+      if (p.minimum !== undefined && f < Math.fround(p.minimum)) return `below minimum ${g(p.minimum)}`;
+      if (p.maximum !== undefined && f > Math.fround(p.maximum)) return `above maximum ${g(p.maximum)}`;
+    } else if (typeof v === "number" && ((p.minimum !== undefined && v < p.minimum) || (p.maximum !== undefined && v > p.maximum))) return `out of range [${p.minimum},${p.maximum}]`;
+    // The device stores UTF-8 and counts its bytes.
+    if (typeof v === "string" && p.maxLength !== undefined && new TextEncoder().encode(v).length > p.maxLength) return `longer than ${p.maxLength} bytes`;
     if (p.enum && !p.enum.some((e) => e === v)) return `not one of ${p.enum.join(", ")}`;
-    // The generator puts a pattern on string keys only, and a non-string was refused above.
-    if (p.pattern && typeof v === "string" && !new RegExp(p.pattern).test(v)) return `does not match ${p.pattern}`;
+    // No pattern check: the device enforces none (espos_config checks type,
+    // range, length and enum), and the component reading the key decides.
+    if (p["x-espos-type"] === "blob" && typeof v === "string") {
+      // The device decodes the base64 and checks its size.
+      // Like b64.c: padding optional, only a length of 1 mod 4 impossible.
+      const body = v.replace(/=+$/, "");
+      if (!/^[A-Za-z0-9+/]*$/.test(body) || body.length % 4 === 1) return "invalid base64";
+      const bytes = Math.floor((body.length * 6) / 8);
+      const max = p["x-espos-maxBytes"];
+      if (max !== undefined && bytes > max) return `longer than ${max} bytes`;
+    }
     return null;
   }
 
@@ -643,7 +688,7 @@ export function createMock(opts: MockOptions): Mock {
         ...linksOf(profile) });
     }
     if (r === "/system/reboot" && m === "POST") { const bad = needJson(h); if (bad) return bad; logAndMark("W", "espos_httpd", "restarting"); return json(202, { status: "rebooting" }); }
-    if (r === "/system/factory-reset" && m === "POST") { const bad = needJson(h); if (bad) return bad; for (const k of Object.keys(stored)) delete stored[k]; wifiEval(); return json(202, { status: "factory_reset", rebooting: true }); }
+    if (r === "/system/factory-reset" && m === "POST") { const bad = needJson(h); if (bad) return bad; for (const k of Object.keys(stored)) delete stored[k]; resetStamp = ++writeStamp; wifiEval(); return json(202, { status: "factory_reset", rebooting: true }); }
     if (r === "/system/coredump" && m === "GET") {
       // A device a visitor is shown has not crashed.
       if (readOnly) return err(404, "not_found", "no core dump stored");
@@ -659,11 +704,19 @@ export function createMock(opts: MockOptions): Mock {
     if (r === "/config" && m === "GET") {
       const ns = url.searchParams.get("ns");
       if (ns && !schema.properties[ns]) return err(404, "unknown_namespace", `no namespace ${ns}`);
-      return json(200, redacted(ns));
+      const doc = redacted(ns);
+      return json(200, url.searchParams.get("rev") === "1" ? { _rev: `${bootId}-${writeStamp}`, ...doc } : doc);
     }
     if (r === "/config" && m === "PUT") {
       const bad = needJson(h); if (bad) return bad;
       let doc: Json; try { doc = JSON.parse(req.body) as Json; } catch { return err(400, "validation", "malformed JSON", { path: "" }); }
+      // The device keeps C strings and refuses a U+0000 anywhere in the
+      // document, in a key too, as malformed rather than truncate it.
+      const hasNul = (x: unknown): boolean =>
+        typeof x === "string" ? x.includes("\0")
+        : Array.isArray(x) ? x.some(hasNul)
+        : !!x && typeof x === "object" && Object.entries(x).some(([k, v]) => k.includes("\0") || hasNul(v));
+      if (hasNul(doc)) return err(400, "validation", "malformed JSON", { path: "" });
       if (!doc || typeof doc !== "object" || Array.isArray(doc)) return err(400, "validation", "expected object of namespaces", { path: "" });
       // ?mode=fit skips what does not fit and lists it; ?dry_run=1 writes
       // nothing. The device's semantics, its 64-entry cap included.
@@ -675,8 +728,45 @@ export function createMock(opts: MockOptions): Mock {
       const dry = dryRaw === "1" || dryRaw === "true";
       const problems: { path: string; message: string }[] = [];
       const plan: [string, string, unknown][] = [];
+      // _expect: preconditions, never skipped. A secret only as "not written
+      // since _expect._rev", which another boot's revision never satisfies.
+      const expects: [string, string, unknown][] = [];
+      const unchanged: [string, string][] = [];
+      let since: number | null = null;
+      let revStale = false; // a revision this device never handed out: it holds for nothing
+      const ex = doc["_expect"];
+      if (ex !== undefined) {
+        if (!ex || typeof ex !== "object" || Array.isArray(ex)) problems.push({ path: "_expect", message: "expected object of namespaces" });
+        else {
+          const rev = ex["_rev"];
+          if (rev !== undefined) {
+            const mm = typeof rev === "string" ? /^([0-9a-f]{8})-(\d+)$/.exec(rev) : null;
+            if (!mm) problems.push({ path: "_expect._rev", message: "not a revision" });
+            else {
+              since = mm[1] === bootId ? Number(mm[2]) : 0;
+              revStale = mm[1] !== bootId || Number(mm[2]) > writeStamp;
+            }
+          }
+          for (const [ns, o] of Object.entries(ex)) {
+            if (ns === "_rev") continue;
+            if (!schema.properties[ns]) { problems.push({ path: `_expect.${ns}`, message: "unknown namespace" }); continue; }
+            if (!o || typeof o !== "object" || Array.isArray(o)) { problems.push({ path: `_expect.${ns}`, message: "expected object of keys" }); continue; }
+            for (const [k, v] of Object.entries(o)) {
+              if (isSecret(ns, k) && schema.properties[ns]?.properties[k]) {
+                if (v !== "********") problems.push({ path: `_expect.${ns}.${k}`, message: "a secret cannot be a precondition" });
+                else if (since === null) problems.push({ path: `_expect.${ns}.${k}`, message: "an unchanged secret needs _expect._rev" });
+                else unchanged.push([ns, k]);
+                continue;
+              }
+              const e = validate(ns, k, v);
+              if (e) problems.push({ path: `_expect.${ns}.${k}`, message: e }); else expects.push([ns, k, v]);
+            }
+          }
+        }
+      }
+      const forced = problems.length; // _expect problems refuse even in fit mode
       for (const [ns, o] of Object.entries(doc)) {
-        if (ns === "_meta") continue;
+        if (ns === "_meta" || ns === "_expect" || ns === "_rev") continue;
         if (!schema.properties[ns]) { problems.push({ path: ns, message: "unknown namespace" }); continue; }
         if (!o || typeof o !== "object" || Array.isArray(o)) { problems.push({ path: ns, message: "expected object of keys" }); continue; }
         for (const [k, v] of Object.entries(o)) {
@@ -687,21 +777,50 @@ export function createMock(opts: MockOptions): Mock {
       const MAX_PROBLEMS = 64;
       const listed = problems.slice(0, MAX_PROBLEMS);
       const more = problems.length - listed.length;
-      if (!fit && problems.length) return err(400, "validation", problems[0]!.message, { path: problems[0]!.path, errors: listed, ...(more ? { errors_more: more } : {}) });
+      if ((!fit && problems.length) || forced) return err(400, "validation", problems[0]!.message, { path: problems[0]!.path, errors: listed, ...(more ? { errors_more: more } : {}) });
+      if (revStale) return err(409, "conflict", "has changed", { path: "_expect._rev" });
       const skippedDoc = { skipped: listed, ...(more ? { skipped_more: more } : {}) };
       const before = effective();
+      for (const [ns, k, v] of expects) {
+        const p = schema.properties[ns]?.properties[k];
+        const want = v === null ? (p?.default ?? null) : v;
+        const have = before[ns]?.[k];
+        // A float key holds a 32-bit float on the device: compared at that precision.
+        // A blob holds bytes: "Zg" and "Zg==" are the same one.
+        const bytes = (s: string) => atob(s.replace(/=+$/, ""));
+        const same = p?.type === "number" && typeof want === "number" && typeof have === "number"
+          ? Math.fround(want) === Math.fround(have)
+          : p?.["x-espos-type"] === "blob" && typeof want === "string" && typeof have === "string"
+            ? bytes(want) === bytes(have) : JSON.stringify(have) === JSON.stringify(want);
+        if (!same) return err(409, "conflict", "has changed", { path: `${ns}.${k}` });
+      }
+      for (const [ns, k] of unchanged) {
+        if (since === null || since > writeStamp || resetStamp > since || (writtenAt.get(`${ns}.${k}`) ?? 1) > since) return err(409, "conflict", "has changed", { path: `${ns}.${k}` });
+      }
       const saved = JSON.stringify(stored);
       const changed = [];
+      const effects: string[] = []; // what really changed: what the device notifies about
       let restart = false;
       // Every planned value passed validate(), which admits scalars only.
       for (const [ns, k, v] of plan) {
         if (isSecret(ns, k) && v === "********") continue;
         const dst = (stored[ns] ??= {});
-        if (v === null) delete dst[k]; else dst[k] = v as Scalar;
-        if (JSON.stringify(effective()[ns]?.[k]) !== JSON.stringify(before[ns]?.[k])) {
+        // The device keeps a float key as a 32-bit float and answers with the
+        // shortest decimal that reads back as it: 100.000001 is stored as 100.
+        const kept = typeof v === "number" && schema.properties[ns]?.properties[k]?.type === "number" ? floatForJson(v) : v;
+        if (kept === null) delete dst[k]; else dst[k] = kept as Scalar;
+        if (!dry) ++writeStamp;
+        const differs = JSON.stringify(effective()[ns]?.[k]) !== JSON.stringify(before[ns]?.[k]);
+        // A secret written with a value is reported either way: "changed" must
+        // not tell whether a guess was the stored secret.
+        if (differs || (isSecret(ns, k) && v !== null && v !== (schema.properties[ns]?.properties[k]?.default ?? ""))) {
           changed.push(`${ns}.${k}`);
           if (schema.properties[ns]?.properties[k]?.["x-espos-restartRequired"]) restart = true;
-          if (!dry) { emit("config", { ns, key: k }); logAndMark("I", "espos_config", `changed ${ns}.${k}`); }
+        }
+        if (differs) effects.push(`${ns}.${k}`);
+        if (differs && !dry) {
+          writtenAt.set(`${ns}.${k}`, writeStamp); // a write of the same value is no change
+          emit("config", { ns, key: k }); logAndMark("I", "espos_config", `changed ${ns}.${k}`);
         }
       }
       if (dry) {
@@ -709,20 +828,22 @@ export function createMock(opts: MockOptions): Mock {
         Object.assign(stored, JSON.parse(saved) as typeof stored);
         return json(200, { changed, ...skippedDoc, restart_required: restart, dry_run: true });
       }
-      if (changed.includes("httpd.api_key")) { auth.sessions.clear(); logAndMark(authRequired() ? "I" : "W", "espos_auth", authRequired() ? "API key set: protected endpoints need Bearer or a login" : "no API key set: the REST API is open to the network"); }
-      if (changed.some((c) => c.startsWith("wifi."))) wifiEval();
-      if (changed.some((c) => c.startsWith("sk."))) skReselect();
-      if (changed.some((c) => c.startsWith("sk."))) { if (!cfg("sk")["ws_enabled"]) wsConnect(); else if (sk.token.has_token) wsConnect(); }
+      if (effects.includes("httpd.api_key")) { auth.sessions.clear(); logAndMark(authRequired() ? "I" : "W", "espos_auth", authRequired() ? "API key set: protected endpoints need Bearer or a login" : "no API key set: the REST API is open to the network"); }
+      if (effects.some((c) => c.startsWith("wifi."))) wifiEval();
+      if (effects.some((c) => c.startsWith("sk."))) skReselect();
+      if (effects.some((c) => c.startsWith("sk."))) { if (!cfg("sk")["ws_enabled"]) wsConnect(); else if (sk.token.has_token) wsConnect(); }
       return json(200, { changed, ...skippedDoc, restart_required: restart });
     }
     // ---- wifi
     if (r === "/wifi/status" && m === "GET") return json(200, wifiStatus());
     if (r === "/wifi/scan" && m === "POST") {
       const bad = needJson(h); if (bad) return bad;
-      if (scan.scanning) return err(409, "busy", "scan in progress");
-      scan = { ...scan, scanning: true };
-      later(() => { scanAt = Date.now(); scan = { scanning: false, age_s: 0, results: scanResults }; emit("wifi_scan", scanDoc()); logAndMark("I", "espos_wifi", `scan done: ${scanResults.length} networks`); }, 1500);
-      return json(202, { status: "scanning" });
+      if (scan.scanning) return json(202, { status: scan.queued ? "queued" : "scanning" }); // as the device: one scan serves both
+      // As the device: a scan waits while a connect attempt holds the radio.
+      const queued = wifi.state === "connecting";
+      scan = { ...scan, scanning: true, queued, failed: false };
+      later(() => { scanAt = Date.now(); scan = { scanning: false, queued: false, failed: false, age_s: 0, results: scanResults }; emit("wifi_scan", scanDoc()); logAndMark("I", "espos_wifi", `scan done: ${scanResults.length} networks`); }, 1500);
+      return json(202, { status: queued ? "queued" : "scanning" });
     }
     if (r === "/wifi/scan" && m === "GET") return json(200, scanDoc());
     // ---- health. The device's conditions, and the drill endpoint that lets a
@@ -810,10 +931,19 @@ export function createMock(opts: MockOptions): Mock {
     if (r === "/ota/check" && m === "POST") { const bad = needJson(h); if (bad) return bad; if (["checking", "downloading", "ready"].includes(ota.state)) return err(409, "busy", "an update or check is in progress"); otaCheck(); return json(202, { status: "checking" }); }
     if (r === "/ota" && m === "POST") {
       const bad = needJson(h); if (bad) return bad;
-      if (["checking", "downloading", "ready"].includes(ota.state)) return err(409, "busy", "an update or check is in progress");
       const doc = parseBody(req.body, "{}");
       if (!doc || typeof doc !== "object") return err(400, "validation", "expected a JSON object");
       const target = field(doc, "url");
+      const expect = field(doc, "expect");
+      // The firmware compares an expectation before it looks at busy.
+      if (expect !== undefined) {
+        if (target !== undefined) return err(400, "validation", "url and expect exclude each other");
+        const ev = field(expect, "version"), eu = field(expect, "url");
+        if (typeof ev !== "string" || typeof eu !== "string" || !eu || !ev) return err(400, "validation", "expect needs a version and a url");
+        if (!ota.available) return err(404, "not_found", "no update known; check first");
+        if (ota.available.version !== ev || ota.available.url !== eu) return err(409, "changed", "the available build is no longer the one expected; check it again");
+      }
+      if (["checking", "downloading", "ready"].includes(ota.state)) return err(409, "busy", "an update or check is in progress");
       if (target) { if (typeof target !== "string" || !/^https?:\/\//.test(target)) return err(400, "validation", "expected an http(s) URL"); otaInstall(target); }
       else if (ota.available) otaInstall(ota.available.url);
       else return err(404, "not_found", "no update known; check first");
@@ -865,7 +995,7 @@ export function createMock(opts: MockOptions): Mock {
   if (readOnly) {
     // Settled from the first request: a visitor opening the page sees a
     // device at work, not one walking through its first boot.
-    wifi.ssid = joined; wifi.network_index = 0; wifi.attempt = 1;
+    wifi.ssid = joined; wifi.network_index = 0; wifi.network_slot = 0; wifi.attempt = 1;
     wifiJoin(joined);
     logAndMark("I", "espos_wifi", `connected: ${joined} ip=${profile.ip} rssi=${String(wifi.rssi)}`);
     skFound();

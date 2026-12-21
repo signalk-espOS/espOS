@@ -38,6 +38,9 @@ if the new one doesn't come up properly.
      `ota.confirm_tmo_s`). Such a device may never get a network, and its
      setup network ([the portal](wifi.md#portal-softap-provisioning)) still
      can take the next update.
+     A network WiFi leaves out while it fails to read its BSSID pin
+     (`pin_unread` in the WiFi status) still counts as configured, so an
+     image that cannot load it rolls back like one that cannot reach it.
    * **No WiFi in the firmware:** a firmware built with
      `CONFIG_ESPOS_WIFI=n`, such as an Ethernet-only device, has no setup
      network to fall back on and gets no grace. It keeps the image only once
@@ -118,6 +121,27 @@ and a small recovery app in the `factory` slot (1344 KB), the idea of
    a board flashed with an older recovery keeps waiting for an install
    after an offline rollback until it is flashed over USB with the merged
    `-4mb-safeboot` image of a newer release.
+   A build confirmed on the OTA page goes over with its version in an NVS
+   key of its own beside the record, so the record keeps its format. A
+   recovery from espOS 0.45 on refuses an image of another version when it
+   retries the job. The app reads the image's version from its first bytes
+   before it hands over, but an older recovery installs whatever the URL
+   serves when it downloads, on its first attempt or on any retry after
+   one failed, so a file replaced behind the URL until then still
+   installs. Only a recovery flashed over USB from espOS 0.45 on holds
+   those attempts to the confirmed version. An install asked for by hand
+   in the recovery is not held to the job's version. The app reads the
+   version over https the way the recovery fetches the image: unverified
+   when it has no certificate bundle, updates are signed and the build
+   allows esp-tls to skip the server check
+   (`CONFIG_ESP_TLS_SKIP_SERVER_CERT_VERIFY`, set in the recovery's own
+   build). An app without either needs `ota.allow_insecure` or an http
+   URL for such an install. Since the app reads the image first, an image
+   server that does not answer fails a confirmed install at once, before
+   anything is handed over: ask again once it answers. The version inside
+   the image must match the manifest's version for the build (only a
+   leading `v` aside), so a publisher whose manifest labels a build
+   differently from the image it serves must align the two.
 
 The price is the second app. A failed update leaves the device in the
 recovery, reachable and waiting for the next install, but without its app
@@ -408,7 +432,7 @@ would be the wrong trade.
 ## API
 
 `GET /api/v1/ota/status`, `POST /api/v1/ota/check`,
-`POST /api/v1/ota {"url"?}`, `POST /api/v1/ota/confirm`,
+`POST /api/v1/ota {"url"?, "expect"?}`, `POST /api/v1/ota/confirm`,
 `POST /api/v1/ota/rollback`, and the SSE event `ota`; see
 [REST API](rest-api.md).
 

@@ -45,9 +45,19 @@ typedef void (*espos_ota_progress_cb_t)(size_t received, size_t total, void *arg
  * Download + write + validate the image at url. Blocks. On success the boot
  * partition is switched to the new image. err_text receives a short human
  * reason on failure. Progress is reported through cb.
+ *
+ * expect_version, when set, is the version the user confirmed: an image
+ * carrying another one is refused with ESP_ERR_INVALID_VERSION before
+ * anything is written, since a publisher may replace the file behind a
+ * release URL between the check and the download.
  */
 esp_err_t espos_ota_port_install(const char *url, bool allow_insecure, const char *expect_project,
-                                 espos_ota_progress_cb_t cb, void *arg, char *err_text, size_t err_size);
+                                 const char *expect_version, espos_ota_progress_cb_t cb, void *arg, char *err_text, size_t err_size);
+
+/** The version the image at url carries, read from its first bytes without
+ *  writing anything. err_text as for install. */
+esp_err_t espos_ota_port_peek_version(const char *url, bool allow_insecure, char version[32], char *err_text,
+                                      size_t err_size);
 
 /** Fetch a small text resource (manifest). malloc'ed, NUL-terminated. */
 esp_err_t espos_ota_port_fetch(const char *url, bool allow_insecure, size_t max, char **out, size_t *len, int *status);

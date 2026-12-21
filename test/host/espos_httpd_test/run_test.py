@@ -406,6 +406,61 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(js["error"], "bad_request")
         req("PUT", "/api/v1/config", {"app": {"label": None}})
 
+    def test_05c_config_put_expect(self):
+        # A write that names what it read goes through only while that holds.
+        _, _, _, before = req("GET", "/api/v1/config?ns=app")
+        label = before["app"]["label"]
+        doc = {"_expect": {"app": {"label": label}}, "app": {"label": "checked"}}
+        st, _, _, js = req("PUT", "/api/v1/config", doc)
+        self.assertEqual(st, 200, js)
+        self.assertEqual(js["changed"], ["app.label"])
+        st, _, _, js = req("PUT", "/api/v1/config?mode=fit", doc)
+        self.assertEqual(st, 409, js)
+        self.assertEqual(js, {"error": "conflict", "path": "app.label", "message": "has changed"})
+        _, _, _, after = req("GET", "/api/v1/config?ns=app")
+        self.assertEqual(after["app"]["label"], "checked")
+        st, _, _, js = req("PUT", "/api/v1/config?mode=fit", {"_expect": {"app": {"nope": 1}}})
+        self.assertEqual(st, 400, js)
+        self.assertEqual(js["path"], "_expect.app.nope")
+        req("PUT", "/api/v1/config", {"app": {"label": None}})
+        # A secret, expected unchanged since the revision read with the config.
+        req("PUT", "/api/v1/config", {"app": {"api_key": "s3cret"}})
+        st, _, _, plain = req("GET", "/api/v1/config?ns=app")
+        self.assertNotIn("_rev", plain)
+        st, _, _, got = req("GET", "/api/v1/config?ns=app&rev=1")
+        self.assertEqual(st, 200)
+        self.assertRegex(got["_rev"], r"^[0-9a-f]{8}-[0-9]+$")
+        self.assertIn("app", got)
+        fix = {"_expect": {"_rev": got["_rev"], "app": {"api_key": "********"}}, "app": {"api_key": "s3cret"}}
+        st, _, _, js = req("PUT", "/api/v1/config", fix)
+        self.assertEqual(st, 200, js)
+        self.assertEqual(js["changed"], ["app.api_key"], js)   # a secret is reported either way
+        st, _, _, js = req("PUT", "/api/v1/config", fix)
+        self.assertEqual(st, 200, js)                  # s3cret already: no change, the revision holds
+        # A dry run does not tell whether a guess is the stored secret.
+        for guess in ("s3cret", "wrong"):
+            st, _, _, js = req("PUT", "/api/v1/config?dry_run=1", {"app": {"api_key": guess}})
+            self.assertEqual((st, js["changed"]), (200, ["app.api_key"]), js)
+        fix["app"]["api_key"] = "n3w"
+        st, _, _, js = req("PUT", "/api/v1/config", fix)
+        self.assertEqual(st, 200, js)
+        st, _, _, js = req("PUT", "/api/v1/config", fix)
+        self.assertEqual(st, 409, js)
+        self.assertEqual(js["path"], "app.api_key")
+        st, _, _, js = req("PUT", "/api/v1/config", {"_expect": {"app": {"api_key": "********"}}})
+        self.assertEqual(st, 400, js)
+        # A revision this boot never handed out holds for nothing, values only too.
+        boot, at = got["_rev"].split("-")
+        other = "%08x" % (int(boot, 16) ^ 1)
+        for rev in ("%s-%s" % (other, at), "%s-%d" % (boot, int(at) + 10**6)):
+            for path in ("/api/v1/config", "/api/v1/config?dry_run=1"):
+                st, _, _, js = req("PUT", path, {"_expect": {"_rev": rev}, "app": {"label": "x"}})
+                self.assertEqual((st, js.get("path")), (409, "_expect._rev"), js)
+        # A document read with its revision goes back in strict mode.
+        st, _, _, js = req("PUT", "/api/v1/config", got)
+        self.assertEqual(st, 200, js)
+        req("PUT", "/api/v1/config", {"app": {"api_key": None}})
+
     def test_06_body_too_large(self):
         big = {"app": {"label": "x" * 5000}}
         st, _, _, js = req("PUT", "/api/v1/config", big)
@@ -1650,10 +1705,13 @@ class WifiTests(unittest.TestCase):
         self.assertEqual(js["gateway"], "10.0.0.1")
         self.assertEqual(js["rssi"], -55)
         self.assertEqual(js["network_index"], 0)
+        self.assertEqual(js["network_slot"], 0)
         self.assertEqual(js["connect_count"], 1)
         self.assertFalse(js["portal"]["active"])      # portal goes down once connected
         self.assertEqual(js["portal"]["force"], "auto")  # by the policy, not by a request
         self.assertEqual(js["reason"]["code"], 0)
+        self.assertEqual(js["refused"], [])            # nothing refused its password
+        self.assertFalse(js["portal"]["hold"])
         # secrets stay secret
         _, _, _, cfg = req("GET", "/api/v1/config?ns=wifi")
         self.assertEqual(cfg["wifi"]["psk0"], SENTINEL)
@@ -1683,10 +1741,11 @@ class WifiTests(unittest.TestCase):
             r.close()
         time.sleep(0.5)
 
-    def test_03b2_scan_busy_while_band_check_scans(self):
+    def test_03b2_scan_queued_while_band_check_scans(self):
         # The station is connected (test_03). While the check for the 5 GHz
         # access point scans, a scan of the web UI's would get its results,
-        # so it is refused as busy, and accepted again once the check ends.
+        # so it waits, and runs once the check ends (espOS #430: the page
+        # used to get 409 and had to guess when to try again).
         _, _, _, js = req("GET", "/api/v1/wifi/status")
         self.assertEqual(js["state"], "connected")
         _, _, _, before = req("GET", "/__harness/wifi/band_scan")
@@ -1701,26 +1760,43 @@ class WifiTests(unittest.TestCase):
         self.assertGreater(now["started"], before["started"], "the band scan never started")
         try:
             st, _, _, js = req("POST", "/api/v1/wifi/scan", None)
-            self.assertEqual(st, 409, js)
-            self.assertEqual(js["error"], "busy")
+            self.assertEqual(st, 202, js)
+            self.assertEqual(js["status"], "queued")
+            _, _, _, sc = req("GET", "/api/v1/wifi/scan")
+            self.assertTrue(sc["scanning"])
+            self.assertTrue(sc["queued"])
+            st, _, _, js = req("POST", "/api/v1/wifi/scan", None)  # asking again changes nothing
+            self.assertEqual((st, js["status"]), (202, "queued"))
         finally:
             req("POST", "/__harness/wifi/band_scan?end", {})
-        st, _, _, _ = req("POST", "/api/v1/wifi/scan", None)
-        self.assertEqual(st, 202)
+        done = wait_for(lambda: not req("GET", "/api/v1/wifi/scan")[3]["scanning"], timeout=3, step=0.05)
+        self.assertTrue(done, "the queued scan never ran after the band check")
+        _, _, _, sc = req("GET", "/api/v1/wifi/scan")
+        self.assertFalse(sc["queued"])
+        self.assertFalse(sc["failed"])
+        self.assertEqual(sorted(r["ssid"] for r in sc["results"]), ["Boat", "Marina-Guest"])
+        self.assertEqual(sc["age_s"], 0)
+        st, _, _, js = req("POST", "/api/v1/wifi/scan", None)
+        self.assertEqual((st, js["status"]), (202, "scanning"))
 
         # A band scan that never reports back (the link went mid-scan) stops
-        # blocking after ESPOS_WIFI_BAND_SCAN_STALE_MS, or the setup portal
-        # could never list networks again.
+        # holding the queued scan after ESPOS_WIFI_BAND_SCAN_STALE_MS, or the
+        # setup portal could never list networks again.
         _, _, _, before = req("GET", "/__harness/wifi/band_scan")
         req("POST", "/__harness/wifi/band_scan", {})
         started = wait_for(lambda: req("GET", "/__harness/wifi/band_scan")[3]["started"] > before["started"],
                            timeout=2, step=0.05)
         self.assertTrue(started, "the band scan never started")
         try:
-            st, _, _, _ = req("POST", "/api/v1/wifi/scan", None)
-            self.assertEqual(st, 409)
-            st = wait_for(lambda: req("POST", "/api/v1/wifi/scan", None)[0] == 202, timeout=19, step=0.25)
-            self.assertTrue(st, "a band scan that never reported back still blocks scans")
+            st, _, _, js = req("POST", "/api/v1/wifi/scan", None)
+            self.assertEqual((st, js["status"]), (202, "queued"))
+            # The stall tick (10 s) lets it go once the band scan is written off.
+            done = wait_for(lambda: (lambda sc: sc if not sc["scanning"] else None)(req("GET", "/api/v1/wifi/scan")[3]),
+                            timeout=29, step=0.25)
+            self.assertTrue(done, "a band scan that never reported back still holds the queued scan")
+            self.assertFalse(done["failed"], done)
+            self.assertEqual(sorted(r["ssid"] for r in done["results"]), ["Boat", "Marina-Guest"])
+            self.assertEqual(done["age_s"], 0, done)   # its own survey, not the one before the stall
         finally:
             req("POST", "/__harness/wifi/band_scan?end", {})
 
@@ -1766,6 +1842,53 @@ class WifiTests(unittest.TestCase):
         js = wait_for(lambda: (lambda r: r[3] if r[3]["state"] == "connected" else None)(req("GET", "/api/v1/wifi/status")))
         self.assertIsNotNone(js)
         self.assertEqual(js["connect_count"], 2)
+
+
+    def test_05_unreadable_pin_joins_unpinned_and_says_so(self):
+        # Releases before 0.45 joined such a slot without its pin; skipping it
+        # would cut a device off its only network on the update.
+        req("PUT", "/api/v1/config", {"wifi": {"sta_enabled": False}})
+        self.assertIsNotNone(wait_for(lambda: req("GET", "/api/v1/wifi/status")[3]["state"] == "disabled" or None))
+        req("PUT", "/api/v1/config", {"wifi": {"bssid0": "aa-bb-cc-dd-ee-ff", "sta_enabled": True}})
+        js = wait_for(lambda: (lambda r: r[3] if r[3]["state"] == "connected" else None)(req("GET", "/api/v1/wifi/status")))
+        self.assertIsNotNone(js, "a slot with an unreadable pin was not joined")
+        self.assertEqual((js["network_slot"], js["bad_pin"], js["pin_unread"]), (0, [0], []))
+        req("PUT", "/api/v1/config", {"wifi": {"bssid0": None}})
+        self.assertIsNotNone(wait_for(lambda: req("GET", "/api/v1/wifi/status")[3].get("bad_pin") == [] or None))
+        # A pin that fails to read may be good: the slot waits for a read
+        # rather than join unpinned, and the status says why.
+        req("POST", "/__harness/config/fail_key?pin")
+        try:
+            st, _, _, js = req("PUT", "/api/v1/config", {"wifi": {"backoff_max_s": 61}})   # any change reloads
+            self.assertEqual(st, 200, js)
+            js = wait_for(lambda: (lambda r: r[3] if r[3].get("pin_unread") == [0] else None)(req("GET", "/api/v1/wifi/status")))
+            self.assertIsNotNone(js, "an unread pin is not reported")
+            self.assertNotEqual(js.get("network_slot"), 0)
+            # A storage fault must not cost the device its only network: once
+            # reads have failed for the grace, the slot joins unpinned.
+            js = wait_for(lambda: (lambda r: r[3] if r[3]["state"] == "connected" and r[3].get("network_slot") == 0
+                                   else None)(req("GET", "/api/v1/wifi/status")), timeout=25, step=0.5)
+            self.assertIsNotNone(js, "a pin that keeps failing to read locks the device out")
+            self.assertEqual(js["pin_unread"], [0])
+        finally:
+            req("DELETE", "/__harness/config/fail_key?pin")
+        js = wait_for(lambda: (lambda r: r[3] if r[3].get("pin_unread") == [] and r[3]["state"] == "connected" else None)(
+            req("GET", "/api/v1/wifi/status")), timeout=25)
+        self.assertIsNotNone(js, "the slot was not taken back once its pin read")
+        req("PUT", "/api/v1/config", {"wifi": {"backoff_max_s": None}})
+        st, _, _, js = req("PUT", "/api/v1/config", {"wifi": {"ssid2": "Boat", "psk2": "longenough", "bssid2": "aa-bb-cc-dd-ee-ff"}})
+        self.assertEqual(st, 200)
+        js = wait_for(lambda: (lambda r: r[3] if r[3].get("bad_pin") == [2] else None)(req("GET", "/api/v1/wifi/status")))
+        self.assertIsNotNone(js)
+        # Blanks around a pin are no reason to skip it.
+        req("PUT", "/api/v1/config", {"wifi": {"bssid2": " aa:bb:c:dd:ee:f "}})
+        js = wait_for(lambda: (lambda r: r[3] if r[3].get("bad_pin") == [] else None)(req("GET", "/api/v1/wifi/status")))
+        self.assertIsNotNone(js)
+        # Nor is text after the sixth octet, which earlier releases ignored too.
+        req("PUT", "/api/v1/config", {"wifi": {"bssid2": "aa:bb:cc:dd:e:f x"}})
+        js = wait_for(lambda: (lambda r: r[3] if r[3].get("bad_pin") == [2] else None)(req("GET", "/api/v1/wifi/status")), timeout=2)
+        self.assertIsNone(js)
+        req("PUT", "/api/v1/config", {"wifi": {"ssid2": None, "psk2": None, "bssid2": None}})
 
 
 class UiAndLogsTests(unittest.TestCase):
@@ -1880,6 +2003,7 @@ class FirmwareServer:
 
     def __init__(self):
         self.files = {}
+        self.after_get = {}     # path -> body it serves from the second GET on
         srv = self
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -1898,6 +2022,10 @@ class FirmwareServer:
                 body = srv.files.get(self.path)
                 if body is None:
                     self.send_response(404); self.send_header("Content-Length", "0"); self.end_headers(); return
+                # Swapped before this answer goes out: the next GET may come
+                # as soon as the client has read the first bytes.
+                if self.path in srv.after_get:
+                    srv.files[self.path] = srv.after_get.pop(self.path)
                 self.send_response(200)
                 self.send_header("Content-Type", "application/octet-stream")
                 self.send_header("Content-Length", str(len(body)))
@@ -1989,13 +2117,46 @@ class OtaTests(unittest.TestCase):
         self.assertEqual(js["available"]["url"], self.fw.base + "/fw/espos-0.7.0.bin")   # relative → resolved
         self.assertTrue(js["available"]["newer"])
         self.assertEqual(js["available"]["notes"], "test build")
+        self.assertTrue(js["available"]["expect"])   # POST /ota honours {"expect"}
         self.assertIsNotNone(js["manifest"]["last_check_s"])
         events = [e for e, _ in sse.events(timeout=1.5)]
         sse.close()
         self.assertIn("ota", events)
 
+    def test_03b_install_refuses_another_build_than_expected(self):
+        url = self.fw.base + "/fw/espos-0.7.0.bin"
+        for exp in ({"version": "0.6.9", "url": url}, {"version": "0.7.0", "url": url + "?x"}):
+            st, _, _, js = req("POST", "/api/v1/ota", {"expect": exp})
+            self.assertEqual((st, js["error"]), (409, "changed"), exp)
+        st, _, _, js = req("POST", "/api/v1/ota", {"expect": {"version": "0.7.0"}})
+        self.assertEqual((st, js["error"]), (400, "validation"))
+        st, _, _, js = req("POST", "/api/v1/ota", {"expect": {"version": "", "url": url}})
+        self.assertEqual((st, js["error"]), (400, "validation"))   # an empty version would check nothing
+        st, _, _, js = req("POST", "/api/v1/ota", {"url": url, "expect": {"version": "0.7.0", "url": url}})
+        self.assertEqual((st, js["error"]), (400, "validation"))   # two selectors: neither wins
+        self.assertEqual(self.ota()["state"], "available")   # nothing started
+
+    def test_03c_install_refuses_an_image_of_another_version(self):
+        # The publisher serves a new release from the same URL after the check:
+        # the manifest entry still matches, the image does not.
+        url = self.fw.base + "/fw/espos-0.7.0.bin"
+        try:
+            # build metadata counts: 0.7.0+b2 is another build than 0.7.0
+            for served in ("0.7.1", "0.7.0+b2"):
+                self.fw.image("/fw/espos-0.7.0.bin", version=served)
+                st, _, _, js = req("POST", "/api/v1/ota", {"expect": {"version": "0.7.0", "url": url}})
+                self.assertEqual(st, 202, js)
+                want = f"image is version {served}, not the confirmed 0.7.0"
+                js = wait_for(lambda: (lambda o: o if o["state"] == "failed"
+                                       and want in (o.get("last_error") or "") else None)(self.ota()), timeout=15)
+                self.assertIsNotNone(js, self.ota())
+                self.assertNotIn("installed", "".join(self.h.log[-20:]))
+        finally:
+            self.fw.image("/fw/espos-0.7.0.bin", version="0.7.0")
+
     def test_04_install_available_downloads_with_progress(self):
-        st, _, _, js = req("POST", "/api/v1/ota", {})
+        # what the OTA page sends: the build it showed
+        st, _, _, js = req("POST", "/api/v1/ota", {"expect": {"version": "0.7.0", "url": self.fw.base + "/fw/espos-0.7.0.bin"}})
         self.assertEqual(st, 202)
         prog = wait_for(lambda: (lambda o: o if o["state"] == "downloading" and o["progress"]["received"] > 0 else None)(self.ota()), timeout=10)
         self.assertIsNotNone(prog, self.ota())
@@ -2153,6 +2314,44 @@ class OtaSafebootTests(unittest.TestCase):
         self.assertEqual(st, 409, js)
         self.assertEqual(js["error"], "no_rollback")
         self.assertEqual(self.ota()["running"]["layout"], "safeboot_app")
+
+    def test_06_confirmed_version_is_checked_before_and_after_the_handoff(self):
+        # A label of the longest length the API takes must make the trip whole.
+        label = "9.0.0-rc.1+build.20261220.abcde"
+        self.assertEqual(len(label), 31)
+        url = self.fw.base + "/fw/espos-9.0.0.bin"
+        self.fw.image("/fw/espos-9.0.0.bin", version="9.0.1")
+        self.fw.manifest("/fw/manifest.json", [{"version": label, "target": "linux", "url": "espos-9.0.0.bin"}])
+        req("PUT", "/api/v1/config", {"ota": {"manifest_url": self.fw.base + "/fw/manifest.json"}})
+        st, _, _, js = req("POST", "/api/v1/ota/check")
+        self.assertEqual(st, 202, js)
+        js = wait_for(lambda: (lambda o: o if o["state"] == "available" else None)(self.ota()), timeout=15)
+        self.assertIsNotNone(js, self.ota())
+        # The app reads the image's version before it hands anything over, so
+        # an old recovery never gets a build the user did not confirm...
+        st, _, _, js = req("POST", "/api/v1/ota", {"expect": {"version": label, "url": url}})
+        self.assertEqual(st, 202, js)
+        js = wait_for(lambda: (lambda o: o if o["state"] == "failed"
+                               and f"not the confirmed {label}" in (o.get("last_error") or "") else None)(self.ota()), timeout=15)
+        self.assertIsNotNone(js, self.ota())
+        self.assertEqual(js["running"]["layout"], "safeboot_app")
+        # ...and the recovery checks again, for an image replaced in between.
+        self.fw.image("/fw/espos-9.0.0.bin", version=label)
+        good = self.fw.files["/fw/espos-9.0.0.bin"]
+        self.fw.image("/fw/espos-9.0.0.bin", version="9.0.1")
+        self.fw.after_get["/fw/espos-9.0.0.bin"] = self.fw.files["/fw/espos-9.0.0.bin"]
+        self.fw.files["/fw/espos-9.0.0.bin"] = good
+        st, _, _, js = req("POST", "/api/v1/ota", {"expect": {"version": label, "url": url}})
+        self.assertEqual(st, 202, js)
+        js = wait_for(lambda: (lambda o: o if o["running"]["layout"] == "safeboot_recovery" and o["state"] == "failed"
+                               and f"not the confirmed {label}" in (o.get("last_error") or "") else None)(self.ota()), timeout=30)
+        self.assertIsNotNone(js, self.ota())
+        self.assertIn("image is version 9.0.1", js["last_error"])
+        # An install asked for by hand is not held to the job's version, even
+        # from the same URL: it takes what the URL serves, and ends the job.
+        st, _, _, js = req("POST", "/api/v1/ota", {"url": url})
+        self.assertEqual(st, 202, js)
+        self.assertIsNotNone(self.layout("safeboot_app", timeout=30), self.ota())
 
 
 class OtaSafebootForeignRecoveryTests(unittest.TestCase):
@@ -2536,15 +2735,53 @@ class WifiFailureTests(unittest.TestCase):
         self.assertIsNotNone(js)
         self.assertEqual(js["reason"]["code"], 202)
         self.assertEqual(js["reason"]["text"], "wrong password")
-        self.assertGreater(js["backoff_ms"], 0)
-        self.assertLessEqual(js["backoff_ms"], 1300 * (2 ** (js["round"] - 1)))   # 1 s·2^(round-1) ±25 %
-        self.assertGreaterEqual(js["round"], 1)
-        self.assertEqual(js["attempt"], 2 * js["round"])   # both networks tried every round
+        # Every network refused its password: the round waits backoff_max_s
+        # (60 s ±25 %) at once instead of 1 s (espOS #430).
+        self.assertGreater(js["backoff_ms"], 40000)
+        self.assertLessEqual(js["backoff_ms"], 75000)
+        self.assertEqual(js["round"], 1)
+        self.assertEqual(js["attempt"], 2)                 # both networks tried
         self.assertEqual(js["network_index"], 0)
-        # a second round follows automatically
-        js2 = wait_for(lambda: (lambda r: r[3] if r[3]["round"] >= 2 else None)(req("GET", "/api/v1/wifi/status")), timeout=6)
-        self.assertIsNotNone(js2)
-        self.assertGreaterEqual(js2["attempt"], 3)
+        self.assertEqual(sorted(r["ssid"] for r in js["refused"]), ["Boat", "Other"])
+        self.assertFalse(any(r["key"] for r in js["refused"]))
+        self.assertEqual({r["ssid"]: r["bssid"] for r in js["refused"]}, {"Boat": "", "Other": ""})   # not pinned
+        old_rev = js["refused"][0]["rev"]
+        self.assertRegex(old_rev, r"^[0-9a-f]{8}-[0-9]+$")
+        self.assertFalse(js["portal"]["hold"])
+        # A new password starts the next attempt at once, and that network is
+        # no longer reported as refused until it is tried again.
+        st, _, _, _ = req("PUT", "/api/v1/config", {"wifi": {"psk0": "anotherpw"}})
+        self.assertEqual(st, 200)
+        js2 = wait_for(lambda: (lambda r: r[3] if r[3]["attempt"] >= 1 and r[3]["round"] == 0 else None)(req("GET", "/api/v1/wifi/status")), timeout=3, step=0.05)
+        self.assertIsNotNone(js2, "a config write did not start an attempt at once")
+        js3 = wait_for(lambda: (lambda r: r[3] if r[3]["state"] == "backoff" else None)(req("GET", "/api/v1/wifi/status")), timeout=6)
+        self.assertIsNotNone(js3)
+        self.assertEqual(sorted(r["ssid"] for r in js3["refused"]), ["Boat", "Other"])   # the sim refuses every password
+        # A repair bound to the refusal before that write does not overwrite it.
+        st, _, _, rj = req("PUT", "/api/v1/config", {"_expect": {"_rev": old_rev, "wifi": {"ssid0": "Boat", "psk0": "********"}}, "wifi": {"psk0": "stalefix"}})
+        self.assertEqual(st, 409, rj)
+        self.assertEqual(rj["path"], "wifi.psk0")
+        self.assertNotEqual(js3["refused"][0]["rev"], old_rev)
+        # Saving the refused password again changes nothing, so WiFi keeps its
+        # refusal and the repair bound to it still goes through.
+        st, _, _, _ = req("PUT", "/api/v1/config", {"wifi": {"psk0": "anotherpw"}})
+        self.assertEqual(st, 200)
+        boat_rev = next(r["rev"] for r in js3["refused"] if r["ssid"] == "Boat")
+        st, _, _, rj = req("PUT", "/api/v1/config", {"_expect": {"_rev": boat_rev, "wifi": {"ssid0": "Boat", "psk0": "********"}}, "wifi": {"psk0": "repaired"}})
+        self.assertEqual(st, 200, rj)
+        # A 64-digit key is reported as one: WPA3 cannot use it.
+        st, _, _, _ = req("PUT", "/api/v1/config", {"wifi": {"psk1": "0123456789abcdef" * 4}})
+        self.assertEqual(st, 200)
+        js4 = wait_for(lambda: (lambda r: r[3] if r[3]["state"] == "backoff" and any(x["key"] for x in r[3]["refused"]) else None)(req("GET", "/api/v1/wifi/status")), timeout=6)
+        self.assertIsNotNone(js4, "a refused 64-digit key was not reported as one")
+        self.assertEqual({r["ssid"]: r["key"] for r in js4["refused"]}, {"Boat": False, "Other": True})
+        self.assertEqual(js4["reason"]["code"], 1006)                  # Other is tried last
+        # A pinned entry is reported with its pin, in lower case.
+        st, _, _, _ = req("PUT", "/api/v1/config", {"wifi": {"bssid0": "AA:BB:CC:DD:EE:01"}})
+        self.assertEqual(st, 200)
+        js5 = wait_for(lambda: (lambda r: r[3] if any(x["bssid"] for x in r[3]["refused"]) else None)(req("GET", "/api/v1/wifi/status")), timeout=6)
+        self.assertIsNotNone(js5, "a refused pinned entry was not reported with its pin")
+        self.assertEqual({r["ssid"]: r["bssid"] for r in js5["refused"]}["Boat"], "aa:bb:cc:dd:ee:01")
 
 
 def sk_status():

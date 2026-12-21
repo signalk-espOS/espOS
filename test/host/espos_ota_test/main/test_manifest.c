@@ -20,6 +20,16 @@ TEST_CASE("version compare: numeric, prerelease, garbage", "[ota]")
     TEST_ASSERT_TRUE(espos_ota_version_cmp("0.6.1", "1a09faa-dirty") != 0);
 }
 
+TEST_CASE("version identity: a leading v aside, every character counts", "[ota]")
+{
+    TEST_ASSERT_TRUE(espos_ota_version_same("1.2.0", "1.2.0"));
+    TEST_ASSERT_TRUE(espos_ota_version_same("v1.2.0", "1.2.0"));
+    TEST_ASSERT_FALSE(espos_ota_version_same("1.2.0+b1", "1.2.0+b2"));
+    TEST_ASSERT_FALSE(espos_ota_version_same("1.2.0+b1", "1.2.0"));
+    TEST_ASSERT_FALSE(espos_ota_version_same("1.2", "1.2.0"));
+    TEST_ASSERT_FALSE(espos_ota_version_same("", "1.2.0"));
+}
+
 TEST_CASE("relative manifest urls resolve against the manifest location", "[ota]")
 {
     char out[256];

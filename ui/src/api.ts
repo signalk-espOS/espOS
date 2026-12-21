@@ -111,7 +111,12 @@ export interface WifiStatus {
   state: "disabled" | "unconfigured" | "connecting" | "obtaining_ip" | "connected" | "backoff";
   sta_enabled: boolean; hostname: string; reason: { code: number; text: string };
   ssid?: string; bssid?: string; rssi?: number; channel?: number; ip?: string; gateway?: string; netmask?: string;
-  network_index?: number; backoff_ms?: number; attempt?: number; connect_count?: number; disconnect_count?: number;
+  network_index?: number; network_slot?: number; backoff_ms?: number; attempt?: number; connect_count?: number; disconnect_count?: number;
+  /** saved networks whose password was refused (key: it is a 64-digit key); absent before espOS 0.45 */
+  refused?: { ssid: string; slot: number; bssid?: string; key: boolean; rev?: string }[];
+  /** config slots WiFi skips because their BSSID pin cannot be read; absent before espOS 0.45 */
+  bad_pin?: number[];
+  pin_unread?: number[];
   portal: {
     active: boolean;
     ssid: string;
@@ -119,10 +124,12 @@ export interface WifiStatus {
     clients?: number;
     /** what espos_wifi_portal_open() last asked for; absent on firmware before 0.13 */
     force?: "auto" | "up" | "down";
+    /** the station waits for whoever is on the setup network; absent before espOS 0.45 */
+    hold?: boolean;
   };
 }
 export interface ScanResult { ssid: string; bssid: string; rssi: number; channel: number; auth: string }
-export interface ScanDoc { scanning: boolean; age_s: number | null; results: ScanResult[] }
+export interface ScanDoc { scanning: boolean; queued?: boolean; failed?: boolean; age_s: number | null; results: ScanResult[] }
 export interface SkServer { host: string; port: number; self: string; name: string; roles?: string; swname?: string; swvers?: string; scheme?: "http" | "https"; seen_s?: number; selected?: boolean }
 /** GET /sk/tls — what certificate is trusted, and what the server last showed.
  * `pinned` is null before anything is anchored; `presented` before the first
@@ -215,7 +222,9 @@ export interface OtaStatus {
     layout?: "ab" | "safeboot_app" | "safeboot_recovery" | "single" };
   manifest: { url: string; channel: string; auto_check: boolean; auto_install: boolean; last_check_s: number | null; next_check_s: number | null };
   progress: { received: number; total: number };
-  available: { version: string; url: string; size: number; sha256: string; notes: string; newer: boolean } | null;
+  available: { version: string; url: string; size: number; sha256: string; notes: string; newer: boolean;
+    /** POST /ota honours {"expect"}; absent from firmware that ignores it */
+    expect?: boolean } | null;
 }
 export type ConfigDoc = Record<string, Record<string, unknown>>;
 export interface JsonSchemaProp {
@@ -303,6 +312,14 @@ export const skWsStore = new Store<SkWs>();
 export const skTlsStore = new Store<SkTls>();
 export const logsSeqStore = new Store<number>();
 export const otaStore = new Store<OtaStatus>();
+/** otaStore came from the firmware running now: false from a lost link until
+ *  the reconnect's snapshot, since a reboot (a rollback) may have changed
+ *  what the device honours, available.expect included. */
+export const otaFreshStore = new Store<boolean>();
+/** Bumped whenever the link drops: an answer to a request sent before then
+ *  may describe the firmware that ran before a reboot. */
+let linkEpoch = 0;
+export const currentLinkEpoch = () => linkEpoch;
 export const bleStore = new Store<BleStatus>();
 /** The latest answer of skInBuild(); the shell's retries after boot update it,
  *  so the Status card follows the nav. Undefined until the first answer. */
@@ -436,6 +453,8 @@ export function connectEvents() {
   es.onopen = () => linkStore.set("open");
   es.onerror = () => {
     linkStore.set("lost");
+    linkEpoch++;
+    otaFreshStore.set(false);
     // A dropped connection reconnects by itself (retry: 3000). A refused one
     // — 401 after the session expired or the device rebooted — does not: the
     // browser closes the stream for good. Find out which, then reopen.
@@ -454,7 +473,7 @@ export function connectEvents() {
   on("sk_servers", skServersStore);
   on("sk_ws", skWsStore);
   on("sk_tls", skTlsStore);
-  on("ota", otaStore);
+  on("ota", otaStore, () => otaFreshStore.set(true));
   on("ble", bleStore);
   es.addEventListener("logs", (e: MessageEvent<string>) =>
     logsSeqStore.set((JSON.parse(e.data) as { next: number }).next));

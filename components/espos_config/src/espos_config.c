@@ -10,10 +10,15 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <inttypes.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "esp_log.h"
+#include "esp_random.h"
+#if !CONFIG_IDF_TARGET_LINUX
+#include "bootloader_random.h"
+#endif
 #include "sdkconfig.h"
 
 #include "espos_config.h"
@@ -38,6 +43,9 @@ typedef struct {
     /* When each key was last written, by index into desc->keys: see
      * note_write_locked(). */
     uint64_t *written;
+    /* When each key's effective value last changed (same stamps): what a
+     * notification reports, so what a subscriber's view of a key goes by. */
+    uint64_t *changed_at;
 } ns_state_t;
 
 typedef struct {
@@ -450,10 +458,16 @@ esp_err_t espos_config_read_effective(const espos_cfg_ns_t *nd, const espos_cfg_
 
 /* Compare a candidate value against the current effective value. Lock held.
  * Returns ESP_ERR_NO_MEM if the comparison could not be made — callers must
- * NOT guess "changed" in that case (spurious notifications). */
-static esp_err_t value_equals_effective(const espos_cfg_ns_t *nd, const espos_cfg_key_t *key,
-                                        const espos_cfg_value_t *val, bool *eq)
+ * NOT guess "changed" in that case (spurious notifications). `strict`: a
+ * store that cannot be read is an error, not its default -- for a
+ * precondition, where the default standing in could match and let a write
+ * through that the stored value would have refused. */
+static esp_err_t value_equals_cmp(const espos_cfg_ns_t *nd, const espos_cfg_key_t *key,
+                                  const espos_cfg_value_t *val, bool *eq, bool strict, bool *unread)
 {
+    if (unread) {
+        *unread = false;
+    }
     espos_cfg_value_t cur;
     char *sbuf = NULL;
     uint8_t *bbuf = NULL;
@@ -475,8 +489,11 @@ static esp_err_t value_equals_effective(const espos_cfg_ns_t *nd, const espos_cf
      * still replaces it, and one that equals it notifies no one, so a
      * subscriber never reloads defaults over its live settings. */
     esp_err_t err = espos_config_read_effective(nd, key, &cur, sbuf, bbuf, &blen, NULL);
-    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE && !strict) {
         err = ESP_OK;
+        if (unread) {
+            *unread = true;
+        }
     }
     if (err == ESP_OK) {
         switch (key->type) {
@@ -495,6 +512,14 @@ static esp_err_t value_equals_effective(const espos_cfg_ns_t *nd, const espos_cf
     return err;
 }
 
+/* unread (may be NULL): the stored value could not be read, so eq says
+ * only how the write compares with the default standing in for it. */
+static esp_err_t value_equals_effective(const espos_cfg_ns_t *nd, const espos_cfg_key_t *key,
+                                        const espos_cfg_value_t *val, bool *eq, bool *unread)
+{
+    return value_equals_cmp(nd, key, val, eq, false, unread);
+}
+
 /* When each key was last written, so a caller can ask whether a key was
  * written since a point in the store's write order
  * (espos_config_write_stamp()). A value cannot tell: a write of the value
@@ -505,6 +530,9 @@ static esp_err_t value_equals_effective(const espos_cfg_ns_t *nd, const espos_cf
  * what happened to them before, a migration included, is not known. Under
  * the lock. */
 static uint64_t s_wlog_stamp;
+/* Drawn once per boot, at init: stamps start over at every boot, so a
+ * revision from an earlier one must not match a stamp of this one. Never 0. */
+static uint32_t s_boot_id;
 static uint64_t s_reset_stamp;
 
 /* Lock held, or the namespace not yet visible to other tasks. */
@@ -513,6 +541,7 @@ static void ns_restamp(ns_state_t *nss)
     const uint64_t at = ++s_wlog_stamp;
     for (size_t i = 0; i < nss->desc->key_count; i++) {
         nss->written[i] = at;
+        nss->changed_at[i] = at;
     }
 }
 
@@ -520,7 +549,12 @@ static esp_err_t ns_stamps_alloc(ns_state_t *nss)
 {
     size_t n = nss->desc->key_count ? nss->desc->key_count : 1;
     nss->written = malloc(n * sizeof(uint64_t));
-    if (!nss->written) {
+    nss->changed_at = malloc(n * sizeof(uint64_t));
+    if (!nss->written || !nss->changed_at) {
+        free(nss->written);
+        free(nss->changed_at);
+        nss->written = NULL;
+        nss->changed_at = NULL;
         return ESP_ERR_NO_MEM;
     }
     ns_restamp(nss);
@@ -531,7 +565,9 @@ static esp_err_t ns_stamps_alloc(ns_state_t *nss)
 static void ns_slot_clear(ns_state_t *nss)
 {
     free(nss->written);
+    free(nss->changed_at);
     nss->written = NULL;
+    nss->changed_at = NULL;
     nss->desc = NULL;
     nss->h = NULL;
 }
@@ -541,6 +577,7 @@ static void free_static_ns(void)
 {
     for (size_t i = 0; s.ns && i < s.ns_count; i++) {
         free(s.ns[i].written);
+        free(s.ns[i].changed_at);
     }
     free(s.ns);
     s.ns = NULL;
@@ -556,18 +593,38 @@ static void note_write_locked(ns_state_t *nss, const espos_cfg_key_t *key)
     nss->written[key - nss->desc->keys] = s_wlog_stamp;
 }
 
+/* Right after the note_write_locked() of a write that changed the effective
+ * value: it shares that write's stamp. */
+static void note_change_locked(ns_state_t *nss, const espos_cfg_key_t *key)
+{
+    nss->changed_at[key - nss->desc->keys] = s_wlog_stamp;
+}
+
 /* ESP_OK: not written since. ESP_ERR_INVALID_STATE: written since.
  * ESP_ERR_INVALID_VERSION: `since` is no stamp the store has handed out, so
  * it cannot tell. */
-static esp_err_t written_since_locked(const ns_state_t *nss, const espos_cfg_key_t *key, uint64_t since)
+static esp_err_t stamp_since_locked(const uint64_t *stamps, const ns_state_t *nss, const espos_cfg_key_t *key,
+                                    uint64_t since)
 {
     if (since > s_wlog_stamp) {
         return ESP_ERR_INVALID_VERSION;
     }
-    if (s_reset_stamp > since || nss->written[key - nss->desc->keys] > since) {
+    if (s_reset_stamp > since || stamps[key - nss->desc->keys] > since) {
         return ESP_ERR_INVALID_STATE;
     }
     return ESP_OK;
+}
+
+static esp_err_t written_since_locked(const ns_state_t *nss, const espos_cfg_key_t *key, uint64_t since)
+{
+    return stamp_since_locked(nss->written, nss, key, since);
+}
+
+/* As written_since_locked(), for a change of the effective value: a write of
+ * the value already there is no change. */
+static esp_err_t changed_since_locked(const ns_state_t *nss, const espos_cfg_key_t *key, uint64_t since)
+{
+    return stamp_since_locked(nss->changed_at, nss, key, since);
 }
 
 /* Store one validated value and commit it. Lock held. */
@@ -619,12 +676,18 @@ static esp_err_t write_locked(ns_state_t *nss, const espos_cfg_key_t *key,
 {
     bool eq = false;
     *changed = false;
-    esp_err_t err = value_equals_effective(nss->desc, key, val, &eq);
+    bool unread = false;
+    esp_err_t err = value_equals_effective(nss->desc, key, val, &eq, &unread);
     if (err != ESP_OK) {
         return err;
     }
     err = store_locked(nss, key, val);
     *changed = err == ESP_OK && !eq;
+    /* What it replaced is not known: a revision from before must not hold,
+     * though nobody is notified (see value_equals_cmp). */
+    if (*changed || (err == ESP_OK && unread)) {
+        note_change_locked(nss, key);
+    }
     return err;
 }
 
@@ -651,7 +714,8 @@ static esp_err_t reset_locked(ns_state_t *nss, const espos_cfg_key_t *key, bool 
      * effective value != default. Compute by comparing against the default. */
     espos_cfg_value_t def = default_value(key);
     bool eq = false;
-    esp_err_t err = value_equals_effective(nss->desc, key, &def, &eq);
+    bool unread = false;
+    esp_err_t err = value_equals_effective(nss->desc, key, &def, &eq, &unread);
     if (err != ESP_OK) {
         *changed = false;
         return err;
@@ -668,6 +732,9 @@ static esp_err_t reset_locked(ns_state_t *nss, const espos_cfg_key_t *key, bool 
         *changed = false;
     } else {
         note_write_locked(nss, key);
+        if (*changed || unread) {
+            note_change_locked(nss, key);
+        }
     }
     return err;
 }
@@ -950,6 +1017,26 @@ static void close_all_locked(void)
     }
 }
 
+/* Init runs before WiFi starts, when esp_random() alone is only
+ * pseudo-random: a boot that drew the id of an earlier one would let that
+ * boot's revisions pass. The bootloader's entropy source is safe to borrow
+ * while nothing uses the RF or the ADC, which is the case this early
+ * (espos_init() brings config up first). */
+static uint32_t draw_boot_id(void)
+{
+#if !CONFIG_IDF_TARGET_LINUX
+    bootloader_random_enable();
+#endif
+    uint32_t id = 0;
+    while (!id) {
+        id = esp_random();
+    }
+#if !CONFIG_IDF_TARGET_LINUX
+    bootloader_random_disable();
+#endif
+    return id;
+}
+
 esp_err_t espos_config_init(const espos_config_backend_t *backend, void *backend_ctx)
 {
     if (s.inited) {
@@ -963,6 +1050,9 @@ esp_err_t espos_config_init(const espos_config_backend_t *backend, void *backend
     }
     s.be = backend;
     s.be_ctx = backend_ctx;
+    if (!s_boot_id) {
+        s_boot_id = draw_boot_id(); /* before any other task can ask for a revision */
+    }
     if (!s.lock) {
         s.lock = xSemaphoreCreateMutex();
         if (!s.lock) {
@@ -1647,16 +1737,122 @@ esp_err_t espos_config_reset_ns(const char *ns)
 
 /* ------------------------------------------------------------- batch plan */
 
+/* Lock held. The plan's preconditions, all before any write, so a client
+ * that read a setting and acts on it cannot overwrite what another client
+ * put there since. */
+esp_err_t espos_config_revision(char *buf, size_t len)
+{
+    CHECK_INITED();
+    if (!buf || len < ESPOS_CONFIG_REVISION_LEN) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    cfg_lock();
+    uint64_t at = s_wlog_stamp;
+    cfg_unlock();
+    snprintf(buf, len, "%08" PRIx32 "-%" PRIu64, s_boot_id, at);
+    return ESP_OK;
+}
+
+bool espos_config_revision_parse(const char *rev, uint64_t *since)
+{
+    if (!rev || strlen(rev) < 10 || rev[8] != '-') {
+        return false;
+    }
+    uint32_t boot = 0;
+    for (int i = 0; i < 8; i++) {
+        char c = rev[i];
+        int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10
+                                                                      : -1;
+        if (d < 0) {
+            return false;
+        }
+        boot = (boot << 4) | (uint32_t)d;
+    }
+    uint64_t at = 0;
+    for (const char *p = rev + 9; *p; p++) {
+        if (*p < '0' || *p > '9' || at > (UINT64_MAX - 9) / 10) {
+            return false;
+        }
+        at = at * 10 + (uint64_t)(*p - '0');
+    }
+    *since = boot == s_boot_id ? at : 0;
+    return true;
+}
+
+bool espos_config_revision_issued(const char *rev)
+{
+    uint64_t at = 0;
+    if (!s.inited || !espos_config_revision_parse(rev, &at) || strtoul(rev, NULL, 16) != s_boot_id) {
+        return false;
+    }
+    cfg_lock();
+    bool issued = at <= s_wlog_stamp;
+    cfg_unlock();
+    return issued;
+}
+
+static esp_err_t check_expect_locked(const espos_config_plan_entry_t *plan, size_t n, size_t *conflict_idx)
+{
+    for (size_t i = 0; i < n; i++) {
+        if (!plan[i].expect) {
+            continue;
+        }
+        ns_state_t *nss = ns_state_for(plan[i].ns);
+        if (!nss || !nss->h) {
+            *conflict_idx = i; /* unregistered since validation: it does not hold */
+            return ESP_ERR_INVALID_VERSION;
+        }
+        if (plan[i].unchanged) {
+            /* Changed since, or a revision this store never handed out
+             * (another boot, or made up): either way it does not hold. A
+             * write of the same value is no change: it sends no notification,
+             * so a subscriber that took a revision (WiFi's refusal) keeps it,
+             * and that revision must stay good. */
+            if (changed_since_locked(nss, plan[i].key, plan[i].since) != ESP_OK) {
+                *conflict_idx = i;
+                return ESP_ERR_INVALID_VERSION;
+            }
+            continue;
+        }
+        espos_cfg_value_t def;
+        const espos_cfg_value_t *v = &plan[i].val;
+        if (plan[i].reset) {
+            def = default_value(plan[i].key);
+            v = &def;
+        }
+        bool eq = false;
+        esp_err_t e = value_equals_cmp(nss->desc, plan[i].key, v, &eq, true, NULL);
+        if (e != ESP_OK) {
+            return e;
+        }
+        if (!eq) {
+            *conflict_idx = i;
+            return ESP_ERR_INVALID_VERSION;
+        }
+    }
+    return ESP_OK;
+}
+
 esp_err_t espos_config_apply_plan(const espos_config_plan_entry_t *plan, size_t n,
                                   size_t *changed_idx, size_t *changed_count,
-                                  bool *restart_required)
+                                  bool *restart_required, size_t *conflict_idx)
 {
     CHECK_INITED();
     esp_err_t err = ESP_OK;
     size_t nchanged = 0;
     bool restart = false;
+    *changed_count = 0;
+    *restart_required = false;
     cfg_lock();
+    esp_err_t pre = check_expect_locked(plan, n, conflict_idx);
+    if (pre != ESP_OK) {
+        cfg_unlock();
+        return pre;
+    }
     for (size_t i = 0; i < n; i++) {
+        if (plan[i].expect) {
+            continue;
+        }
         ns_state_t *nss = ns_state_for(plan[i].ns);
         bool c = false;
         /* A runtime namespace unregistered between validation and apply: the
@@ -1690,14 +1886,24 @@ esp_err_t espos_config_apply_plan(const espos_config_plan_entry_t *plan, size_t 
 
 esp_err_t espos_config_preview_plan(const espos_config_plan_entry_t *plan, size_t n,
                                     size_t *changed_idx, size_t *changed_count,
-                                    bool *restart_required)
+                                    bool *restart_required, size_t *conflict_idx)
 {
     CHECK_INITED();
     esp_err_t err = ESP_OK;
     size_t nchanged = 0;
     bool restart = false;
+    *changed_count = 0;
+    *restart_required = false;
     cfg_lock();
+    esp_err_t pre = check_expect_locked(plan, n, conflict_idx);
+    if (pre != ESP_OK) {
+        cfg_unlock();
+        return pre;
+    }
     for (size_t i = 0; i < n; i++) {
+        if (plan[i].expect) {
+            continue;
+        }
         ns_state_t *nss = ns_state_for(plan[i].ns);
         if (!nss || !nss->h) {
             /* Unregistered since validation: apply fails this entry, so the
@@ -1714,7 +1920,7 @@ esp_err_t espos_config_preview_plan(const espos_config_plan_entry_t *plan, size_
             v = &def;
         }
         bool eq = false;
-        esp_err_t e = value_equals_effective(nss->desc, plan[i].key, v, &eq);
+        esp_err_t e = value_equals_effective(nss->desc, plan[i].key, v, &eq, NULL);
         if (e != ESP_OK) {
             if (err == ESP_OK) {
                 err = e;

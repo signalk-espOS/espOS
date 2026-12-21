@@ -49,6 +49,20 @@ typedef struct {
 typedef struct {
     espos_wifi_scanq_entry_t e[ESPOS_WIFI_SCANQ_LEN]; /* oldest first */
     uint8_t n;
+    /* Entries dropped while still owed whose SCAN_DONE may yet come: each one
+     * that does takes the next owner's place, so every owner after it got its
+     * predecessor's result (espos_wifi_scanq_late). */
+    uint8_t dropped;
+    /* Per dropped entry, oldest first: until when its result may still come,
+     * its lost_ms again from when it was written off. The first pop after
+     * the drop moves it out to the end of the popped scan's own time: if
+     * that pop was the late result, the popped scan's own comes within it. */
+    uint32_t credit_until[ESPOS_WIFI_SCANQ_LEN];
+    bool credit_moved[ESPOS_WIFI_SCANQ_LEN];
+    uint8_t last_owner; /* the owner pop handed the last SCAN_DONE to, its tag, */
+    uint32_t last_tag;
+    uint32_t last_ms;      /* when that entry was pushed, */
+    uint32_t last_lost_ms; /* and how long its own result may take */
 } espos_wifi_scanq_t;
 
 /* All owed scans forgotten: the driver was stopped, which reports none. */
@@ -63,6 +77,14 @@ void espos_wifi_scanq_unpush(espos_wifi_scanq_t *q);
  * ESPOS_WIFI_SCAN_NONE. Only a push expires entries: a result that comes
  * while no other scan started is its scan's, however late. */
 espos_wifi_scan_owner_t espos_wifi_scanq_pop(espos_wifi_scanq_t *q, uint32_t *tag);
+/* A SCAN_DONE came with no scan owed (pop gave ESPOS_WIFI_SCAN_NONE). When
+ * an entry was dropped as lost and its result came after all, the results
+ * since have each gone to the scan before theirs: this one is the latest
+ * owner's own. Gives that owner (and its tag) once per dropped entry, while
+ * that owner's scan is younger than its lost_ms and the dropped entry's own
+ * time is not up, else ESPOS_WIFI_SCAN_NONE. A dropped entry whose time is
+ * up counts as lost and is forgotten. */
+espos_wifi_scan_owner_t espos_wifi_scanq_late(espos_wifi_scanq_t *q, uint32_t *tag, uint32_t now_ms);
 /* Is a scan of this owner still owed, and not yet lost? */
 bool espos_wifi_scanq_has(const espos_wifi_scanq_t *q, espos_wifi_scan_owner_t owner, uint32_t now_ms);
 
