@@ -955,6 +955,31 @@ char *espos_sk_inbound_take_frame(void)
         unlock();
         return out;
     }
+    if (s.n_unsub && s.server_ids && !s.resync) {
+        /* signalk-server#3288 ends the subscriptions a plain list of ids
+         * names, and nothing else. */
+        const size_t n_ids = s.n_unsub < UNSUB_PER_FRAME ? s.n_unsub : UNSUB_PER_FRAME;
+        size_t cap = sizeof("{\"unsubscribe\":[]}");
+        for (size_t i = 0; i < n_ids; i++) {
+            cap += strlen(s.pending_unsub[i]) + 3; /* quotes and comma */
+        }
+        out = malloc(cap);
+        if (out) {
+            int n = snprintf(out, cap, "{\"unsubscribe\":[");
+            for (size_t i = 0; i < n_ids; i++) {
+                n += snprintf(out + n, cap - n, "%s\"%s\"", i ? "," : "", s.pending_unsub[i]);
+            }
+            snprintf(out + n, cap - n, "]}");
+            s.n_unsub -= n_ids;
+            memmove(s.pending_unsub, s.pending_unsub + n_ids, s.n_unsub * sizeof(s.pending_unsub[0]));
+            unlock();
+            return out;
+        }
+        /* Ended all at once instead, in a short frame: a list that cannot
+         * be built must not hold back the frames queued behind it, such as
+         * a PUT handler's withdrawal before the device sleeps. */
+        s.resync = true;
+    }
     if (s.resync || (s.n_unsub && !s.server_ids)) {
         /* Every server without ids -- signalk-server 2.38 among them --
          * accepts no unsubscribe but unsubscribe-all and closes the
@@ -972,24 +997,6 @@ char *espos_sk_inbound_take_frame(void)
             s.resync = false;
             s.dirty = s.n_subs > 0;
             ESP_LOGI(TAG, "ended every subscription on the server; subscribing %u again", (unsigned)s.n_subs);
-        }
-        unlock();
-        return out;
-    }
-    if (s.n_unsub) {
-        /* signalk-server#3288 ends the subscriptions a plain list of ids
-         * names, and nothing else. */
-        const size_t n_ids = s.n_unsub < UNSUB_PER_FRAME ? s.n_unsub : UNSUB_PER_FRAME;
-        size_t cap = 24 + n_ids * (ESPOS_SK_PATH_MAX + 3);
-        out = malloc(cap);
-        if (out) {
-            int n = snprintf(out, cap, "{\"unsubscribe\":[");
-            for (size_t i = 0; i < n_ids; i++) {
-                n += snprintf(out + n, cap - n, "%s\"%s\"", i ? "," : "", s.pending_unsub[i]);
-            }
-            snprintf(out + n, cap - n, "]}");
-            s.n_unsub -= n_ids;
-            memmove(s.pending_unsub, s.pending_unsub + n_ids, s.n_unsub * sizeof(s.pending_unsub[0]));
         }
         unlock();
         return out;
