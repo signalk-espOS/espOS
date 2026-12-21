@@ -42,7 +42,8 @@ runs:
         # if the removal fails. A credential helper on PATH would hold the
         # token outside that directory, so each login is logged out first.
         # Pulled images live in the daemon and stay. "" stands for Docker Hub.
-        DOCKER_CONFIG="$(mktemp -d "${RUNNER_TEMP:-/tmp}/idf-image.XXXXXX")"
+        DOCKER_CONFIG="$(mktemp -d "${RUNNER_TEMP:-/tmp}/idf-image.XXXXXX")" || {
+          echo "::error::could not create a private Docker config"; exit 1; }
         export DOCKER_CONFIG
         ours=()
         trap 'for r in "${ours[@]}"; do docker logout $r >/dev/null 2>&1 || true; done; rm -rf "$DOCKER_CONFIG"' EXIT
