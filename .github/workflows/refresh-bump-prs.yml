@@ -169,6 +169,7 @@ jobs:
           ref: ${{ github.workflow_sha }}
           path: .espos-workflow
           sparse-checkout: .github/actions/idf-image
+          fetch-depth: 0
           persist-credentials: false
       # From espOS's mirror on ghcr.io, which no rate limit shares with
       # other repositories' jobs; Docker Hub only when that pull fails.

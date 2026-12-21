@@ -37,10 +37,11 @@ on:
         required: false
         default: ""
 
-# Keyed by the version copied: a pending run replaces an older pending one in
-# the same group, so two versions dispatched by hand must not share one.
+# Keyed by ref and the version copied: a pending run replaces an older pending
+# one in the same group, so neither two versions dispatched by hand nor a dry
+# run on another branch may replace a pending run on main.
 concurrency:
-  group: idf-image-${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref }}
+  group: idf-image-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && inputs.version || '' }}
   cancel-in-progress: false
 
 permissions:
