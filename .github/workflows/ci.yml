@@ -32,6 +32,13 @@ concurrency:
     }}
   cancel-in-progress: true
 
+# Every job reads the checkout and the ESP-IDF image mirror on ghcr.io
+# (.github/actions/idf-image), and none writes: artifacts and the npm cache use
+# the runner's own token. A job that needs more says so in its own block.
+permissions:
+  contents: read
+  packages: read
+
 jobs:
   # Documentation-only changes skip the jobs that build or run firmware code:
   # the doc PRs are most of the traffic, and each one queued sixty-odd builds
