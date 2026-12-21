@@ -1,0 +1,98 @@
+name: ESP-IDF image mirror
+
+# CI runs sixty-odd jobs that each need espressif/idf, and Docker Hub limits
+# pulls even with a login: three runs started together on 2026-12-21 were
+# refused with 429 in every build job. This copies the pinned version to
+# ghcr.io once, and .github/actions/idf-image pulls it from there.
+#
+# The image is espressif/idf unchanged plus one label, which links the package
+# to this repository so its workflows may read and write it.
+#
+# Only main, the schedule and a run by hand push. A pull request builds the
+# copy without pushing it: every build pulls the tag, so an unmerged branch
+# must not be able to replace it. That leaves a pull request that moves
+# .idf-version pulling the new version from Docker Hub in every job; run this
+# workflow by hand with the new version first (IDF bumps are rare).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .idf-version
+      - .github/workflows/idf-image.yml
+  # Proves the copy still works; pushes nothing.
+  pull_request:
+    paths:
+      - .idf-version
+      - .github/workflows/idf-image.yml
+  # Espressif rebuilds a release tag now and then; take the current one weekly.
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: ESP-IDF tag to copy (empty for .idf-version)
+        required: false
+        default: ""
+
+# Keyed by the version copied: a pending run replaces an older pending one in
+# the same group, so two versions dispatched by hand must not share one.
+concurrency:
+  group: idf-image-${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  MIRROR: ghcr.io/signalk-espos/idf
+
+jobs:
+  mirror:
+    name: copy espressif/idf to ghcr.io
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: version to copy
+        id: idf
+        env:
+          REQUESTED: ${{ inputs.version }}
+        run: |
+          v="${REQUESTED:-$(cat .idf-version)}"
+          # The tag goes straight into image references below.
+          [[ "$v" =~ ^v[0-9]+(\.[0-9]+){1,2}$ ]] || { echo "::error::unexpected ESP-IDF tag '$v'"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      # A fork's pull request has no secrets; one anonymous pull is fine.
+      - name: log in to Docker Hub
+        continue-on-error: true
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: log in to ghcr.io
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: copy
+        env:
+          PUSH: ${{ github.event_name != 'pull_request' }}
+          VERSION: ${{ steps.idf.outputs.version }}
+          SOURCE: https://github.com/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          docker pull -q "espressif/idf:$VERSION"
+          printf 'FROM espressif/idf:%s\nLABEL org.opencontainers.image.source="%s"\n' "$VERSION" "$SOURCE" \
+            | docker build -q -t "$MIRROR:$VERSION" -
+          if [ "$PUSH" = true ]; then
+            docker push -q "$MIRROR:$VERSION"
+            echo "copied espressif/idf:$VERSION to $MIRROR:$VERSION" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "built $MIRROR:$VERSION; a pull request does not push it" >> "$GITHUB_STEP_SUMMARY"
+          fi

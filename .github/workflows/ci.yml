@@ -32,8 +32,12 @@ concurrency:
     }}
   cancel-in-progress: true
 
-env:
-  DOCKERHUB_LOGIN: ${{ vars.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+# Every job reads the checkout and the ESP-IDF image mirror on ghcr.io
+# (.github/actions/idf-image), and none writes: artifacts and the npm cache use
+# the runner's own token. A job that needs more says so in its own block.
+permissions:
+  contents: read
+  packages: read
 
 jobs:
   # Documentation-only changes skip the jobs that build or run firmware code:
@@ -279,17 +283,12 @@ jobs:
       - name: read pinned IDF version
         id: idf
         run: echo "version=$(cat .idf-version)" >> "$GITHUB_OUTPUT"
-      # Anonymous pulls of the ESP-IDF image are rate limited per runner
-      # address, and other repositories' jobs spend the same limit. A failed
-      # or skipped login (a fork's pull request has no secrets) falls back to
-      # the anonymous pull.
-      - name: log in to Docker Hub
-        if: env.DOCKERHUB_LOGIN == 'true'
-        continue-on-error: true
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      # From espOS's ghcr.io mirror, so sixty jobs do not each ask Docker Hub.
+      - uses: ./.github/actions/idf-image
         with:
-          username: ${{ vars.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          version: ${{ steps.idf.outputs.version }}
+          dockerhub-username: ${{ vars.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - uses: espressif/esp-idf-ci-action@v1
         with:
@@ -339,6 +338,8 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+      # The ESP-IDF image mirror on ghcr.io.
+      packages: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -346,17 +347,12 @@ jobs:
       - name: read pinned IDF version
         id: idf
         run: echo "version=$(cat .idf-version)" >> "$GITHUB_OUTPUT"
-      # Anonymous pulls of the ESP-IDF image are rate limited per runner
-      # address, and other repositories' jobs spend the same limit. A failed
-      # or skipped login (a fork's pull request has no secrets) falls back to
-      # the anonymous pull.
-      - name: log in to Docker Hub
-        if: env.DOCKERHUB_LOGIN == 'true'
-        continue-on-error: true
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      # From espOS's ghcr.io mirror, so sixty jobs do not each ask Docker Hub.
+      - uses: ./.github/actions/idf-image
         with:
-          username: ${{ vars.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          version: ${{ steps.idf.outputs.version }}
+          dockerhub-username: ${{ vars.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - uses: espressif/esp-idf-ci-action@9d38657f3d789ca759b2b37aaf5ceffbc42c4f0d # v1
         with:
@@ -426,17 +422,12 @@ jobs:
       - name: read pinned IDF version
         id: idf
         run: echo "version=$(cat .idf-version)" >> "$GITHUB_OUTPUT"
-      # Anonymous pulls of the ESP-IDF image are rate limited per runner
-      # address, and other repositories' jobs spend the same limit. A failed
-      # or skipped login (a fork's pull request has no secrets) falls back to
-      # the anonymous pull.
-      - name: log in to Docker Hub
-        if: env.DOCKERHUB_LOGIN == 'true'
-        continue-on-error: true
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      # From espOS's ghcr.io mirror, so sixty jobs do not each ask Docker Hub.
+      - uses: ./.github/actions/idf-image
         with:
-          username: ${{ vars.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          version: ${{ steps.idf.outputs.version }}
+          dockerhub-username: ${{ vars.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - uses: espressif/esp-idf-ci-action@v1
         with:
@@ -541,17 +532,12 @@ jobs:
       - name: read pinned IDF version
         id: idf
         run: echo "version=$(cat .idf-version)" >> "$GITHUB_OUTPUT"
-      # Anonymous pulls of the ESP-IDF image are rate limited per runner
-      # address, and other repositories' jobs spend the same limit. A failed
-      # or skipped login (a fork's pull request has no secrets) falls back to
-      # the anonymous pull.
-      - name: log in to Docker Hub
-        if: env.DOCKERHUB_LOGIN == 'true'
-        continue-on-error: true
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      # From espOS's ghcr.io mirror, so sixty jobs do not each ask Docker Hub.
+      - uses: ./.github/actions/idf-image
         with:
-          username: ${{ vars.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          version: ${{ steps.idf.outputs.version }}
+          dockerhub-username: ${{ vars.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - uses: espressif/esp-idf-ci-action@v1
         with:
@@ -598,17 +584,12 @@ jobs:
       - name: read pinned IDF version
         id: idf
         run: echo "version=$(cat .idf-version)" >> "$GITHUB_OUTPUT"
-      # Anonymous pulls of the ESP-IDF image are rate limited per runner
-      # address, and other repositories' jobs spend the same limit. A failed
-      # or skipped login (a fork's pull request has no secrets) falls back to
-      # the anonymous pull.
-      - name: log in to Docker Hub
-        if: env.DOCKERHUB_LOGIN == 'true'
-        continue-on-error: true
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      # From espOS's ghcr.io mirror, so sixty jobs do not each ask Docker Hub.
+      - uses: ./.github/actions/idf-image
         with:
-          username: ${{ vars.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          version: ${{ steps.idf.outputs.version }}
+          dockerhub-username: ${{ vars.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - uses: espressif/esp-idf-ci-action@v1
         with:
@@ -632,17 +613,12 @@ jobs:
       - name: read pinned IDF version
         id: idf
         run: echo "version=$(cat .idf-version)" >> "$GITHUB_OUTPUT"
-      # Anonymous pulls of the ESP-IDF image are rate limited per runner
-      # address, and other repositories' jobs spend the same limit. A failed
-      # or skipped login (a fork's pull request has no secrets) falls back to
-      # the anonymous pull.
-      - name: log in to Docker Hub
-        if: env.DOCKERHUB_LOGIN == 'true'
-        continue-on-error: true
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      # From espOS's ghcr.io mirror, so sixty jobs do not each ask Docker Hub.
+      - uses: ./.github/actions/idf-image
         with:
-          username: ${{ vars.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          version: ${{ steps.idf.outputs.version }}
+          dockerhub-username: ${{ vars.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - uses: espressif/esp-idf-ci-action@v1
         with:
@@ -671,17 +647,12 @@ jobs:
         run: echo "version=$(cat .idf-version)" >> "$GITHUB_OUTPUT"
       - name: turn the WiFi station off
         run: echo "CONFIG_ESPOS_WIFI=n" > components/espos_ble/examples/ble_gateway/sdkconfig.local
-      # Anonymous pulls of the ESP-IDF image are rate limited per runner
-      # address, and other repositories' jobs spend the same limit. A failed
-      # or skipped login (a fork's pull request has no secrets) falls back to
-      # the anonymous pull.
-      - name: log in to Docker Hub
-        if: env.DOCKERHUB_LOGIN == 'true'
-        continue-on-error: true
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      # From espOS's ghcr.io mirror, so sixty jobs do not each ask Docker Hub.
+      - uses: ./.github/actions/idf-image
         with:
-          username: ${{ vars.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          version: ${{ steps.idf.outputs.version }}
+          dockerhub-username: ${{ vars.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - uses: espressif/esp-idf-ci-action@v1
         with:
@@ -701,6 +672,8 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+      # The ESP-IDF image mirror on ghcr.io.
+      packages: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -710,17 +683,12 @@ jobs:
         run: echo "version=$(cat .idf-version)" >> "$GITHUB_OUTPUT"
       - name: write a variant
         run: echo "CONFIG_LOG_DEFAULT_LEVEL_WARN=y" > sdkconfig.board.test
-      # Anonymous pulls of the ESP-IDF image are rate limited per runner
-      # address, and other repositories' jobs spend the same limit. A failed
-      # or skipped login (a fork's pull request has no secrets) falls back to
-      # the anonymous pull.
-      - name: log in to Docker Hub
-        if: env.DOCKERHUB_LOGIN == 'true'
-        continue-on-error: true
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      # From espOS's ghcr.io mirror, so sixty jobs do not each ask Docker Hub.
+      - uses: ./.github/actions/idf-image
         with:
-          username: ${{ vars.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          version: ${{ steps.idf.outputs.version }}
+          dockerhub-username: ${{ vars.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - uses: espressif/esp-idf-ci-action@v1
         with:
@@ -746,17 +714,12 @@ jobs:
       - name: read pinned IDF version
         id: idf
         run: echo "version=$(cat .idf-version)" >> "$GITHUB_OUTPUT"
-      # Anonymous pulls of the ESP-IDF image are rate limited per runner
-      # address, and other repositories' jobs spend the same limit. A failed
-      # or skipped login (a fork's pull request has no secrets) falls back to
-      # the anonymous pull.
-      - name: log in to Docker Hub
-        if: env.DOCKERHUB_LOGIN == 'true'
-        continue-on-error: true
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      # From espOS's ghcr.io mirror, so sixty jobs do not each ask Docker Hub.
+      - uses: ./.github/actions/idf-image
         with:
-          username: ${{ vars.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          version: ${{ steps.idf.outputs.version }}
+          dockerhub-username: ${{ vars.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - uses: espressif/esp-idf-ci-action@v1
         with:
