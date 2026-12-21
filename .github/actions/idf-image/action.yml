@@ -1,0 +1,62 @@
+name: ESP-IDF image
+description: >-
+  Puts espressif/idf:<version> on the runner before esp-idf-ci-action runs, so
+  its `docker run` finds the image locally and never asks Docker Hub. The copy
+  comes from espOS's mirror on ghcr.io (idf-image.yml); Docker Hub is only the
+  fallback, for a version the mirror does not hold yet.
+
+inputs:
+  version:
+    description: ESP-IDF image tag, as in .idf-version
+    required: true
+  mirror:
+    description: The mirror's image name, without the tag
+    default: ghcr.io/signalk-espos/idf
+  github-token:
+    description: Token for ghcr.io; only needed while the mirror is private
+    default: ${{ github.token }}
+  dockerhub-username:
+    description: Docker Hub user for the fallback pull (empty on a fork's PR)
+    default: ""
+  dockerhub-token:
+    description: Docker Hub token for the fallback pull
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        MIRROR: ${{ inputs.mirror }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        GH_ACTOR: ${{ github.actor }}
+        DH_USER: ${{ inputs.dockerhub-username }}
+        DH_TOKEN: ${{ inputs.dockerhub-token }}
+      run: |
+        set -uo pipefail
+        local_ref="espressif/idf:${VERSION}"
+
+        # A public mirror needs no login; a private one takes the job's token.
+        # Neither failing is fatal: Docker Hub is still behind it.
+        if [ -n "$GH_TOKEN" ]; then
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GH_ACTOR" --password-stdin >/dev/null 2>&1 || true
+        fi
+        if docker pull -q "${MIRROR}:${VERSION}"; then
+          docker tag "${MIRROR}:${VERSION}" "$local_ref"
+          echo "ESP-IDF image ${VERSION} from ${MIRROR}"
+          exit 0
+        fi
+
+        echo "::warning::${MIRROR}:${VERSION} is not available; pulling ${local_ref} from Docker Hub. Run the \"ESP-IDF image mirror\" workflow to add this version."
+        if [ -n "$DH_USER" ] && [ -n "$DH_TOKEN" ]; then
+          printf '%s' "$DH_TOKEN" | docker login -u "$DH_USER" --password-stdin >/dev/null || true
+        fi
+        # Docker Hub answers 429 when too many jobs pull at once; spacing the
+        # retries out lets a burst drain instead of failing the whole matrix.
+        for delay in 0 30 90; do
+          sleep "$delay"
+          docker pull -q "$local_ref" && exit 0
+        done
+        echo "::error::could not pull ${local_ref} from ${MIRROR} or Docker Hub"
+        exit 1
