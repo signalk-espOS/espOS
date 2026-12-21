@@ -12,12 +12,12 @@ name: ESP-IDF image mirror
 # package. The package was linked to this repository when it was created.
 #
 # Only runs on main push the copy: a push to main, the schedule and a run
-# by hand on main. A pull request, or a run by hand on another branch, builds
-# it without pushing: every build, signed firmware releases included, pulls
-# the tag, so an unmerged branch must not be able to replace it. That leaves
-# a pull request that moves .idf-version pulling the new version from Docker
-# Hub in every job; run this workflow by hand on main with the new version
-# first (IDF bumps are rare).
+# by hand on main. A pull request, or a run by hand on another branch, only
+# checks that Espressif's tag is reachable. Builds pull the mirror by
+# Espressif's digest, so a stale or foreign copy is never used, only skipped
+# for Docker Hub. A pull request that moves .idf-version therefore pulls the
+# new version from Docker Hub in every job; run this workflow by hand on main
+# with the new version first (IDF bumps are rare).
 
 on:
   push:
@@ -96,22 +96,24 @@ jobs:
           set -euo pipefail
           src="docker://docker.io/espressif/idf:$VERSION"
           dst="docker://$MIRROR:$VERSION"
-          digest() { skopeo inspect --raw "$1" | sha256sum | cut -d' ' -f1; }
+          raw_digest() { skopeo inspect --raw "$1" | sha256sum | cut -d' ' -f1; }
           # A merge to main starts this beside CI, whose jobs may still fall
           # back to Docker Hub and spend the limit; wait the burst out.
           for delay in 0 60 180 300 600; do
             sleep "$delay"
-            if [ "$PUSH" = true ]; then
+            # The tag is read once and the copy made from that digest, so a
+            # tag Espressif moves in between cannot make the two differ.
+            if want="$(raw_digest "$src")" && [ -n "$want" ]; then
+              [ "$PUSH" = true ] || break
               # Every platform, manifests byte for byte, so the copy keeps
               # Espressif's digest, which is what the idf-image action checks.
-              skopeo copy -q --all --preserve-digests "$src" "$dst" && break
-            else
-              skopeo inspect --raw "$src" >/dev/null && break
+              skopeo copy -q --all --preserve-digests \
+                "docker://docker.io/espressif/idf@sha256:$want" "$dst" && break
             fi
             [ "$delay" = 600 ] && { echo "::error::could not copy espressif/idf:$VERSION"; exit 1; }
           done
           if [ "$PUSH" = true ]; then
-            want="$(digest "$src")"; got="$(digest "$dst")"
+            got="$(raw_digest "$dst")"
             [ "$want" = "$got" ] || { echo "::error::$MIRROR:$VERSION is sha256:$got, Docker Hub has sha256:$want"; exit 1; }
             echo "copied espressif/idf:$VERSION (sha256:$got) to $MIRROR:$VERSION" >> "$GITHUB_STEP_SUMMARY"
           else
