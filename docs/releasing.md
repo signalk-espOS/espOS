@@ -492,9 +492,10 @@ another organisation.
 The build takes the ESP-IDF image from espOS's mirror,
 `ghcr.io/signalk-espos/idf`, which holds the version in espOS's own
 `.idf-version` and needs no account. A project that follows espOS builds with
-that version and never asks Docker Hub. Only a version the mirror lacks comes
-from Docker Hub, and that is what the two optional Docker Hub values are for:
-with both, that pull is logged in rather than anonymous, which matters because
+that version, so Docker Hub is asked only when the mirror pull fails: a version
+the mirror lacks, or ghcr.io being unreachable. That is what the two optional
+Docker Hub values are for: with both, that pull is logged in rather than
+anonymous, which matters because
 anonymous pulls are rate limited per runner address and every other job on the
 runner shares the allowance. Both are secrets of the called workflow so the
 username can come from a variable or a secret, whichever the repository keeps

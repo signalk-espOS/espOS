@@ -138,8 +138,9 @@ on:
         required: false
       dockerhub_username:
         description: >-
-          Docker Hub user for the ESP-IDF image, used only when espOS's
-          mirror (ghcr.io/signalk-espos/idf) lacks the project's .idf-version.
+          Docker Hub user for the ESP-IDF image, used only when the pull from
+          espOS's mirror (ghcr.io/signalk-espos/idf) fails, usually because it
+          lacks the project's .idf-version.
           A secret rather than an input so a caller can pass either a variable
           or a secret; with the token, it lifts the anonymous pull limit shared
           by every job on the runner's address. Optional: without both that
@@ -343,7 +344,7 @@ jobs:
           fi
 
       # From espOS's mirror on ghcr.io, which no rate limit shares with
-      # other repositories' jobs; Docker Hub only for a version it lacks.
+      # other repositories' jobs; Docker Hub only when that pull fails.
       - name: ESP-IDF image
         uses: ./.espos-workflow/.github/actions/idf-image
         with:

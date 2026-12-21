@@ -230,7 +230,7 @@ jobs:
         id: idf
         run: echo "version=$(cat .idf-version)" >> "$GITHUB_OUTPUT"
       # From espOS's mirror on ghcr.io, which no rate limit shares with
-      # other repositories' jobs; Docker Hub only for a version it lacks.
+      # other repositories' jobs; Docker Hub only when that pull fails.
       - name: ESP-IDF image
         if: steps.branch.outputs.name != ''
         uses: ./.github/actions/idf-image
