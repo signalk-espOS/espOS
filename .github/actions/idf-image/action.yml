@@ -39,15 +39,18 @@ runs:
         # Logins go to a Docker config of this step's own, removed when it
         # exits: later steps of the job (a build, a signing step, a branch's
         # own scripts) use the runner's config and never see the token, even
-        # if the removal fails. Pulled images live in the daemon and stay.
+        # if the removal fails. A credential helper on PATH would hold the
+        # token outside that directory, so each login is logged out first.
+        # Pulled images live in the daemon and stay. "" stands for Docker Hub.
         DOCKER_CONFIG="$(mktemp -d "${RUNNER_TEMP:-/tmp}/idf-image.XXXXXX")"
         export DOCKER_CONFIG
-        trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+        ours=()
+        trap 'for r in "${ours[@]}"; do docker logout $r >/dev/null 2>&1 || true; done; rm -rf "$DOCKER_CONFIG"' EXIT
 
         # A public mirror needs no login; a private one takes the job's token.
         # Neither failing is fatal: Docker Hub is still behind it.
         if [ -n "$GH_TOKEN" ]; then
-          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GH_ACTOR" --password-stdin >/dev/null || true
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GH_ACTOR" --password-stdin >/dev/null && ours+=(ghcr.io) || true
         fi
         if docker pull -q "${MIRROR}:${VERSION}"; then
           docker tag "${MIRROR}:${VERSION}" "$local_ref"
@@ -60,7 +63,7 @@ runs:
         # against a private mirror is the other.
         echo "::warning::could not pull ${MIRROR}:${VERSION} (see above); pulling ${local_ref} from Docker Hub. The mirror holds the versions espOS builds with; in espOS, run the \"ESP-IDF image mirror\" workflow for a new one."
         if [ -n "$DH_USER" ] && [ -n "$DH_TOKEN" ]; then
-          printf '%s' "$DH_TOKEN" | docker login -u "$DH_USER" --password-stdin >/dev/null || true
+          printf '%s' "$DH_TOKEN" | docker login -u "$DH_USER" --password-stdin >/dev/null && ours+=("") || true
         fi
         # Docker Hub answers 429 when too many jobs pull at once; spacing the
         # retries out lets a burst drain instead of failing the whole matrix.
