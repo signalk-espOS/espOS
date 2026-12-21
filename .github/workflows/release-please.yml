@@ -233,12 +233,15 @@ jobs:
       # other repositories' jobs; Docker Hub only when that pull fails.
       - name: ESP-IDF image
         if: steps.branch.outputs.name != ''
-        uses: ./.github/actions/idf-image
+        # From a fixed espOS commit, not ./: this job has checked out the
+        # branch it maintains, and a step from that branch would run on the
+        # runner with this job's write token before the push. Move the pin
+        # by hand when the action changes.
+        uses: signalk-espOS/espOS/.github/actions/idf-image@b821df6a6b030140a9f682c7f70f7790ff644fe9 # main after v0.45.0
         with:
           version: ${{ steps.idf.outputs.version }}
-          # No credentials at all: the action comes from the checked-out
-          # branch, not from main, so it gets nothing worth taking. The
-          # mirror is public, and a missing version pulls anonymously.
+          # No credentials: the mirror is public, and a missing version
+          # pulls anonymously.
           github-token: ''
 
       - uses: espressif/esp-idf-ci-action@9d38657f3d789ca759b2b37aaf5ceffbc42c4f0d # v1
