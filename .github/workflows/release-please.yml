@@ -236,10 +236,10 @@ jobs:
         uses: ./.github/actions/idf-image
         with:
           version: ${{ steps.idf.outputs.version }}
-          # Public: no login, so no token lands in the runner's Docker config.
+          # No credentials at all: the action comes from the checked-out
+          # branch, not from main, so it gets nothing worth taking. The
+          # mirror is public, and a missing version pulls anonymously.
           github-token: ''
-          dockerhub-username: ${{ vars.DOCKERHUB_USERNAME }}
-          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - uses: espressif/esp-idf-ci-action@9d38657f3d789ca759b2b37aaf5ceffbc42c4f0d # v1
         if: steps.branch.outputs.name != ''

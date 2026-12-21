@@ -36,11 +36,16 @@ runs:
       run: |
         set -uo pipefail
         local_ref="espressif/idf:${VERSION}"
+        # A login of ours lasts only for the pull: later steps of the job (a
+        # build, a signing step) must not find its token in the runner's
+        # Docker config. "" stands for Docker Hub.
+        ours=()
+        trap 'for r in "${ours[@]}"; do docker logout $r >/dev/null 2>&1 || true; done' EXIT
 
         # A public mirror needs no login; a private one takes the job's token.
         # Neither failing is fatal: Docker Hub is still behind it.
         if [ -n "$GH_TOKEN" ]; then
-          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GH_ACTOR" --password-stdin >/dev/null || true
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GH_ACTOR" --password-stdin >/dev/null && ours+=(ghcr.io) || true
         fi
         if docker pull -q "${MIRROR}:${VERSION}"; then
           docker tag "${MIRROR}:${VERSION}" "$local_ref"
@@ -53,7 +58,7 @@ runs:
         # against a private mirror is the other.
         echo "::warning::could not pull ${MIRROR}:${VERSION} (see above); pulling ${local_ref} from Docker Hub. The mirror holds the versions espOS builds with; in espOS, run the \"ESP-IDF image mirror\" workflow for a new one."
         if [ -n "$DH_USER" ] && [ -n "$DH_TOKEN" ]; then
-          printf '%s' "$DH_TOKEN" | docker login -u "$DH_USER" --password-stdin >/dev/null || true
+          printf '%s' "$DH_TOKEN" | docker login -u "$DH_USER" --password-stdin >/dev/null && ours+=("") || true
         fi
         # Docker Hub answers 429 when too many jobs pull at once; spacing the
         # retries out lets a burst drain instead of failing the whole matrix.
