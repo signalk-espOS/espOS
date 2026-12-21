@@ -8,11 +8,13 @@ name: ESP-IDF image mirror
 # The image is espressif/idf unchanged plus one label, which links the package
 # to this repository so its workflows may read and write it.
 #
-# Only main, the schedule and a run by hand push. A pull request builds the
-# copy without pushing it: every build pulls the tag, so an unmerged branch
-# must not be able to replace it. That leaves a pull request that moves
-# .idf-version pulling the new version from Docker Hub in every job; run this
-# workflow by hand with the new version first (IDF bumps are rare).
+# Only runs on main push the copy: a push to main, the schedule and a run
+# by hand on main. A pull request, or a run by hand on another branch, builds
+# it without pushing: every build, signed firmware releases included, pulls
+# the tag, so an unmerged branch must not be able to replace it. That leaves
+# a pull request that moves .idf-version pulling the new version from Docker
+# Hub in every job; run this workflow by hand on main with the new version
+# first (IDF bumps are rare).
 
 on:
   push:
@@ -74,7 +76,7 @@ jobs:
           username: ${{ vars.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: log in to ghcr.io
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -82,7 +84,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: copy
         env:
-          PUSH: ${{ github.event_name != 'pull_request' }}
+          PUSH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
           VERSION: ${{ steps.idf.outputs.version }}
           SOURCE: https://github.com/${{ github.repository }}
         run: |
@@ -100,5 +102,5 @@ jobs:
             docker push -q "$MIRROR:$VERSION"
             echo "copied espressif/idf:$VERSION to $MIRROR:$VERSION" >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "built $MIRROR:$VERSION; a pull request does not push it" >> "$GITHUB_STEP_SUMMARY"
+            echo "built $MIRROR:$VERSION; only a run on main pushes it" >> "$GITHUB_STEP_SUMMARY"
           fi

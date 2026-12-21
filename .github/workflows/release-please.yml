@@ -229,22 +229,27 @@ jobs:
         if: steps.branch.outputs.name != ''
         id: idf
         run: echo "version=$(cat .idf-version)" >> "$GITHUB_OUTPUT"
+      # The image step comes from the commit this workflow runs at, not from
+      # ./: this job has checked out the branch it maintains, and a step from
+      # that branch would run on the runner with the job's write token and
+      # the Docker Hub values before the push.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.branch.outputs.name != ''
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .espos-workflow
+          sparse-checkout: .github/actions/idf-image
+          persist-credentials: false
       # From espOS's mirror on ghcr.io, which no rate limit shares with
       # other repositories' jobs; Docker Hub only when that pull fails.
       - name: ESP-IDF image
         if: steps.branch.outputs.name != ''
-        # From a fixed espOS commit, not ./: this job has checked out the
-        # branch it maintains, and a step from that branch would run on the
-        # runner with this job's write token before the push. Move the pin
-        # by hand when the action changes.
-        uses: signalk-espOS/espOS/.github/actions/idf-image@b821df6a6b030140a9f682c7f70f7790ff644fe9 # main after v0.45.0
+        uses: ./.espos-workflow/.github/actions/idf-image
         with:
           version: ${{ steps.idf.outputs.version }}
-          # No Docker Hub values yet: the action at this commit stays logged
-          # in after its fallback, and the branch's own steps run next. Pass
-          # them once the pin moves to a commit whose action keeps its login in
-          # a Docker config of its own.
           github-token: ''
+          dockerhub-username: ${{ vars.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - uses: espressif/esp-idf-ci-action@9d38657f3d789ca759b2b37aaf5ceffbc42c4f0d # v1
         if: steps.branch.outputs.name != ''
