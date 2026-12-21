@@ -52,7 +52,7 @@ jobs:
   mirror:
     name: copy espressif/idf to ghcr.io
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -87,7 +87,13 @@ jobs:
           SOURCE: https://github.com/${{ github.repository }}
         run: |
           set -euo pipefail
-          docker pull -q "espressif/idf:$VERSION"
+          # A merge to main starts this beside CI, whose jobs may still fall
+          # back to Docker Hub and spend the limit; wait the burst out.
+          for delay in 0 60 180 300 600; do
+            sleep "$delay"
+            docker pull -q "espressif/idf:$VERSION" && break
+            [ "$delay" = 600 ] && { echo "::error::could not pull espressif/idf:$VERSION"; exit 1; }
+          done
           printf 'FROM espressif/idf:%s\nLABEL org.opencontainers.image.source="%s"\n' "$VERSION" "$SOURCE" \
             | docker build -q -t "$MIRROR:$VERSION" -
           if [ "$PUSH" = true ]; then
