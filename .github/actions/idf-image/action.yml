@@ -52,8 +52,8 @@ runs:
         if [ -n "$GH_TOKEN" ]; then
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GH_ACTOR" --password-stdin >/dev/null && ours+=(ghcr.io) || true
         fi
-        if docker pull -q "${MIRROR}:${VERSION}"; then
-          docker tag "${MIRROR}:${VERSION}" "$local_ref"
+        if docker pull -q "${MIRROR}:${VERSION}" &&
+           docker tag "${MIRROR}:${VERSION}" "$local_ref"; then
           echo "ESP-IDF image ${VERSION} from ${MIRROR}"
           exit 0
         fi
