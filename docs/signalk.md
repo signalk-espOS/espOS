@@ -350,16 +350,20 @@ espos_sk_send_raw("{\"context\":\"vessels.self\",\"updates\":[…]}");
   shares that subscription and its period.
 * **Unsubscribing.** `espos_sk_unsubscribe` tells the server once no other
   handle covers the pattern, and how depends on the server's hello:
-  * If its `capabilities` list `subscriptionIds` (signalk-server#3288),
-    `{"context":"*","unsubscribe":[{"subscriptionId":"<pattern>"}]}` ends
-    that subscription alone.
+  * If it is signalk-server 2.39 or later (`name` and `version` in the
+    hello; signalk-server#3288 announces nothing itself),
+    `{"unsubscribe":["<pattern>", …]}` ends those subscriptions alone, up
+    to 8 ids per frame. Any number may wait for the stream task: a panel
+    that changes the page ends dozens at once.
   * Every other server, signalk-server 2.38 among them, accepts no
     unsubscribe but unsubscribe-all and closes the connection on any other.
+    A build of signalk-server's master that still says 2.38 is treated the
+    same way, though it would accept ids.
     There the client sends `{"context":"*","unsubscribe":[{"path":"*"}]}`
     and subscribes the remaining patterns again. The server then replays the
     current values and meta of those paths, so their callbacks see them a
     second time. Before the hello has been read, the server counts as one
-    of these. So do more than 4 unsubscribes waiting for one frame.
+    of these.
 * **After `espos_sk_unsubscribe` returns, the callback is not called again**,
   so its `arg` may be freed and the path bound anew. A callback already
   running on the stream task finishes first: unsubscribe waits for it. Called

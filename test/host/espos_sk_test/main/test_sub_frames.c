@@ -4,9 +4,9 @@
  * The subscribe and unsubscribe frames the stream task sends. signalk-server
  * 2.38 closes the connection on any unsubscribe but unsubscribe-all, which is
  * what took the stream down once at every boot when SNTP set the clock and
- * the clock fallback dropped navigation.datetime. A server that lists
- * "subscriptionIds" in its hello (signalk-server#3288) ends one subscription
- * by its id instead.
+ * the clock fallback dropped navigation.datetime. signalk-server 2.39 and
+ * later (signalk-server#3288) end the subscriptions a plain list of ids
+ * names instead.
  */
 #include <stdbool.h>
 #include <stdlib.h>
@@ -51,7 +51,7 @@ static int frames_with(const char *needle)
 static void hello(bool ids)
 {
     const char *j = ids ? "{\"name\":\"signalk-server\",\"version\":\"2.39.0\",\"self\":\"vessels.urn:x\","
-                          "\"roles\":[\"master\",\"main\"],\"capabilities\":[\"subscriptionIds\"]}"
+                          "\"roles\":[\"master\",\"main\"]}"
                         : "{\"name\":\"signalk-server\",\"version\":\"2.38.0\",\"self\":\"vessels.urn:x\","
                           "\"roles\":[\"master\",\"main\"]}";
     TEST_ASSERT_TRUE(espos_sk_inbound_handle_frame(j, strlen(j), NULL, 0));
@@ -131,12 +131,12 @@ TEST_CASE("a server with ids gets an unsubscribe by id and nothing else", "[inbo
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_unsubscribe(clock_sub));
     drain();
     TEST_ASSERT_EQUAL(1, s_n);
-    TEST_ASSERT_EQUAL_STRING("{\"context\":\"*\",\"unsubscribe\":[{\"subscriptionId\":\"t3.datetime\"}]}", s_frames[0]);
+    TEST_ASSERT_EQUAL_STRING("{\"unsubscribe\":[\"t3.datetime\"]}", s_frames[0]);
 
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_unsubscribe(keep));
     drain();
     TEST_ASSERT_EQUAL(1, s_n);
-    TEST_ASSERT_EQUAL_STRING("{\"context\":\"*\",\"unsubscribe\":[{\"subscriptionId\":\"t3.keep\"}]}", s_frames[0]);
+    TEST_ASSERT_EQUAL_STRING("{\"unsubscribe\":[\"t3.keep\"]}", s_frames[0]);
     stream_down();
 }
 
@@ -185,25 +185,34 @@ TEST_CASE("what the server can do is learned again on every connection", "[inbou
     stream_down();
 }
 
-TEST_CASE("more unsubscribes than one frame holds end everything and resubscribe the rest", "[inbound][subframes]")
+TEST_CASE("many unsubscribes at once are ended by id, several per frame", "[inbound][subframes]")
 {
+    /* A panel changing the page ends the subscriptions of the page it
+     * leaves, dozens at once, before the stream task sends anything. */
     stream_up(true);
-    int h[6];
+    int h[20];
     char path[16];
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < 20; i++) {
         snprintf(path, sizeof(path), "t7.p%d", i);
         h[i] = espos_sk_subscribe(path, 1000, noop_cb, NULL);
     }
     drain();
-    TEST_ASSERT_EQUAL(6, s_n);
-    for (int i = 0; i < 5; i++) {
+    TEST_ASSERT_EQUAL(20, s_n);
+    for (int i = 0; i < 19; i++) {
         TEST_ASSERT_EQUAL(ESP_OK, espos_sk_unsubscribe(h[i]));
     }
     drain();
-    TEST_ASSERT_EQUAL(2, s_n);
-    TEST_ASSERT_EQUAL_STRING(UNSUB_ALL, s_frames[0]);
-    TEST_ASSERT_NOT_NULL(strstr(s_frames[1], "\"subscriptionId\":\"t7.p5\""));
-    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_unsubscribe(h[5]));
+    TEST_ASSERT_EQUAL(3, s_n);
+    TEST_ASSERT_EQUAL(0, frames_with(UNSUB_ALL));
+    TEST_ASSERT_EQUAL(0, frames_with("\"subscribe\""));
+    TEST_ASSERT_EQUAL_STRING("{\"unsubscribe\":[\"t7.p0\",\"t7.p1\",\"t7.p2\",\"t7.p3\",\"t7.p4\",\"t7.p5\",\"t7.p6\",\"t7.p7\"]}",
+                             s_frames[0]);
+    for (int i = 0; i < 19; i++) {
+        snprintf(path, sizeof(path), "\"t7.p%d\"", i);
+        TEST_ASSERT_EQUAL_MESSAGE(1, frames_with(path), path);
+    }
+    TEST_ASSERT_EQUAL(0, frames_with("t7.p19"));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_sk_unsubscribe(h[19]));
     stream_down();
 }
 
@@ -223,7 +232,7 @@ TEST_CASE("a pattern taken twice is subscribed once at the shorter period", "[in
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_unsubscribe(fast));
     drain();
     TEST_ASSERT_EQUAL(1, s_n);
-    TEST_ASSERT_EQUAL_STRING("{\"context\":\"*\",\"unsubscribe\":[{\"subscriptionId\":\"t8.x\"}]}", s_frames[0]);
+    TEST_ASSERT_EQUAL_STRING("{\"unsubscribe\":[\"t8.x\"]}", s_frames[0]);
     stream_down();
 }
 
@@ -244,7 +253,7 @@ TEST_CASE("a pattern the server already sends is not subscribed a second time", 
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_unsubscribe(second));
     drain();
     TEST_ASSERT_EQUAL(1, s_n);
-    TEST_ASSERT_EQUAL_STRING("{\"context\":\"*\",\"unsubscribe\":[{\"subscriptionId\":\"t9.x\"}]}", s_frames[0]);
+    TEST_ASSERT_EQUAL_STRING("{\"unsubscribe\":[\"t9.x\"]}", s_frames[0]);
     stream_down();
 }
 
@@ -261,7 +270,7 @@ TEST_CASE("a subscription not yet sent takes over the one on the server", "[inbo
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_unsubscribe(second));
     drain();
     TEST_ASSERT_EQUAL(1, s_n);
-    TEST_ASSERT_NOT_NULL(strstr(s_frames[0], "\"subscriptionId\":\"t10.x\""));
+    TEST_ASSERT_EQUAL_STRING("{\"unsubscribe\":[\"t10.x\"]}", s_frames[0]);
     stream_down();
 }
 
@@ -275,7 +284,7 @@ TEST_CASE("a pattern ended and taken again is unsubscribed before it is subscrib
     drain();
     /* In this order the id is free when the new subscribe arrives. */
     TEST_ASSERT_EQUAL(2, s_n);
-    TEST_ASSERT_EQUAL_STRING("{\"context\":\"*\",\"unsubscribe\":[{\"subscriptionId\":\"t11.x\"}]}", s_frames[0]);
+    TEST_ASSERT_EQUAL_STRING("{\"unsubscribe\":[\"t11.x\"]}", s_frames[0]);
     TEST_ASSERT_NOT_NULL(strstr(s_frames[1], "\"subscriptionId\":\"t11.x\""));
     TEST_ASSERT_NOT_NULL(strstr(s_frames[1], "\"period\":500"));
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_unsubscribe(again));
@@ -295,26 +304,34 @@ TEST_CASE("unsubscribing while disconnected sends nothing on the next connection
     stream_down();
 }
 
-TEST_CASE("the hello's capabilities are read only from a hello", "[parse][subframes]")
+TEST_CASE("only a signalk-server hello of 2.39 or later counts as one with ids", "[parse][subframes]")
 {
     static const struct {
         const char *json;
         bool ids;
     } cases[] = {
-        { "{\"name\":\"signalk-server\",\"version\":\"2.39.0\",\"self\":\"v\",\"capabilities\":[\"subscriptionIds\"]}", true },
-        { "{\"name\":\"signalk-server\",\"version\":\"2.39.0\",\"self\":\"v\",\"capabilities\":[\"other\",\"subscriptionIds\"]}", true },
-        { "{\"name\":\"signalk-server\",\"version\":\"2.38.0\",\"self\":\"v\"}", false },
-        { "{\"name\":\"signalk-server\",\"version\":\"2.39.0\",\"self\":\"v\",\"capabilities\":[]}", false },
-        { "{\"name\":\"signalk-server\",\"version\":\"2.39.0\",\"self\":\"v\",\"capabilities\":\"subscriptionIds\"}", false },
-        { "{\"name\":\"signalk-server\",\"version\":\"2.39.0\",\"self\":\"v\",\"capabilities\":[1,null,{}]}", false },
-        { "{\"name\":\"signalk-server\",\"version\":\"2.39.0\",\"self\":\"v\",\"capabilities\":{\"x\":\"subscriptionIds\"}}", false },
-        { "{\"context\":\"vessels.self\",\"updates\":[],\"capabilities\":[\"subscriptionIds\"]}", false },
+        { "{\"name\":\"signalk-server\",\"version\":\"2.39.0\",\"self\":\"v\"}", true },
+        { "{\"name\":\"signalk-server\",\"version\":\"2.39.0-beta.1\",\"self\":\"v\"}", true },
+        { "{\"name\":\"signalk-server\",\"version\":\"2.40.2\",\"self\":\"v\"}", true },
+        { "{\"name\":\"signalk-server\",\"version\":\"3.0.0\",\"self\":\"v\"}", true },
+        { "{\"name\":\"signalk-server\",\"version\":\"2.38.2\",\"self\":\"v\"}", false },
+        { "{\"name\":\"signalk-server\",\"version\":\"2.4.0\",\"self\":\"v\"}", false },
+        { "{\"name\":\"signalk-server\",\"version\":\"1.99.0\",\"self\":\"v\"}", false },
+        { "{\"name\":\"other-server\",\"version\":\"2.39.0\",\"self\":\"v\"}", false },
+        { "{\"name\":\"signalk-server\",\"self\":\"v\"}", false },
+        { "{\"version\":\"2.39.0\",\"self\":\"v\"}", false },
+        { "{\"name\":\"signalk-server\",\"version\":2.39,\"self\":\"v\"}", false },
+        { "{\"name\":\"signalk-server\",\"version\":\"v2.39.0\",\"self\":\"v\"}", false },
+        { "{\"name\":\"signalk-server\",\"version\":\"2\",\"self\":\"v\"}", false },
+        { "{\"name\":\"signalk-server\",\"version\":\"2.\",\"self\":\"v\"}", false },
+        { "{\"name\":\"signalk-server\",\"version\":\"2.-39\",\"self\":\"v\"}", false },
+        { "{\"context\":\"vessels.self\",\"updates\":[],\"name\":\"signalk-server\",\"version\":\"2.39.0\"}", false },
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         espos_sk_frame_t info;
         espos_sk_frame_parse(cases[i].json, strlen(cases[i].json), &info, NULL, NULL);
-        TEST_ASSERT_EQUAL_MESSAGE(cases[i].ids, espos_sk_frame_has_capability(&info, "subscriptionIds"), cases[i].json);
+        TEST_ASSERT_EQUAL_MESSAGE(cases[i].ids, espos_sk_frame_hello_at_least(&info, "signalk-server", 2, 39), cases[i].json);
         espos_sk_frame_free(&info);
     }
-    TEST_ASSERT_FALSE(espos_sk_frame_has_capability(NULL, "subscriptionIds"));
+    TEST_ASSERT_FALSE(espos_sk_frame_hello_at_least(NULL, "signalk-server", 2, 39));
 }

@@ -1277,10 +1277,11 @@ class MockSignalK:
         self.values = {}        # path -> current value, served as the REST node {"value": …}
         self.subs = []          # subscribe frames received on the stream
         self.unsubs = []
-        # What the hello lists; ["subscriptionIds"] makes this a server with
-        # signalk-server#3288. Without it, like signalk-server 2.38, any
-        # unsubscribe but unsubscribe-all closes the connection.
-        self.capabilities = None
+        # The version the hello reports. From 2.39 on (signalk-server#3288)
+        # the mock ends the subscriptions a plain list of ids names; before
+        # that, like signalk-server 2.38, any unsubscribe but unsubscribe-all
+        # closes the connection.
+        self.version = "2.31.1"
         self.closed_on_unsub = 0
         self.puts = []          # {"requestId","path","value"} received via the stream
         self.put_reply = {"state": "COMPLETED", "statusCode": 200}   # what the mock answers a PUT with
@@ -1319,9 +1320,7 @@ class MockSignalK:
                 self.end_headers()
                 sock = self.connection
                 sock.settimeout(1.0)
-                hello = {"name": "signalk-server", "version": "2.31.1", "self": "vessels." + mock.self_urn}
-                if mock.capabilities is not None:
-                    hello["capabilities"] = mock.capabilities
+                hello = {"name": "signalk-server", "version": mock.version, "self": "vessels." + mock.self_urn}
                 MockSignalK.ws_send(sock, hello)
                 mock.ws_open += 1
                 mock.ws_clients.append(sock)
@@ -1369,9 +1368,10 @@ class MockSignalK:
                                 elif "unsubscribe" in doc:
                                     mock.unsubs.append(doc)
                                     rows = doc.get("unsubscribe") or []
-                                    every = doc.get("context") == "*" and len(rows) == 1 and rows[0].get("path") == "*"
-                                    by_id = ("subscriptionIds" in (mock.capabilities or []) and rows
-                                             and all(isinstance(r.get("subscriptionId"), str) for r in rows))
+                                    every = (doc.get("context") == "*" and len(rows) == 1
+                                             and isinstance(rows[0], dict) and rows[0].get("path") == "*")
+                                    ids = tuple(int(x) for x in mock.version.split(".")[:2]) >= (2, 39)
+                                    by_id = ids and rows and all(isinstance(r, str) for r in rows)
                                     if not (every or by_id):
                                         # signalk-server's subscriptionmanager throws, and
                                         # processUnsubscribe ends the connection.
@@ -2640,7 +2640,7 @@ class SkInboundTests(unittest.TestCase):
         n_unsubs, n_subs = len(self.mock.unsubs), len(self.mock.subs)
         st, _, _, js = req("POST", "/__harness/sk/sub", {"unsubscribe": self.h1})
         self.assertEqual(js["result"], "ESP_OK")
-        # The mock, like signalk-server 2.38, lists no subscriptionIds: the
+        # The mock says 2.31, so like signalk-server 2.38 it knows no ids: the
         # device ends every subscription and subscribes the rest again,
         # because any other unsubscribe would make the server close the stream.
         un = wait_for(lambda: self.mock.unsubs[n_unsubs] if len(self.mock.unsubs) > n_unsubs else None, timeout=5)
@@ -2688,10 +2688,10 @@ class SkInboundTests(unittest.TestCase):
         self.assertEqual(r["count"], 120)
 
 
-    def test_08_unsubscribe_by_id_when_the_server_lists_it(self):
-        # A server with signalk-server#3288 says so in its hello; reconnect so
-        # the device reads one that does.
-        self.mock.capabilities = ["subscriptionIds"]
+    def test_08_unsubscribe_by_id_on_signalk_server_2_39(self):
+        # signalk-server#3288 is in 2.39; reconnect so the device reads a
+        # hello that says so.
+        self.mock.version = "2.39.0"
         try:
             self.mock.ws_accept = False
             wait_sk(lambda j: not j["ws"]["connected"], timeout=10)
@@ -2706,7 +2706,7 @@ class SkInboundTests(unittest.TestCase):
             st, _, _, js = req("POST", "/__harness/sk/sub", {"unsubscribe": h})
             self.assertEqual(js["result"], "ESP_OK")
             un = wait_for(lambda: self.mock.unsubs[n_unsubs] if len(self.mock.unsubs) > n_unsubs else None, timeout=5)
-            self.assertEqual(un, {"context": "*", "unsubscribe": [{"subscriptionId": "tanks.*"}]})
+            self.assertEqual(un, {"unsubscribe": ["tanks.*"]})
             time.sleep(0.5)
             self.assertEqual(len(self.mock.unsubs), n_unsubs + 1)    # that one alone
             self.assertEqual(len(self.mock.subs), n_subs)            # and nothing subscribed again
@@ -2714,7 +2714,7 @@ class SkInboundTests(unittest.TestCase):
             _, _, _, sk1 = req("GET", "/api/v1/sk/status")
             self.assertEqual(sk1["ws"]["reconnects"], sk0["ws"]["reconnects"])
         finally:
-            self.mock.capabilities = None
+            self.mock.version = "2.31.1"
 
 class WifiFailureTests(unittest.TestCase):
     """Driver reports AUTH_FAIL (202) on every attempt."""

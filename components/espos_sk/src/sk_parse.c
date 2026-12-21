@@ -2,6 +2,7 @@
  * SPDX-FileCopyrightText: 2026 Dirk Wahrheit
  * SPDX-License-Identifier: Apache-2.0
  */
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -191,24 +192,29 @@ size_t espos_sk_frame_parse(const char *json, size_t len, espos_sk_frame_t *info
     return delivered;
 }
 
-bool espos_sk_frame_has_capability(const espos_sk_frame_t *info, const char *capability)
+bool espos_sk_frame_hello_at_least(const espos_sk_frame_t *info, const char *name, unsigned major, unsigned minor)
 {
-    if (!info || info->kind != ESPOS_SK_FRAME_HELLO || !info->_priv || !capability) {
+    if (!info || info->kind != ESPOS_SK_FRAME_HELLO || !info->_priv || !name) {
         return false;
     }
     const arena_t *a = info->_priv;
-    const cJSON *caps = cJSON_GetObjectItem(a->root, "capabilities");
-    if (!cJSON_IsArray(caps)) {
-        return false; /* cJSON_ArrayForEach would walk an object's members too */
+    const cJSON *n = cJSON_GetObjectItem(a->root, "name");
+    const cJSON *v = cJSON_GetObjectItem(a->root, "version");
+    if (!cJSON_IsString(n) || strcmp(n->valuestring, name) != 0 || !cJSON_IsString(v)) {
+        return false;
     }
-    const cJSON *c;
-    cJSON_ArrayForEach(c, caps)
-    {
-        if (cJSON_IsString(c) && strcmp(c->valuestring, capability) == 0) {
-            return true;
-        }
+    /* Numbers, not text: "2.4.0" is older than "2.39.0". */
+    const char *p = v->valuestring;
+    char *end;
+    if (!isdigit((unsigned char)*p)) {
+        return false;
     }
-    return false;
+    unsigned long ma = strtoul(p, &end, 10);
+    if (*end != '.' || !isdigit((unsigned char)end[1])) {
+        return false;
+    }
+    unsigned long mi = strtoul(end + 1, NULL, 10);
+    return ma > major || (ma == major && mi >= minor);
 }
 
 void espos_sk_frame_free(espos_sk_frame_t *info)
