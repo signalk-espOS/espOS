@@ -15,6 +15,19 @@ pull request. The `[Unreleased]` block below was written by hand before the
 switch; its entries belong to the next feature release and are folded into
 that section when it is cut.
 
+## 0.45.0 (2026-12-21)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Added
+* feat(sk): let PUT handlers defer their answer by @dirkwa in https://github.com/signalk-espOS/espOS/pull/432
+### Fixed
+* fix(wifi): keep the setup portal usable while a password is refused by @dirkwa in https://github.com/signalk-espOS/espOS/pull/431
+
+
+**Full Changelog**: https://github.com/signalk-espOS/espOS/compare/v0.44.0...v0.45.0
+
 ## 0.44.0 (2026-12-18)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
