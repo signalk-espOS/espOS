@@ -37,9 +37,6 @@ concurrency:
   group: registry-smoke-${{ inputs.version || 'newest' }}
   cancel-in-progress: false
 
-env:
-  DOCKERHUB_LOGIN: ${{ vars.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
-
 jobs:
   build:
     name: from_registry ${{ matrix.target }} (published)
@@ -69,17 +66,16 @@ jobs:
           fi
           echo "version=$(cat .idf-version)" >> "$GITHUB_OUTPUT"
           echo "espos=$VERSION" >> "$GITHUB_OUTPUT"
-      # Anonymous pulls of the ESP-IDF image are rate limited per runner
-      # address, and other repositories' jobs spend the same limit. A failed
-      # or skipped login (a fork's pull request has no secrets) falls back to
-      # the anonymous pull.
-      - name: log in to Docker Hub
-        if: env.DOCKERHUB_LOGIN == 'true'
-        continue-on-error: true
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      # From espOS's mirror on ghcr.io, which no rate limit shares with
+      # other repositories' jobs; Docker Hub only for a version it lacks.
+      - name: ESP-IDF image
+        uses: ./.github/actions/idf-image
         with:
-          username: ${{ vars.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          version: ${{ steps.idf.outputs.version }}
+          # Public: no login, so no token lands in the runner's Docker config.
+          github-token: ''
+          dockerhub-username: ${{ vars.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - uses: espressif/esp-idf-ci-action@v1
         with:

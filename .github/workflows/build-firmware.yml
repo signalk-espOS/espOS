@@ -138,11 +138,12 @@ on:
         required: false
       dockerhub_username:
         description: >-
-          Docker Hub user to pull the ESP-IDF image as. A secret rather than an
-          input so a caller can pass either a variable or a secret; with the
-          token, it lifts the anonymous pull limit shared by every job on the
-          runner's address. Optional: without both the image is pulled
-          anonymously, as before.
+          Docker Hub user for the ESP-IDF image, used only when espOS's
+          mirror (ghcr.io/signalk-espos/idf) lacks the project's .idf-version.
+          A secret rather than an input so a caller can pass either a variable
+          or a secret; with the token, it lifts the anonymous pull limit shared
+          by every job on the runner's address. Optional: without both that
+          fallback pulls anonymously.
         required: false
       dockerhub_token:
         description: "Docker Hub access token for dockerhub_username"
@@ -159,9 +160,6 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    # A step's `if:` cannot read secrets, so whether to log in is decided here.
-    env:
-      DOCKERHUB_LOGIN: ${{ secrets.dockerhub_username != '' && secrets.dockerhub_token != '' }}
     outputs:
       unsigned: ${{ steps.signing.outputs.unsigned }}
     steps:
@@ -197,6 +195,7 @@ jobs:
           sparse-checkout: |
             tools
             components/espos_core/partitions
+            .github/actions/idf-image
           persist-credentials: false
 
       # The pin lives in the repository, not here, so a consumer that has not
@@ -343,17 +342,16 @@ jobs:
               >> "$GITHUB_OUTPUT"
           fi
 
-      # Anonymous pulls of the ESP-IDF image are rate limited per runner
-      # address, so a release could fail on a pull another repository's job
-      # spent. A failed login falls back to that anonymous pull rather than
-      # failing the release.
-      - name: log in to Docker Hub
-        if: env.DOCKERHUB_LOGIN == 'true'
-        continue-on-error: true
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      # From espOS's mirror on ghcr.io, which no rate limit shares with
+      # other repositories' jobs; Docker Hub only for a version it lacks.
+      - name: ESP-IDF image
+        uses: ./.espos-workflow/.github/actions/idf-image
         with:
-          username: ${{ secrets.dockerhub_username }}
-          password: ${{ secrets.dockerhub_token }}
+          version: ${{ steps.idf.outputs.version }}
+          # Public: no login, so no token lands in the runner's Docker config.
+          github-token: ''
+          dockerhub-username: ${{ secrets.dockerhub_username }}
+          dockerhub-token: ${{ secrets.dockerhub_token }}
 
       - uses: espressif/esp-idf-ci-action@v1
         with:

@@ -51,7 +51,7 @@ runs:
         # A version the mirror does not hold yet (a pull request that moves
         # .idf-version) is the usual cause; a job token without packages: read
         # against a private mirror is the other.
-        echo "::warning::could not pull ${MIRROR}:${VERSION} (see above); pulling ${local_ref} from Docker Hub. For a new ESP-IDF version, run the \"ESP-IDF image mirror\" workflow with that version."
+        echo "::warning::could not pull ${MIRROR}:${VERSION} (see above); pulling ${local_ref} from Docker Hub. The mirror holds the versions espOS builds with; in espOS, run the \"ESP-IDF image mirror\" workflow for a new one."
         if [ -n "$DH_USER" ] && [ -n "$DH_TOKEN" ]; then
           printf '%s' "$DH_TOKEN" | docker login -u "$DH_USER" --password-stdin >/dev/null || true
         fi
