@@ -5,7 +5,9 @@ SPDX-License-Identifier: Apache-2.0
 The fixed part of the pull request body that dependency-drift.yml opens. It
 lives here rather than inside the workflow because a YAML literal block cannot
 hold lines that start at column 0, and indenting markdown to fit would turn it
-into a code block. The workflow appends the component and versions.
+into a code block. The workflow drops this comment, since the body becomes
+the squash commit's message on main, and puts the component and versions
+above the rest.
 -->
 The Espressif Component Registry publishes a newer version than this tree
 pinned. The manifests were edited by `tools/espos_apply_bump.py` and
@@ -24,6 +26,7 @@ without breaking the build, and two already have:
 
 Flash it before merging if it touches the radio, display or audio path.
 
-**Nothing here has been built for a device or flashed.**
+**Nothing here has been flashed.** The workflow that opened this built
+nothing; CI builds the examples for each target once it runs here.
 
 _Opened by `.github/workflows/dependency-drift.yml`._
