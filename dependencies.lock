@@ -111,7 +111,7 @@ dependencies:
     - esp32s31
     version: 3.0.1
   espressif/esp_websocket_client:
-    component_hash: dc00233af846f3a744ada283a300e0d586040aadc3ee67361645ecdce4523672
+    component_hash: 5a1afd42ebf82269a50245fcc163c69e1b71b3c9d920836d8ddcc47cbadac398
     dependencies:
     - name: idf
       require: private
@@ -119,7 +119,7 @@ dependencies:
     source:
       registry_url: https://components.espressif.com/
       type: service
-    version: 1.8.0
+    version: 1.9.0
   espressif/mdns:
     component_hash: 2fa43caa78cc170842255bc7bf71f306bc815cae12e9496bfb12372423019ac7
     dependencies:
@@ -414,6 +414,6 @@ direct_dependencies:
 - signalk-espos/espos_sk_flow
 - signalk-espos/espos_time
 - signalk-espos/espos_wifi
-manifest_hash: a7fcaa4777f1bb71e535f862ed30c43f17b7e3dd4fe3110794402cc6dbea2b25
+manifest_hash: c5ec1d84cb5cf234c9b4f2943e6e7682960f6dc21bb7f46505080d77c2493d54
 target: esp32s3
 version: 3.0.0
