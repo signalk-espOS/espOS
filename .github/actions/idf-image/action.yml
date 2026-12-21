@@ -40,7 +40,7 @@ runs:
         # A public mirror needs no login; a private one takes the job's token.
         # Neither failing is fatal: Docker Hub is still behind it.
         if [ -n "$GH_TOKEN" ]; then
-          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GH_ACTOR" --password-stdin >/dev/null 2>&1 || true
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GH_ACTOR" --password-stdin >/dev/null || true
         fi
         if docker pull -q "${MIRROR}:${VERSION}"; then
           docker tag "${MIRROR}:${VERSION}" "$local_ref"
@@ -48,7 +48,10 @@ runs:
           exit 0
         fi
 
-        echo "::warning::${MIRROR}:${VERSION} is not available; pulling ${local_ref} from Docker Hub. Run the \"ESP-IDF image mirror\" workflow to add this version."
+        # A version the mirror does not hold yet (a pull request that moves
+        # .idf-version) is the usual cause; a job token without packages: read
+        # against a private mirror is the other.
+        echo "::warning::could not pull ${MIRROR}:${VERSION} (see above); pulling ${local_ref} from Docker Hub. For a new ESP-IDF version, run the \"ESP-IDF image mirror\" workflow with that version."
         if [ -n "$DH_USER" ] && [ -n "$DH_TOKEN" ]; then
           printf '%s' "$DH_TOKEN" | docker login -u "$DH_USER" --password-stdin >/dev/null || true
         fi

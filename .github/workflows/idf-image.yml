@@ -7,6 +7,12 @@ name: ESP-IDF image mirror
 #
 # The image is espressif/idf unchanged plus one label, which links the package
 # to this repository so its workflows may read and write it.
+#
+# Only main, the schedule and a run by hand push. A pull request builds the
+# copy without pushing it: every build pulls the tag, so an unmerged branch
+# must not be able to replace it. That leaves a pull request that moves
+# .idf-version pulling the new version from Docker Hub in every job; run this
+# workflow by hand with the new version first (IDF bumps are rare).
 
 on:
   push:
@@ -14,8 +20,7 @@ on:
     paths:
       - .idf-version
       - .github/workflows/idf-image.yml
-  # A pull request that moves .idf-version copies the new version before its
-  # builds need it; one that only edits this file proves the copy still works.
+  # Proves the copy still works; pushes nothing.
   pull_request:
     paths:
       - .idf-version
@@ -46,8 +51,6 @@ jobs:
     name: copy espressif/idf to ghcr.io
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # A fork's pull request has a read-only token and cannot push the package.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -61,12 +64,15 @@ jobs:
           # The tag goes straight into image references below.
           [[ "$v" =~ ^v[0-9]+(\.[0-9]+){1,2}$ ]] || { echo "::error::unexpected ESP-IDF tag '$v'"; exit 1; }
           echo "version=$v" >> "$GITHUB_OUTPUT"
+      # A fork's pull request has no secrets; one anonymous pull is fine.
       - name: log in to Docker Hub
+        continue-on-error: true
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ vars.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: log in to ghcr.io
+        if: github.event_name != 'pull_request'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -74,6 +80,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: copy
         env:
+          PUSH: ${{ github.event_name != 'pull_request' }}
           VERSION: ${{ steps.idf.outputs.version }}
           SOURCE: https://github.com/${{ github.repository }}
         run: |
@@ -81,5 +88,9 @@ jobs:
           docker pull -q "espressif/idf:$VERSION"
           printf 'FROM espressif/idf:%s\nLABEL org.opencontainers.image.source="%s"\n' "$VERSION" "$SOURCE" \
             | docker build -q -t "$MIRROR:$VERSION" -
-          docker push -q "$MIRROR:$VERSION"
-          echo "copied espressif/idf:$VERSION to $MIRROR:$VERSION" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$PUSH" = true ]; then
+            docker push -q "$MIRROR:$VERSION"
+            echo "copied espressif/idf:$VERSION to $MIRROR:$VERSION" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "built $MIRROR:$VERSION; a pull request does not push it" >> "$GITHUB_STEP_SUMMARY"
+          fi
