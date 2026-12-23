@@ -108,6 +108,10 @@ esp_err_t TwaiNode::acquire(const TwaiNodeConfig& config) {
   node_cfg.io_cfg.bus_off_indicator = GPIO_NUM_NC;
   node_cfg.bit_timing.bitrate = config.bitrate;
   node_cfg.tx_queue_depth = config.tx_queue_depth;
+  // Retransmit until the frame gets out, as CAN expects. Left at 0 the driver
+  // sends each frame once: one lost arbitration drops it after transmit() has
+  // already said ESP_OK, and a fast-packet message arrives with a hole in it.
+  node_cfg.fail_retry_cnt = -1;
   // The peripheral timestamps received frames when this is non-zero, but the
   // rest of espOS measures in esp_timer microseconds since boot and the two
   // are not the same clock. Left disabled; the task stamps on arrival, as the
@@ -278,11 +282,11 @@ bool TwaiNode::on_tx_done(twai_node_handle_t node,
                           const twai_tx_done_event_data_t* edata, void* ctx) {
   (void)node;
   auto* self = static_cast<TwaiNode*>(ctx);
-  /* Fires for a failed transmission too -- the driver raises TX_DONE whenever
-   * a hardware slot finishes and reports the outcome in is_tx_success, so the
-   * slot comes back either way and a bus nobody answers cannot starve the
-   * ring. The outcome is not read here because the failure itself already
-   * arrives as on_error, which is what error_count_ counts. */
+  /* Fires when the driver is finished with a frame, sent or not, so the slot
+   * comes back either way. With unlimited retries a bus nobody answers keeps
+   * the slots taken: transmit() then refuses new frames, which the caller
+   * counts, until somebody acknowledges again. is_tx_success is not read; bus
+   * errors arrive as on_error, which is what error_count_ counts. */
   if (self && edata) self->release_tx_slot(edata->done_tx_frame);
   return false;
 }
