@@ -14,13 +14,15 @@
 #include "cJSON.h"
 #include "unity.h"
 
-#define GW_MAC "24:0A:C4:12:34:56"
+#define GW_MAC  "24:0A:C4:12:34:56"
+#define GW_HOST "engine-room"
 
-static char *reference(uint32_t uptime_s, uint32_t free_heap, const espos_ble_adv_t *ads, size_t n)
+static char *reference(const char *host, uint32_t uptime_s, uint32_t free_heap, const espos_ble_adv_t *ads, size_t n)
 {
     cJSON *root = cJSON_CreateObject();
     cJSON_AddStringToObject(root, "gateway_id", GW_MAC);
     cJSON_AddStringToObject(root, "mac", GW_MAC);
+    if (host && host[0]) cJSON_AddStringToObject(root, "hostname", host);
     cJSON_AddNumberToObject(root, "uptime", uptime_s);
     cJSON_AddNumberToObject(root, "free_heap", (double)free_heap);
     cJSON *devs = cJSON_AddArrayToObject(root, "devices");
@@ -41,24 +43,35 @@ static char *reference(uint32_t uptime_s, uint32_t free_heap, const espos_ble_ad
     return out;
 }
 
-static char *build(uint32_t uptime_s, uint32_t free_heap, const espos_ble_adv_t *ads, size_t n)
+static char *build_as(const char *host, uint32_t uptime_s, uint32_t free_heap, const espos_ble_adv_t *ads, size_t n)
 {
-    size_t len = espos_ble_adv_body(NULL, 0, GW_MAC, uptime_s, free_heap, ads, n);
+    size_t len = espos_ble_adv_body(NULL, 0, GW_MAC, host, uptime_s, free_heap, ads, n);
     char *out = malloc(len + 1);
     TEST_ASSERT_NOT_NULL(out);
     memset(out, 0x5a, len + 1);
-    TEST_ASSERT_EQUAL_UINT(len, espos_ble_adv_body(out, len + 1, GW_MAC, uptime_s, free_heap, ads, n));
+    TEST_ASSERT_EQUAL_UINT(len, espos_ble_adv_body(out, len + 1, GW_MAC, host, uptime_s, free_heap, ads, n));
     TEST_ASSERT_EQUAL_CHAR('\0', out[len]);
     return out;
 }
 
-static void assert_same(uint32_t uptime_s, uint32_t free_heap, const espos_ble_adv_t *ads, size_t n)
+static char *build(uint32_t uptime_s, uint32_t free_heap, const espos_ble_adv_t *ads, size_t n)
 {
-    char *want = reference(uptime_s, free_heap, ads, n);
-    char *got = build(uptime_s, free_heap, ads, n);
+    return build_as(GW_HOST, uptime_s, free_heap, ads, n);
+}
+
+static void assert_same_as(const char *host, uint32_t uptime_s, uint32_t free_heap, const espos_ble_adv_t *ads,
+                           size_t n)
+{
+    char *want = reference(host, uptime_s, free_heap, ads, n);
+    char *got = build_as(host, uptime_s, free_heap, ads, n);
     TEST_ASSERT_EQUAL_STRING(want, got);
     free(want);
     free(got);
+}
+
+static void assert_same(uint32_t uptime_s, uint32_t free_heap, const espos_ble_adv_t *ads, size_t n)
+{
+    assert_same_as(GW_HOST, uptime_s, free_heap, ads, n);
 }
 
 static espos_ble_adv_t adv(const char *addr, int8_t rssi, const char *name, size_t payload)
@@ -77,7 +90,8 @@ TEST_CASE("an empty batch matches cJSON", "[adv_body]")
 {
     assert_same(0, 0, NULL, 0);
     char *got = build(12, 34567, NULL, 0);
-    TEST_ASSERT_EQUAL_STRING("{\"gateway_id\":\"" GW_MAC "\",\"mac\":\"" GW_MAC "\",\"uptime\":12,"
+    TEST_ASSERT_EQUAL_STRING("{\"gateway_id\":\"" GW_MAC "\",\"mac\":\"" GW_MAC "\",\"hostname\":\"" GW_HOST "\","
+                             "\"uptime\":12,"
                              "\"free_heap\":34567,\"devices\":[]}",
                              got);
     free(got);
@@ -133,14 +147,31 @@ TEST_CASE("a short buffer gets a terminated prefix and the full length", "[adv_b
     char buf[64];
     for (size_t cap = 1; cap < sizeof(buf); cap++) {
         memset(buf, 0x5a, sizeof(buf));
-        TEST_ASSERT_EQUAL_UINT(len, espos_ble_adv_body(buf, cap, GW_MAC, 7, 8, ads, 2));
+        TEST_ASSERT_EQUAL_UINT(len, espos_ble_adv_body(buf, cap, GW_MAC, GW_HOST, 7, 8, ads, 2));
         TEST_ASSERT_EQUAL_UINT(cap - 1, strlen(buf));
         if (cap > 1) TEST_ASSERT_EQUAL_MEMORY(full, buf, cap - 1);
         TEST_ASSERT_EQUAL_CHAR(0x5a, buf[cap]); /* nothing written past cap */
     }
     /* cap 0 writes nothing, even with a buffer */
     buf[0] = 0x5a;
-    TEST_ASSERT_EQUAL_UINT(len, espos_ble_adv_body(buf, 0, GW_MAC, 7, 8, ads, 2));
+    TEST_ASSERT_EQUAL_UINT(len, espos_ble_adv_body(buf, 0, GW_MAC, GW_HOST, 7, 8, ads, 2));
     TEST_ASSERT_EQUAL_CHAR(0x5a, buf[0]);
     free(full);
+}
+
+TEST_CASE("hostname is left out when there is none", "[adv_body]")
+{
+    espos_ble_adv_t a = adv("AA:BB:CC:DD:EE:40", -70, "n", 2);
+    assert_same_as(NULL, 5, 6, &a, 1);
+    assert_same_as("", 5, 6, &a, 1);
+    char *got = build_as(NULL, 5, 6, NULL, 0);
+    TEST_ASSERT_NULL(strstr(got, "hostname"));
+    free(got);
+}
+
+TEST_CASE("the default hostname and a 32-character one match cJSON", "[adv_body]")
+{
+    espos_ble_adv_t a = adv("AA:BB:CC:DD:EE:41", -70, NULL, 2);
+    assert_same_as("espos-1a2b", 5, 6, &a, 1);
+    assert_same_as("abcdefghijklmnopqrstuvwxyz-01234", 5, 6, &a, 1);
 }

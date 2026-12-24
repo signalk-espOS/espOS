@@ -187,6 +187,10 @@ static struct {
     /* GATT frames freed unqueued: no memory to serialise one, or gq_lock
      * busy. Atomic for the same reason as lock_drops. */
     atomic_uint_least32_t gq_lost;
+    /* net.hostname, read once at start: a new one takes effect only after a
+     * restart anyway. Empty when espos_net has not started; both senders then
+     * leave the key out. */
+    char hostname[ESPOS_NET_HOSTNAME_MAX];
 } g;
 
 /* ---------------------------------------------------------------- */
@@ -240,10 +244,10 @@ static char *build_adv_body(const espos_ble_adv_t *ads, size_t n)
     const char *mac = espos_ble_mac();
     uint32_t uptime_s = (uint32_t)(esp_timer_get_time() / 1000000);
     uint32_t heap = free_heap_bytes();
-    size_t len = espos_ble_adv_body(NULL, 0, mac, uptime_s, heap, ads, n);
+    size_t len = espos_ble_adv_body(NULL, 0, mac, g.hostname, uptime_s, heap, ads, n);
     char *out = malloc(len + 1);
     if (!out) return NULL;
-    espos_ble_adv_body(out, len + 1, mac, uptime_s, heap, ads, n);
+    espos_ble_adv_body(out, len + 1, mac, g.hostname, uptime_s, heap, ads, n);
     return out;
 }
 
@@ -375,6 +379,7 @@ static bool send_hello(void)
     cJSON_AddStringToObject(d, "type", "hello");
     cJSON_AddStringToObject(d, "gateway_id", espos_ble_mac());
     cJSON_AddStringToObject(d, "mac", espos_ble_mac());
+    if (g.hostname[0]) cJSON_AddStringToObject(d, "hostname", g.hostname);
     cJSON_AddStringToObject(d, "firmware", "espos-ble-gateway");
     cJSON_AddNumberToObject(d, "max_gatt_connections", g.max_gatt);
     cJSON_AddNumberToObject(d, "active_gatt_connections",
@@ -1268,6 +1273,12 @@ esp_err_t espos_ble_start(void)
             ESP_LOGE(TAG, "no memory for the %u B gateway scratch", (unsigned)sizeof(*s_scratch));
             return ESP_ERR_NO_MEM;
         }
+    }
+
+    espos_net_status_t net;
+    g.hostname[0] = '\0';
+    if (espos_net_get_status(&net) == ESP_OK) {
+        snprintf(g.hostname, sizeof(g.hostname), "%s", net.hostname);
     }
 
     int32_t v;
