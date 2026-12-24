@@ -35,10 +35,14 @@ int espos_ble_hex_decode(const char *hex, uint8_t *out, size_t out_max);
 /* The body of POST /signalk/v2/api/ble/gateway/advertisements, written
  * straight into one buffer instead of through a cJSON tree:
  *
- *   {"gateway_id":"<mac>","mac":"<mac>","uptime":<s>,"free_heap":<bytes>,
+ *   {"gateway_id":"<mac>","mac":"<mac>","hostname":"..","uptime":<s>,
+ *    "free_heap":<bytes>,
  *    "devices":[{"mac":"..","rssi":-70,"name":"..","adv_data":"<HEX>"},..]}
  *
- * "name" only when one was advertised, "adv_data" (UPPERCASE) only when there
+ * "hostname" only when `hostname` is neither NULL nor empty, so the server
+ * has a name to show; "gateway_id" stays the MAC because the server keys the
+ * gateway and its GATT claims on it, and a rename must not make a new
+ * gateway. "name" only when one was advertised, "adv_data" (UPPERCASE) only when there
  * is a payload. The bytes are those cJSON_PrintUnformatted() makes of the
  * same fields, escaping included: a name is raw advertisement bytes and may
  * hold quotes or control characters. The tree cost about 13 small
@@ -48,8 +52,8 @@ int espos_ble_hex_decode(const char *hex, uint8_t *out, size_t out_max);
  * Works like snprintf: returns the length of the whole document without the
  * NUL, writes at most `cap` bytes and NUL-terminates when cap > 0. Size the
  * buffer with out NULL and cap 0, then write. */
-size_t espos_ble_adv_body(char *out, size_t cap, const char *gateway_mac, uint32_t uptime_s, uint32_t free_heap,
-                          const espos_ble_adv_t *ads, size_t n);
+size_t espos_ble_adv_body(char *out, size_t cap, const char *gateway_mac, const char *hostname, uint32_t uptime_s,
+                          uint32_t free_heap, const espos_ble_adv_t *ads, size_t n);
 
 /* Reassembly of chained BLE 5 extended advertisements.
  *

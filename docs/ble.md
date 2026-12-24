@@ -26,13 +26,23 @@ runs an access request of its own.
 ```text
 POST http(s)://<server>/signalk/v2/api/ble/gateway/advertisements
      Authorization: Bearer <jwt>
-     {"gateway_id","mac","uptime","free_heap","devices":[{"mac","rssi","name?","adv_data?"}]}
+     {"gateway_id","mac","hostname?","uptime","free_heap","devices":[{"mac","rssi","name?","adv_data?"}]}
 
 WS   ws(s)://<server>/signalk/v2/api/ble/gateway/ws
      Authorization: Bearer <jwt>          (header on the upgrade request)
      out: hello, status, gatt_connected, gatt_disconnected, gatt_data, gatt_error
      in:  hello_ack, gatt_subscribe, gatt_write, gatt_close
 ```
+
+The `hello` carries `gateway_id`, `mac`, `hostname`, `firmware` and the GATT
+counts (`max_gatt_connections`, `active_gatt_connections`). `gateway_id` is
+the Bluetooth MAC, never the hostname: the server names the gateway's
+provider (`ble:gateway:<id>`) and its GATT claims after it, so a renamed
+device would come back as a new gateway. The name the Admin UI shows is
+`hostname`, `net.hostname` or its default `espos-<id>`
+([net.md](net.md)), in the `hello` and in every POST, so a gateway with
+`ble.control_ws` off has one too. It is read when the gateway starts, which
+is also when a new hostname takes effect.
 
 Wire-format details that are contract, not taste (see signalk-server's
 `packages/server-api/src/typebox/ble-schemas.ts`):

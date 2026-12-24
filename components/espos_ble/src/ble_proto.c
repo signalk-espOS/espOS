@@ -96,14 +96,18 @@ static void bw_long(body_writer_t *w, long v)
     bw_raw(w, num);
 }
 
-size_t espos_ble_adv_body(char *out, size_t cap, const char *gateway_mac, uint32_t uptime_s, uint32_t free_heap,
-                          const espos_ble_adv_t *ads, size_t n)
+size_t espos_ble_adv_body(char *out, size_t cap, const char *gateway_mac, const char *hostname, uint32_t uptime_s,
+                          uint32_t free_heap, const espos_ble_adv_t *ads, size_t n)
 {
     body_writer_t w = { .out = out, .cap = out ? cap : 0 };
     bw_raw(&w, "{\"gateway_id\":");
     bw_string(&w, gateway_mac);
     bw_raw(&w, ",\"mac\":");
     bw_string(&w, gateway_mac);
+    if (hostname && hostname[0]) {
+        bw_raw(&w, ",\"hostname\":");
+        bw_string(&w, hostname);
+    }
     bw_raw(&w, ",\"uptime\":");
     bw_long(&w, (long)uptime_s);
     bw_raw(&w, ",\"free_heap\":");
