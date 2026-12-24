@@ -15,6 +15,19 @@ pull request. The `[Unreleased]` block below was written by hand before the
 switch; its entries belong to the next feature release and are folded into
 that section when it is cut.
 
+## 0.46.0 (2026-12-24)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Added
+* feat(ble): send hostname in hello and POST by @dirkwa in https://github.com/signalk-espOS/espOS/pull/448
+### Fixed
+* fix(n2k): retransmit CAN frames that lose arbitration or hit a bus error instead of dropping them by @humppafreak in https://github.com/signalk-espOS/espOS/pull/445
+
+
+**Full Changelog**: https://github.com/signalk-espOS/espOS/compare/v0.45.1...v0.46.0
+
 ## 0.45.1 (2026-12-21)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
