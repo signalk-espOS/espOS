@@ -157,6 +157,13 @@ What it does not do:
 - It does not translate. Bridging J1939 to NMEA 2000 passes J1939 PGNs
   through as they are; mapping them to NMEA 2000 PGNs is a separate job.
 
+## Retransmission
+
+A frame that loses arbitration or is hit by a bus error is sent again until it
+gets out. With nothing on the bus to acknowledge it, the first frame is retried
+over and over, the transmit queue fills and new frames are refused. Frames
+already queued go out when a node answers, so they can be old by then.
+
 ## When the bus is silent
 
 `GET /api/v1/n2k` (register it with `espos_n2k_api_register(&receiver)`) is
