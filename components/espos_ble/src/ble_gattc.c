@@ -57,12 +57,6 @@ static conn_slot_t s_slots[ESPOS_BLE_GATTC_MAX_CONN];
 static esp_gatt_if_t s_gattc_if = ESP_GATT_IF_NONE;
 static espos_ble_callbacks_t s_cb;
 
-static void format_bda(const esp_bd_addr_t bda, char *out)
-{
-    snprintf(out, ESPOS_BLE_ADDR_LEN, "%02X:%02X:%02X:%02X:%02X:%02X",
-             bda[0], bda[1], bda[2], bda[3], bda[4], bda[5]);
-}
-
 static bool parse_mac(const char *mac, esp_bd_addr_t out)
 {
     unsigned b[6];
@@ -378,7 +372,7 @@ void espos_ble_gattc_event(esp_gattc_cb_event_t event, esp_gatt_if_t gattc_if,
         if (!s) break;
         if (param->open.status != ESP_GATT_OK) {
             char mac[ESPOS_BLE_ADDR_LEN];
-            format_bda(param->open.remote_bda, mac);
+            espos_ble_format_mac(param->open.remote_bda, mac);
             ESP_LOGE(TAG, "open(%s) failed: %d", mac, param->open.status);
             int h = (int)(s - s_slots);
             /* Same ordering as DISCONNECT_EVT: keep the slot reserved until

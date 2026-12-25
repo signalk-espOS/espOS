@@ -34,12 +34,11 @@ extern "C" {
 /* One advertisement, copied out of the stack callback. Values only - no
  * pointers into stack-owned buffers, because these are queued. */
 typedef struct {
-    char address[ESPOS_BLE_ADDR_LEN]; /* uppercase, colon-separated */
-    char name[ESPOS_BLE_NAME_MAX];    /* "" when not advertised */
+    uint32_t received_ms; /* monotonic milliseconds, wraps after about 50 days */
+    uint8_t address[6];
     int8_t rssi;
     uint8_t adv_data_len;
     uint8_t adv_data[ESPOS_BLE_ADV_DATA_MAX];
-    int64_t received_us; /* esp_timer_get_time() when seen */
 } espos_ble_adv_t;
 
 /* GATT write mode. Some peripherals (JK-BMS, Daly-BMS and friends) reject

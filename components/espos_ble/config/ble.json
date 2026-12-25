@@ -79,7 +79,7 @@
       "max": 5000,
       "title": "Advertisement buffer",
       "restart_required": true,
-      "description": "Advertisements held between POSTs. When full the oldest are dropped and counted, so a slow or absent server cannot exhaust memory. The buffer is one contiguous block of about 128 B per entry, allocated at start: where the heap cannot spare it the gateway logs a warning and uses a smaller buffer rather than failing to start, so on a small-RAM board the effective size may be well below this."
+      "description": "Advertisements held between POSTs. When full the oldest are dropped and counted, so a slow or absent server cannot exhaust memory. The buffer is one contiguous block of 76 B per entry for legacy scanning (more for extended payloads), allocated at start: where the heap cannot spare it the gateway logs a warning and uses a smaller buffer rather than failing to start, so on a small-RAM board the effective size may be well below this."
     },
     {
       "name": "control_ws",

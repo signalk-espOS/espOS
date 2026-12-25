@@ -104,7 +104,7 @@ static esp_ble_scan_params_t s_scan_params;
 /* Copies one advertisement out of the stack's buffers and hands it to the
  * gateway. Runs on the BT stack task, so the callback must not block. The
  * copy is static rather than on that task's stack: with BLE 5 payloads it is
- * ~320 bytes, the BTC stack is IDF's default size, and the gateway copies it
+ * ~264 bytes, the BTC stack is IDF's default size, and the gateway copies it
  * into its ring before the callback returns, so one buffer is enough. */
 static espos_ble_adv_t s_adv;
 
@@ -135,32 +135,13 @@ static void emit_adv(const uint8_t *bda, int8_t rssi, const uint8_t *data, uint1
 
     espos_ble_adv_t *const a = &s_adv;
     memset(a, 0, sizeof(*a));
-    snprintf(a->address, sizeof(a->address), "%02X:%02X:%02X:%02X:%02X:%02X",
-             bda[0], bda[1], bda[2], bda[3], bda[4], bda[5]);
+    memcpy(a->address, bda, sizeof(a->address));
     a->rssi = rssi;
-    a->received_us = esp_timer_get_time();
+    a->received_ms = (uint32_t)(esp_timer_get_time() / 1000);
 
     if (len > ESPOS_BLE_ADV_DATA_MAX) len = ESPOS_BLE_ADV_DATA_MAX;
     memcpy(a->adv_data, data, len);
     a->adv_data_len = (uint8_t)len;
-
-    /* The bounded variant: the unbounded esp_ble_resolve_adv_data() walks
-     * the payload with no length to stop at, and IDF 6 deprecates it for
-     * exactly that reason. Fall back to the shortened name, which is what
-     * a device advertises when the full one does not fit. Resolved on the
-     * copy, which the stack does not own and the API wants non-const. */
-    uint8_t name_len = 0;
-    uint8_t *name = esp_ble_resolve_adv_data_by_type(a->adv_data, len,
-                                                     ESP_BLE_AD_TYPE_NAME_CMPL, &name_len);
-    if (!name || !name_len) {
-        name = esp_ble_resolve_adv_data_by_type(a->adv_data, len,
-                                                ESP_BLE_AD_TYPE_NAME_SHORT, &name_len);
-    }
-    if (name && name_len) {
-        if (name_len >= ESPOS_BLE_NAME_MAX) name_len = ESPOS_BLE_NAME_MAX - 1;
-        memcpy(a->name, name, name_len);
-        a->name[name_len] = '\0';
-    }
 
     s_cb.on_advertisement(a, s_cb.arg);
 }
@@ -499,8 +480,7 @@ esp_err_t espos_ble_backend_init(const espos_ble_callbacks_t *cb)
 
     const uint8_t *mac = esp_bt_dev_get_address();
     if (mac) {
-        snprintf(s_mac, sizeof(s_mac), "%02X:%02X:%02X:%02X:%02X:%02X",
-                 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+        espos_ble_format_mac(mac, s_mac);
         ESP_LOGI(TAG, "BT MAC %s", s_mac);
     }
 

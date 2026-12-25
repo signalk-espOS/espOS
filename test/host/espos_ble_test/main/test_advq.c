@@ -14,11 +14,33 @@ static espos_ble_adv_t make_adv(uint8_t id)
 {
     espos_ble_adv_t a;
     memset(&a, 0, sizeof(a));
-    snprintf(a.address, sizeof(a.address), "AA:BB:CC:DD:EE:%02X", id);
+    a.address[5] = id;
+    a.received_ms = UINT32_MAX - id;
     a.rssi = -40 - (int8_t)id;
     a.adv_data_len = 1;
     a.adv_data[0] = id;
     return a;
+}
+
+TEST_CASE("a legacy record fits in 76 bytes and survives a full queue", "[advq]")
+{
+    if (ESPOS_BLE_ADV_DATA_MAX == 62) TEST_ASSERT_EQUAL_UINT(76, sizeof(espos_ble_adv_t));
+    espos_ble_adv_t storage[1], out;
+    espos_ble_advq_t q;
+    espos_ble_advq_init(&q, storage, 1);
+    espos_ble_adv_t a = make_adv(1);
+    TEST_ASSERT_FALSE(espos_ble_advq_push(&q, &a));
+    a = make_adv(2);
+    a.adv_data_len = ESPOS_BLE_ADV_DATA_MAX;
+    memset(a.adv_data, 0xa5, sizeof(a.adv_data));
+    TEST_ASSERT_TRUE(espos_ble_advq_push(&q, &a));
+    TEST_ASSERT_EQUAL_UINT(1, q.dropped);
+    TEST_ASSERT_EQUAL_UINT(1, espos_ble_advq_drain(&q, &out, 1));
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(a.address, out.address, sizeof(a.address));
+    TEST_ASSERT_EQUAL_UINT32(a.received_ms, out.received_ms);
+    TEST_ASSERT_EQUAL_INT8(a.rssi, out.rssi);
+    TEST_ASSERT_EQUAL_UINT8(a.adv_data_len, out.adv_data_len);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(a.adv_data, out.adv_data, sizeof(a.adv_data));
 }
 
 TEST_CASE("empty queue drains nothing", "[advq]")

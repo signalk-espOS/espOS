@@ -17,7 +17,8 @@
 #define GW_MAC  "24:0A:C4:12:34:56"
 #define GW_HOST "engine-room"
 
-static char *reference(const char *host, uint32_t uptime_s, uint32_t free_heap, const espos_ble_adv_t *ads, size_t n)
+static char *reference(const char *host, uint32_t uptime_s, uint32_t free_heap, const espos_ble_adv_t *ads,
+                       const char *const *names, size_t n)
 {
     cJSON *root = cJSON_CreateObject();
     cJSON_AddStringToObject(root, "gateway_id", GW_MAC);
@@ -28,9 +29,13 @@ static char *reference(const char *host, uint32_t uptime_s, uint32_t free_heap, 
     cJSON *devs = cJSON_AddArrayToObject(root, "devices");
     for (size_t i = 0; i < n; i++) {
         cJSON *d = cJSON_CreateObject();
-        cJSON_AddStringToObject(d, "mac", ads[i].address);
+        const uint8_t *addr = ads[i].address;
+        char mac[ESPOS_BLE_ADDR_LEN];
+        snprintf(mac, sizeof(mac), "%02X:%02X:%02X:%02X:%02X:%02X",
+                 addr[0], addr[1], addr[2], addr[3], addr[4], addr[5]);
+        cJSON_AddStringToObject(d, "mac", mac);
         cJSON_AddNumberToObject(d, "rssi", ads[i].rssi);
-        if (ads[i].name[0]) cJSON_AddStringToObject(d, "name", ads[i].name);
+        if (names && names[i]) cJSON_AddStringToObject(d, "name", names[i]);
         if (ads[i].adv_data_len) {
             char hex[ESPOS_BLE_ADV_DATA_MAX * 2 + 1];
             espos_ble_hex_encode_upper(ads[i].adv_data, ads[i].adv_data_len, hex);
@@ -60,35 +65,42 @@ static char *build(uint32_t uptime_s, uint32_t free_heap, const espos_ble_adv_t 
 }
 
 static void assert_same_as(const char *host, uint32_t uptime_s, uint32_t free_heap, const espos_ble_adv_t *ads,
-                           size_t n)
+                           const char *const *names, size_t n)
 {
-    char *want = reference(host, uptime_s, free_heap, ads, n);
+    char *want = reference(host, uptime_s, free_heap, ads, names, n);
     char *got = build_as(host, uptime_s, free_heap, ads, n);
     TEST_ASSERT_EQUAL_STRING(want, got);
     free(want);
     free(got);
 }
 
-static void assert_same(uint32_t uptime_s, uint32_t free_heap, const espos_ble_adv_t *ads, size_t n)
+static void assert_same(uint32_t uptime_s, uint32_t free_heap, const espos_ble_adv_t *ads,
+                        const char *const *names, size_t n)
 {
-    assert_same_as(GW_HOST, uptime_s, free_heap, ads, n);
+    assert_same_as(GW_HOST, uptime_s, free_heap, ads, names, n);
 }
 
-static espos_ble_adv_t adv(const char *addr, int8_t rssi, const char *name, size_t payload)
+/* Build actual AD structures. The expected name is supplied separately to
+ * cJSON so the reference never calls the gateway's name decoder. */
+static espos_ble_adv_t adv(uint8_t id, int8_t rssi, const char *name, size_t payload)
 {
-    espos_ble_adv_t a;
-    memset(&a, 0, sizeof(a));
-    snprintf(a.address, sizeof(a.address), "%s", addr);
-    a.rssi = rssi;
-    if (name) snprintf(a.name, sizeof(a.name), "%s", name);
+    espos_ble_adv_t a = { .address = { 0x00, 0x01, 0xab, 0xcd, 0xef, id }, .rssi = rssi };
+    TEST_ASSERT_LESS_OR_EQUAL_UINT(ESPOS_BLE_ADV_DATA_MAX, payload);
     a.adv_data_len = (uint8_t)payload;
     for (size_t i = 0; i < payload; i++) a.adv_data[i] = (uint8_t)(i * 37 + 11);
+    if (name) {
+        size_t len = strlen(name);
+        TEST_ASSERT_LESS_OR_EQUAL_UINT(payload, len + 2);
+        a.adv_data[0] = (uint8_t)(len + 1);
+        a.adv_data[1] = 0x09;
+        memcpy(a.adv_data + 2, name, len);
+    }
     return a;
 }
 
 TEST_CASE("an empty batch matches cJSON", "[adv_body]")
 {
-    assert_same(0, 0, NULL, 0);
+    assert_same(0, 0, NULL, NULL, 0);
     char *got = build(12, 34567, NULL, 0);
     TEST_ASSERT_EQUAL_STRING("{\"gateway_id\":\"" GW_MAC "\",\"mac\":\"" GW_MAC "\",\"hostname\":\"" GW_HOST "\","
                              "\"uptime\":12,"
@@ -99,48 +111,83 @@ TEST_CASE("an empty batch matches cJSON", "[adv_body]")
 
 TEST_CASE("a mixed batch matches cJSON", "[adv_body]")
 {
+    const char *names[] = { "620 ER Port Bat", NULL, "Ruuvi 1A2B", NULL, "x" };
     espos_ble_adv_t ads[] = {
-        adv("C6:F3:B6:A4:35:22", -71, "620 ER Port Bat", 27),
-        adv("AA:BB:CC:DD:EE:01", -40, NULL, ESPOS_BLE_ADV_DATA_MAX), /* no name, full payload */
-        adv("AA:BB:CC:DD:EE:02", -100, "Ruuvi 1A2B", 0),            /* name, no payload */
-        adv("AA:BB:CC:DD:EE:03", 0, NULL, 0),                         /* neither */
-        adv("AA:BB:CC:DD:EE:04", -128, "x", 1),
+        adv(0x22, -71, names[0], 27),
+        adv(0x01, -40, NULL, ESPOS_BLE_ADV_DATA_MAX),
+        adv(0x02, -100, names[2], 12),
+        adv(0x03, 0, NULL, 0),
+        adv(0x04, -128, names[4], 3),
     };
-    assert_same(86399, 41234, ads, sizeof(ads) / sizeof(ads[0]));
+    assert_same(86399, 41234, ads, names, sizeof(ads) / sizeof(ads[0]));
 }
 
 TEST_CASE("names escape like cJSON, control bytes and quotes included", "[adv_body]")
 {
-    espos_ble_adv_t ads[10];
-    size_t n = 0;
-    /* every control byte, eight per name */
-    for (int c = 1; c < 0x20; c += 8) {
-        ads[n] = adv("AA:BB:CC:DD:EE:10", -60, NULL, 3);
-        for (int k = 0; k < 8 && c + k < 0x20; k++) ads[n].name[k] = (char)(c + k);
-        n++;
+    const char *names[] = {
+        "\x01\x02\x03\x04\x05\x06\x07\x08",
+        "\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10",
+        "\x11\x12\x13\x14\x15\x16\x17\x18",
+        "\x19\x1a\x1b\x1c\x1d\x1e\x1f",
+        "say \"hi\" \\ / back",
+        "del\x7f",
+        "K\xc3\xbchlschrank",
+        "\x80\xfe\xff",
+        "1234567890123456789012345678901",
+    };
+    espos_ble_adv_t ads[sizeof(names) / sizeof(names[0])];
+    for (size_t i = 0; i < sizeof(ads) / sizeof(ads[0]); i++) {
+        ads[i] = adv((uint8_t)i, -60, names[i], strlen(names[i]) + 2);
     }
-    ads[n++] = adv("AA:BB:CC:DD:EE:11", -61, "say \"hi\" \\ / back", 2);
-    ads[n++] = adv("AA:BB:CC:DD:EE:12", -62, "del\x7f", 2);
-    ads[n++] = adv("AA:BB:CC:DD:EE:13", -63, "K\xc3\xbchlschrank", 2); /* UTF-8 passes through */
-    ads[n++] = adv("AA:BB:CC:DD:EE:14", -64, "\x80\xfe\xff", 2);        /* and so does what is not */
-    ads[n] = adv("AA:BB:CC:DD:EE:15", -65, NULL, 2);
-    memset(ads[n].name, 'N', ESPOS_BLE_NAME_MAX - 1); /* longest name the backend keeps */
-    n++;
-    TEST_ASSERT_LESS_OR_EQUAL_UINT(sizeof(ads) / sizeof(ads[0]), n);
-    assert_same(1, 2, ads, n);
+    assert_same(1, 2, ads, names, sizeof(ads) / sizeof(ads[0]));
+}
+
+TEST_CASE("complete name wins over a shortened name, with fallback for empty fields", "[adv_body]")
+{
+    const char *names[] = { "full", "ab", "ab", "full" };
+    espos_ble_adv_t ads[] = {
+        { .adv_data = { 2, 1, 6, 3, 8, 'a', 'b', 5, 9, 'f', 'u', 'l', 'l' }, .adv_data_len = 13 },
+        { .adv_data = { 3, 8, 'a', 'b' }, .adv_data_len = 4 },
+        { .adv_data = { 1, 9, 3, 8, 'a', 'b' }, .adv_data_len = 6 },
+        { .adv_data = { 5, 9, 'f', 'u', 'l', 'l', 3, 8, 'a', 'b' }, .adv_data_len = 10 },
+    };
+    assert_same(1, 2, ads, names, sizeof(ads) / sizeof(ads[0]));
+}
+
+TEST_CASE("name decoding stops at padding and malformed fields without changing the payload", "[adv_body]")
+{
+    const char *names[] = { NULL, NULL, NULL, "ab", NULL };
+    espos_ble_adv_t ads[] = {
+        { .adv_data = { 0, 2, 9, 'x' }, .adv_data_len = 4 },
+        { .adv_data = { 2, 9, 'x' }, .adv_data_len = 2 },
+        { .adv_data = { 255, 9, 'x' }, .adv_data_len = 3 },
+        { .adv_data = { 3, 8, 'a', 'b', 6, 9, 'x' }, .adv_data_len = 7 },
+        { .adv_data = { 1 }, .adv_data_len = 1 },
+    };
+    assert_same(1, 2, ads, names, sizeof(ads) / sizeof(ads[0]));
+}
+
+TEST_CASE("a name stops at NUL or 31 bytes, but the whole advertisement is forwarded", "[adv_body]")
+{
+    const char *names[] = { "ab", "1234567890123456789012345678901" };
+    espos_ble_adv_t ads[] = {
+        { .adv_data = { 5, 9, 'a', 'b', 0, 'c' }, .adv_data_len = 6 },
+        adv(0xff, -40, "123456789012345678901234567890123456", 38),
+    };
+    assert_same(1, 2, ads, names, sizeof(ads) / sizeof(ads[0]));
 }
 
 TEST_CASE("large counters print as integers like cJSON", "[adv_body]")
 {
-    espos_ble_adv_t a = adv("AA:BB:CC:DD:EE:20", 127, "n", 1);
-    assert_same(2147483647u, 33554432u, &a, 1);
+    espos_ble_adv_t a = adv(0x20, 127, "n", 3);
+    assert_same(2147483647u, 33554432u, &a, (const char *[]) { "n" }, 1);
 }
 
 TEST_CASE("a short buffer gets a terminated prefix and the full length", "[adv_body]")
 {
     espos_ble_adv_t ads[] = {
-        adv("AA:BB:CC:DD:EE:30", -50, "a\"b", 5),
-        adv("AA:BB:CC:DD:EE:31", -51, NULL, 5),
+        adv(0x30, -50, "a\"b", 5),
+        adv(0x31, -51, NULL, 5),
     };
     char *full = build(7, 8, ads, 2);
     size_t len = strlen(full);
@@ -161,9 +208,9 @@ TEST_CASE("a short buffer gets a terminated prefix and the full length", "[adv_b
 
 TEST_CASE("hostname is left out when there is none", "[adv_body]")
 {
-    espos_ble_adv_t a = adv("AA:BB:CC:DD:EE:40", -70, "n", 2);
-    assert_same_as(NULL, 5, 6, &a, 1);
-    assert_same_as("", 5, 6, &a, 1);
+    espos_ble_adv_t a = adv(0x40, -70, "n", 3);
+    assert_same_as(NULL, 5, 6, &a, (const char *[]) { "n" }, 1);
+    assert_same_as("", 5, 6, &a, (const char *[]) { "n" }, 1);
     char *got = build_as(NULL, 5, 6, NULL, 0);
     TEST_ASSERT_NULL(strstr(got, "hostname"));
     free(got);
@@ -171,7 +218,7 @@ TEST_CASE("hostname is left out when there is none", "[adv_body]")
 
 TEST_CASE("the default hostname and a 32-character one match cJSON", "[adv_body]")
 {
-    espos_ble_adv_t a = adv("AA:BB:CC:DD:EE:41", -70, NULL, 2);
-    assert_same_as("espos-1a2b", 5, 6, &a, 1);
-    assert_same_as("abcdefghijklmnopqrstuvwxyz-01234", 5, 6, &a, 1);
+    espos_ble_adv_t a = adv(0x41, -70, NULL, 2);
+    assert_same_as("espos-1a2b", 5, 6, &a, NULL, 1);
+    assert_same_as("abcdefghijklmnopqrstuvwxyz-01234", 5, 6, &a, NULL, 1);
 }
