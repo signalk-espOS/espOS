@@ -253,10 +253,10 @@ static char *build_adv_body(const espos_ble_adv_t *ads, size_t n)
 
 /* Scratch for one POST and for the control socket's upgrade headers. Not on
  * the stack: the batch alone is POST_BATCH_MAX * sizeof(espos_ble_adv_t)
- * (~5 KB, ~13 KB with BLE 5 payloads), which overflows the gateway task's stack the first time a POST
- * actually runs - and that only happens once a token exists, so it hides
+ * (about 3 KiB for 40 legacy records, 10 KiB with 251-byte BLE 5 payloads).
+ * A POST only runs once a token exists, so a stack overflow here would hide
  * until the device is fully provisioned. Not static either: .bss is internal
- * RAM, and on a PSRAM board these ~7 KB belong in PSRAM; espos_ble_start()
+ * RAM, and on a PSRAM board this scratch belongs in PSRAM; espos_ble_start()
  * allocates them once, PSRAM first. Only the gateway task touches them, and
  * never with the cache off. esp_websocket_client_init() copies the headers. */
 static struct {
@@ -1317,13 +1317,10 @@ esp_err_t espos_ble_start(void)
     /* Do not ask for more than the heap can give, and leave the rest of the
      * gateway room to start.
      *
-     * The ring is one contiguous block, and espos_ble_adv_t is 128 B once
-     * padded, so the default 500 entries is 62.5 KB. On an ESP32-C5 -- single
-     * core, ~166 KiB of internal RAM, running WiFi in STA+softAP with an HTTP
-     * server -- the free heap at this point is 25-27 KB, so the allocation
-     * could never succeed and BLE never started at all. The ESP_ERR_NO_MEM it
-     * returned was indistinguishable from the radio itself being short, which
-     * is what made it look like a Bluedroid problem (espOS #124).
+     * The ring is one contiguous block. With 62-byte legacy payloads a
+     * record is 76 B, so the default 500 entries need 38,000 B. On the C5
+     * in espOS #124 there were only 25-27 KB free at this point; trying to
+     * allocate the whole ring kept BLE from starting.
      *
      * A quarter of the largest free block is the budget: enough that the ring
      * is useful, little enough that the controller, its tasks and the scan
@@ -1349,7 +1346,7 @@ esp_err_t espos_ble_start(void)
     }
     /* A quarter of the block when the ring competes with the radio and every
      * task stack for internal RAM. In external RAM it competes with nothing --
-     * 8 MB against a 62 KB default -- so the clamp is only a backstop there and
+     * 8 MB against a 132 KB ring with 251-byte payloads -- so the clamp is only a backstop there and
      * a quarter would refuse the configured size for no reason. */
     size_t budget = ring_external ? largest : largest / 4;
     int32_t affordable = (int32_t)(budget / sizeof(espos_ble_adv_t));

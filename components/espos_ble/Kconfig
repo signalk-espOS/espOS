@@ -14,8 +14,8 @@ menu "espOS BLE gateway"
             size is reassembled and forwarded, a larger one is dropped and
             counted in ext_adv_dropped (GET /api/v1/ble/status) rather than
             cut in the middle of an AD structure. Every ring slot and the
-            POST batch carry this many bytes, so 251 makes a slot about 320
-            bytes instead of 128; the ring is sized from free memory and
+            POST batch carry this many bytes, so 251 makes a slot 264
+            bytes instead of 76; the ring is sized from free memory and
             holds correspondingly fewer. Hence 251 only with PSRAM and 128
             on a BLE 5 board without it.
 
@@ -29,10 +29,11 @@ menu "espOS BLE gateway"
             flush in a busy marina cannot build an unbounded JSON document.
             A full batch goes out as soon as it is waiting. A partial one
             waits up to ble.post_int_ms, and so does the next POST after a
-            failed one. The batch scratch is a static array (about 128
-            bytes per slot) and each POST body is one heap allocation of its
-            exact size, about 60 bytes plus the name and twice the payload
-            per advertisement, so raising this costs RAM twice over.
+            failed one. The batch scratch is allocated once (76 bytes per
+            slot for legacy payloads) and each POST body is one heap
+            allocation of its exact size, about 60 bytes plus the name and
+            twice the payload per advertisement, so raising this costs RAM
+            twice over.
 
     config ESPOS_BLE_WS_BUFFER
         int "Control WebSocket frame buffer (bytes)"

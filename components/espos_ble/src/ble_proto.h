@@ -25,6 +25,9 @@
 extern "C" {
 #endif
 
+/* Uppercase colon-separated MAC, including the terminating NUL. */
+void espos_ble_format_mac(const uint8_t address[6], char out[ESPOS_BLE_ADDR_LEN]);
+
 /* Hex helpers. Both NUL-terminate and need 2*len+1 bytes of output. */
 void espos_ble_hex_encode_upper(const uint8_t *data, size_t len, char *out);
 void espos_ble_hex_encode_lower(const uint8_t *data, size_t len, char *out);
