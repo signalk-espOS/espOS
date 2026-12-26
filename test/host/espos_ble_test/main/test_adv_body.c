@@ -240,3 +240,21 @@ TEST_CASE("a full batch streams in pieces and stops at the first failed write", 
     TEST_ASSERT_EQUAL_UINT(2, check.calls);
     free(want);
 }
+
+TEST_CASE("a stream ending exactly on a chunk boundary emits no empty tail", "[adv_body]")
+{
+    /* The three bodies differ by one name byte on either side of 256. */
+    const char *names[] = { "ab", "abc", "abcd" };
+    for (size_t i = 0; i < 3; i++) {
+        espos_ble_adv_t a = adv("AA:BB:CC:DD:EE:FF", -80, names[i], 34);
+        espos_ble_adv_batch_t batch = { .gateway_mac = GW_MAC, .hostname = GW_HOST, .ads = &a, .n = 1 };
+        char *want = reference(GW_HOST, 0, 0, &a, 1);
+        stream_check_t check = { .want = want, .remaining = strlen(want) };
+        TEST_ASSERT_EQUAL_UINT(255 + i, check.remaining);
+        TEST_ASSERT_EQUAL_UINT(check.remaining, espos_ble_adv_body(NULL, 0, &batch));
+        TEST_ASSERT_EQUAL(ESP_OK, espos_ble_adv_stream(&batch, compare_chunk, &check));
+        TEST_ASSERT_EQUAL_UINT(0, check.remaining);
+        TEST_ASSERT_EQUAL_UINT(i == 2 ? 2 : 1, check.calls);
+        free(want);
+    }
+}
