@@ -9,7 +9,7 @@
 
 #include "sdkconfig.h"
 
-#if defined(CONFIG_BT_BLUEDROID_ENABLED)
+#if defined(CONFIG_BT_BLUEDROID_ENABLED) || defined(CONFIG_ESPOS_BLE_NIMBLE)
 
 #include "cJSON.h"
 #include "esp_log.h"
@@ -101,4 +101,4 @@ esp_err_t espos_ble_register_api(void)
     return espos_httpd_sse_on_connect(sse_hello, NULL);
 }
 
-#endif /* CONFIG_BT_BLUEDROID_ENABLED */
+#endif /* BLE backend */
