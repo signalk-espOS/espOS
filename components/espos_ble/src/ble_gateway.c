@@ -235,22 +235,6 @@ static uint32_t free_heap_bytes(void)
 /* HTTP POST of pending advertisements                                */
 /* ---------------------------------------------------------------- */
 
-/* One allocation of the exact size, measured first. This runs about once a
- * second, and the cJSON tree it replaces peaked at several times the body:
- * about 9 KiB in 120 allocations for 10 advertisements, 34 KiB for a full
- * default batch of 40, against 1.3 and 5 KiB now (see espos_ble_adv_body()). */
-static char *build_adv_body(const espos_ble_adv_t *ads, size_t n)
-{
-    const char *mac = espos_ble_mac();
-    uint32_t uptime_s = (uint32_t)(esp_timer_get_time() / 1000000);
-    uint32_t heap = free_heap_bytes();
-    size_t len = espos_ble_adv_body(NULL, 0, mac, g.hostname, uptime_s, heap, ads, n);
-    char *out = malloc(len + 1);
-    if (!out) return NULL;
-    espos_ble_adv_body(out, len + 1, mac, g.hostname, uptime_s, heap, ads, n);
-    return out;
-}
-
 /* Scratch for one POST and for the control socket's upgrade headers. Not on
  * the stack: the batch alone is POST_BATCH_MAX * sizeof(espos_ble_adv_t)
  * (~5 KB, ~13 KB with BLE 5 payloads), which overflows the gateway task's stack the first time a POST
@@ -266,8 +250,8 @@ static struct {
 } *s_scratch;
 
 /* Forwards up to one batch. Returns false when there was something to send
- * and it did not go out: no server, no memory for the body, or the server
- * failed the POST. espos_ble_post_done() then holds off for the interval. */
+ * and it did not go out: no server, a transport error, or a failed POST.
+ * espos_ble_post_done() then holds off for the interval. */
 static bool post_pending(void)
 {
     /* Checked here, not left to the helper: a drained batch with nowhere to
@@ -283,8 +267,19 @@ static bool post_pending(void)
     }
     if (!n) return true;
 
-    char *body = build_adv_body(batch, n);
-    if (!body) return false;
+    espos_ble_adv_batch_t snapshot = {
+        .gateway_mac = espos_ble_mac(),
+        .hostname = g.hostname,
+        .uptime_s = (uint32_t)(esp_timer_get_time() / 1000000),
+        .free_heap = free_heap_bytes(),
+        .ads = batch,
+        .n = n,
+    };
+    const espos_sk_http_stream_t stream = {
+        .length = espos_ble_adv_body(NULL, 0, &snapshot),
+        .emit = espos_ble_adv_stream,
+        .arg = &snapshot,
+    };
 
     /* espos_sk owns the client: scheme from the server's tls flag, the token
      * as a Bearer header (no header at all when it is empty - correct when
@@ -293,8 +288,7 @@ static bool post_pending(void)
      * request of our own. The reply body is a status line at most. */
     espos_sk_http_opts_t opts = { .timeout_ms = 3000, .max_body = 512 };
     espos_sk_http_resp_t r;
-    esp_err_t err = espos_sk_http_post(ADV_PATH, body, &opts, &r);
-    free(body);
+    esp_err_t err = espos_sk_http_post_stream(ADV_PATH, &stream, &opts, &r);
 
     bool ok = err == ESP_OK && r.status == 200;
     if (ok) {
