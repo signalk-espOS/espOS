@@ -171,6 +171,15 @@ parameters), but it cannot share a firmware with `espos_ble` in any case: see
 
 **Native Bluedroid** (ESP32, C3, S3, C6): the chip's own radio.
 
+**Experimental NimBLE on classic ESP32.** Select NimBLE in ESP-IDF, enable
+the central and observer roles, the GATT client and connections while scanning,
+then enable `CONFIG_ESPOS_BLE_NIMBLE`. Set both `CONFIG_BT_NIMBLE_MAX_CONNECTIONS`
+and `CONFIG_BTDM_CTRL_BLE_MAX_CONN` to at least `CONFIG_ESPOS_BLE_GATTC_MAX_CONN`.
+Bluedroid remains the default. This backend reports legacy advertisements and
+scan responses separately. Passive scanning and HTTP forwarding have been
+tested on an ESP32-WROOM. Active scanning and live GATT sessions still need
+validation.
+
 **BLE 5 extended scanning where the build has BLE 5.0.** Bluedroid builds
 either the BLE 4.2 legacy scanner or the BLE 5.0 extended one, never both
 (IDF refuses `BT_BLE_42_FEATURES_SUPPORTED` and `BT_BLE_50_FEATURES_SUPPORTED`

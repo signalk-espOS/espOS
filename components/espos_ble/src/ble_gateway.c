@@ -23,12 +23,11 @@
 
 #include "sdkconfig.h"
 
-#if defined(CONFIG_BT_BLUEDROID_ENABLED)
+#if defined(CONFIG_BT_BLUEDROID_ENABLED) || defined(CONFIG_ESPOS_BLE_NIMBLE)
 
 #include <stdatomic.h>
 #include <string.h>
 
-#include "ble_gattc.h"
 #include "ble_proto.h"
 #include "ble_types.h"
 #include "cJSON.h"
@@ -103,7 +102,7 @@ typedef struct {
     size_t notify_count;
 } session_t;
 
-#define MAX_SESSIONS ESPOS_BLE_GATTC_MAX_CONN
+#define MAX_SESSIONS CONFIG_ESPOS_BLE_GATTC_MAX_CONN
 
 static struct {
     bool running;
@@ -1835,4 +1834,4 @@ esp_err_t espos_ble_gatt_queue_stats(uint32_t *dropped, size_t *pending)
     return ESP_OK;
 }
 
-#endif /* CONFIG_BT_BLUEDROID_ENABLED */
+#endif /* BLE backend */

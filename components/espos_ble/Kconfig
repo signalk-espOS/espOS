@@ -1,5 +1,16 @@
 menu "espOS BLE gateway"
 
+    config ESPOS_BLE_NIMBLE
+        bool "Use NimBLE on classic ESP32"
+        depends on IDF_TARGET_ESP32 && BT_NIMBLE_ENABLED
+        depends on BT_NIMBLE_ROLE_CENTRAL && BT_NIMBLE_ROLE_OBSERVER && BT_NIMBLE_GATT_CLIENT
+        depends on BT_NIMBLE_HOST_ALLOW_CONNECT_WITH_SCAN
+        help
+            Experimental native BLE backend for the ESP32. Enable the
+            central and observer roles, the GATT client and connections
+            while scanning. The controller and NimBLE connection limits
+            must cover ESPOS_BLE_GATTC_MAX_CONN.
+
     config ESPOS_BLE_ADV_DATA_MAX
         int "Largest advertisement payload forwarded (bytes)"
         range 62 251
