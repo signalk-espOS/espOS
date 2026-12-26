@@ -93,7 +93,7 @@ void espos_sk_http_poll(const espos_sk_server_t *srv, const char *href, espos_sk
 void espos_sk_http_verify(const espos_sk_server_t *srv, const char *token, espos_sk_http_result_t *out);
 
 /* The shared HTTP core (sk_http.c): one esp_http_client per call, perform()
- * only -- see espos_sk_http.h for why. srv, path and bearer are the caller's:
+ * for the response -- see espos_sk_http.h for why. srv, path and bearer are the caller's:
  * the token machine and the stream task pass what they were handed, the
  * public API (sk_http_api.c) snapshots the selected server and the current
  * token. timeout_ms and max_body must be set. Returns ESP_OK when a status
@@ -109,7 +109,8 @@ typedef struct {
     const espos_sk_server_t *srv;
     espos_sk_http_method_t method;
     const char *path;        /* absolute: "/signalk/..." */
-    const char *json_body;   /* NULL = no body */
+    const char *json_body;   /* NULL for a stream or no body */
+    const espos_sk_http_stream_t *stream; /* POST only, mutually exclusive with json_body */
     const char *bearer;      /* NULL or "" = no Authorization header */
     const char *accept;      /* NULL = application/json, "" = none */
     uint32_t timeout_ms;

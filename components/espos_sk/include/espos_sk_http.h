@@ -20,8 +20,9 @@
  *      same two pointers and hits the same assert mid-batch.
  *
  * Contract (every function below):
- *   - a fresh esp_http_client per call and esp_http_client_perform() only;
- *     never open/fetch_headers/read, never a reused handle;
+ *   - a fresh esp_http_client per call and esp_http_client_perform() for
+ *     every response. A streaming POST opens and writes the request first;
+ *     never fetch_headers/read, never a reused handle;
  *   - the body is collected in HTTP_EVENT_ON_DATA and bounded by max_body:
  *     beyond it `truncated` is set and the rest is discarded -- never parse
  *     a truncated body, treat it as "the reply was too big";
@@ -121,6 +122,21 @@ esp_err_t espos_sk_http_get(const char *path, const espos_sk_http_opts_t *o, esp
 esp_err_t espos_sk_http_put(const char *path, const char *json, const espos_sk_http_opts_t *o, espos_sk_http_resp_t *r);
 esp_err_t espos_sk_http_post(const char *path, const char *json, const espos_sk_http_opts_t *o, espos_sk_http_resp_t *r);
 esp_err_t espos_sk_http_delete(const char *path, const espos_sk_http_opts_t *o, espos_sk_http_resp_t *r);
+/** A synchronous JSON producer. Each write consumes the bytes before it
+ * returns. Stop on the first error and return it to the caller. */
+typedef esp_err_t (*espos_sk_http_write_fn)(void *ctx, const char *data, size_t len);
+typedef struct {
+    size_t length; /* exact byte count, excluding any terminating NUL */
+    esp_err_t (*emit)(void *arg, espos_sk_http_write_fn write, void *ctx);
+    void *arg;
+} espos_sk_http_stream_t;
+
+/** Like espos_sk_http_post(), but send a JSON body in pieces with a known
+ * Content-Length. The producer runs once on the caller's task, with the
+ * request slots held. Do not start another HTTP request from it. Length
+ * mismatches fail with ESP_ERR_INVALID_SIZE and abort the connection. */
+esp_err_t espos_sk_http_post_stream(const char *path, const espos_sk_http_stream_t *stream,
+                                    const espos_sk_http_opts_t *o, espos_sk_http_resp_t *r);
 /** Frees the body and zeroes the struct; safe on a zeroed or failed reply. */
 void espos_sk_http_resp_free(espos_sk_http_resp_t *r);
 

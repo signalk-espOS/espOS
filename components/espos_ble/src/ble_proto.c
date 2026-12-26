@@ -39,16 +39,31 @@ void espos_ble_hex_encode_lower(const uint8_t *data, size_t len, char *out)
     hex_encode(data, len, out, kHexLower);
 }
 
-/* A bounded writer that keeps counting past the end, so one routine both
- * sizes and fills the buffer (snprintf's contract). */
+/* Counting, a bounded string and a stream all use the same encoder. */
 typedef struct {
     char *out;
     size_t cap, len;
+    esp_err_t (*write)(void *, const char *, size_t);
+    void *ctx;
+    size_t used;
+    esp_err_t err;
 } body_writer_t;
+
+static void bw_flush(body_writer_t *w)
+{
+    if (w->used && w->err == ESP_OK) {
+        w->err = w->write(w->ctx, w->out, w->used);
+        w->used = 0;
+    }
+}
 
 static void bw_char(body_writer_t *w, char c)
 {
-    if (w->len + 1 < w->cap) {
+    if (w->write) {
+        if (w->err != ESP_OK) return;
+        w->out[w->used++] = c;
+        if (w->used == w->cap) bw_flush(w);
+    } else if (w->len + 1 < w->cap) {
         w->out[w->len] = c;
     }
     w->len++;
@@ -96,48 +111,62 @@ static void bw_long(body_writer_t *w, long v)
     bw_raw(w, num);
 }
 
-size_t espos_ble_adv_body(char *out, size_t cap, const char *gateway_mac, const char *hostname, uint32_t uptime_s,
-                          uint32_t free_heap, const espos_ble_adv_t *ads, size_t n)
+static void write_body(body_writer_t *w, const espos_ble_adv_batch_t *batch)
 {
-    body_writer_t w = { .out = out, .cap = out ? cap : 0 };
-    bw_raw(&w, "{\"gateway_id\":");
-    bw_string(&w, gateway_mac);
-    bw_raw(&w, ",\"mac\":");
-    bw_string(&w, gateway_mac);
-    if (hostname && hostname[0]) {
-        bw_raw(&w, ",\"hostname\":");
-        bw_string(&w, hostname);
+    bw_raw(w, "{\"gateway_id\":");
+    bw_string(w, batch->gateway_mac);
+    bw_raw(w, ",\"mac\":");
+    bw_string(w, batch->gateway_mac);
+    if (batch->hostname && batch->hostname[0]) {
+        bw_raw(w, ",\"hostname\":");
+        bw_string(w, batch->hostname);
     }
-    bw_raw(&w, ",\"uptime\":");
-    bw_long(&w, (long)uptime_s);
-    bw_raw(&w, ",\"free_heap\":");
-    bw_long(&w, (long)free_heap);
-    bw_raw(&w, ",\"devices\":[");
-    for (size_t i = 0; i < n; i++) {
-        const espos_ble_adv_t *a = &ads[i];
-        bw_raw(&w, i ? ",{\"mac\":" : "{\"mac\":");
-        bw_string(&w, a->address);
-        bw_raw(&w, ",\"rssi\":");
-        bw_long(&w, a->rssi);
+    bw_raw(w, ",\"uptime\":");
+    bw_long(w, (long)batch->uptime_s);
+    bw_raw(w, ",\"free_heap\":");
+    bw_long(w, (long)batch->free_heap);
+    bw_raw(w, ",\"devices\":[");
+    for (size_t i = 0; i < batch->n && w->err == ESP_OK; i++) {
+        const espos_ble_adv_t *a = &batch->ads[i];
+        bw_raw(w, i ? ",{\"mac\":" : "{\"mac\":");
+        bw_string(w, a->address);
+        bw_raw(w, ",\"rssi\":");
+        bw_long(w, a->rssi);
         if (a->name[0]) {
-            bw_raw(&w, ",\"name\":");
-            bw_string(&w, a->name);
+            bw_raw(w, ",\"name\":");
+            bw_string(w, a->name);
         }
         if (a->adv_data_len) {
-            bw_raw(&w, ",\"adv_data\":\"");
+            bw_raw(w, ",\"adv_data\":\"");
             for (size_t k = 0; k < a->adv_data_len; k++) {
-                bw_char(&w, kHexUpper[a->adv_data[k] >> 4]);
-                bw_char(&w, kHexUpper[a->adv_data[k] & 0x0f]);
+                bw_char(w, kHexUpper[a->adv_data[k] >> 4]);
+                bw_char(w, kHexUpper[a->adv_data[k] & 0x0f]);
             }
-            bw_char(&w, '"');
+            bw_char(w, '"');
         }
-        bw_char(&w, '}');
+        bw_char(w, '}');
     }
-    bw_raw(&w, "]}");
+    bw_raw(w, "]}");
+}
+
+size_t espos_ble_adv_body(char *out, size_t cap, const espos_ble_adv_batch_t *batch)
+{
+    body_writer_t w = { .out = out, .cap = out ? cap : 0 };
+    write_body(&w, batch);
     if (w.cap) {
         w.out[w.len < w.cap ? w.len : w.cap - 1] = '\0';
     }
     return w.len;
+}
+
+esp_err_t espos_ble_adv_stream(void *arg, esp_err_t (*write)(void *, const char *, size_t), void *ctx)
+{
+    if (!arg || !write) return ESP_ERR_INVALID_ARG;
+    char chunk[256];
+    body_writer_t w = { .out = chunk, .cap = sizeof(chunk), .write = write, .ctx = ctx };
+    write_body(&w, arg);
+    bw_flush(&w);
+    return w.err;
 }
 
 static int hex_val(char c)

@@ -45,11 +45,19 @@ static char *reference(const char *host, uint32_t uptime_s, uint32_t free_heap, 
 
 static char *build_as(const char *host, uint32_t uptime_s, uint32_t free_heap, const espos_ble_adv_t *ads, size_t n)
 {
-    size_t len = espos_ble_adv_body(NULL, 0, GW_MAC, host, uptime_s, free_heap, ads, n);
+    const espos_ble_adv_batch_t batch = {
+        .gateway_mac = GW_MAC,
+        .hostname = host,
+        .uptime_s = uptime_s,
+        .free_heap = free_heap,
+        .ads = ads,
+        .n = n,
+    };
+    size_t len = espos_ble_adv_body(NULL, 0, &batch);
     char *out = malloc(len + 1);
     TEST_ASSERT_NOT_NULL(out);
     memset(out, 0x5a, len + 1);
-    TEST_ASSERT_EQUAL_UINT(len, espos_ble_adv_body(out, len + 1, GW_MAC, host, uptime_s, free_heap, ads, n));
+    TEST_ASSERT_EQUAL_UINT(len, espos_ble_adv_body(out, len + 1, &batch));
     TEST_ASSERT_EQUAL_CHAR('\0', out[len]);
     return out;
 }
@@ -59,12 +67,42 @@ static char *build(uint32_t uptime_s, uint32_t free_heap, const espos_ble_adv_t 
     return build_as(GW_HOST, uptime_s, free_heap, ads, n);
 }
 
+typedef struct {
+    const char *want;
+    size_t remaining, calls, fail_on;
+} stream_check_t;
+
+static esp_err_t compare_chunk(void *ctx, const char *data, size_t len)
+{
+    stream_check_t *check = ctx;
+    check->calls++;
+    if (check->calls == check->fail_on) return ESP_FAIL;
+    TEST_ASSERT_GREATER_THAN_UINT(0, len);
+    TEST_ASSERT_LESS_OR_EQUAL_UINT(256, len);
+    TEST_ASSERT_LESS_OR_EQUAL_UINT(check->remaining, len);
+    TEST_ASSERT_EQUAL_MEMORY(check->want, data, len);
+    check->want += len;
+    check->remaining -= len;
+    return ESP_OK;
+}
+
 static void assert_same_as(const char *host, uint32_t uptime_s, uint32_t free_heap, const espos_ble_adv_t *ads,
                            size_t n)
 {
     char *want = reference(host, uptime_s, free_heap, ads, n);
     char *got = build_as(host, uptime_s, free_heap, ads, n);
     TEST_ASSERT_EQUAL_STRING(want, got);
+    espos_ble_adv_batch_t batch = {
+        .gateway_mac = GW_MAC,
+        .hostname = host,
+        .uptime_s = uptime_s,
+        .free_heap = free_heap,
+        .ads = ads,
+        .n = n,
+    };
+    stream_check_t check = { .want = want, .remaining = strlen(want) };
+    TEST_ASSERT_EQUAL(ESP_OK, espos_ble_adv_stream(&batch, compare_chunk, &check));
+    TEST_ASSERT_EQUAL_UINT(0, check.remaining);
     free(want);
     free(got);
 }
@@ -142,19 +180,27 @@ TEST_CASE("a short buffer gets a terminated prefix and the full length", "[adv_b
         adv("AA:BB:CC:DD:EE:30", -50, "a\"b", 5),
         adv("AA:BB:CC:DD:EE:31", -51, NULL, 5),
     };
+    const espos_ble_adv_batch_t batch = {
+        .gateway_mac = GW_MAC,
+        .hostname = GW_HOST,
+        .uptime_s = 7,
+        .free_heap = 8,
+        .ads = ads,
+        .n = 2,
+    };
     char *full = build(7, 8, ads, 2);
     size_t len = strlen(full);
     char buf[64];
     for (size_t cap = 1; cap < sizeof(buf); cap++) {
         memset(buf, 0x5a, sizeof(buf));
-        TEST_ASSERT_EQUAL_UINT(len, espos_ble_adv_body(buf, cap, GW_MAC, GW_HOST, 7, 8, ads, 2));
+        TEST_ASSERT_EQUAL_UINT(len, espos_ble_adv_body(buf, cap, &batch));
         TEST_ASSERT_EQUAL_UINT(cap - 1, strlen(buf));
         if (cap > 1) TEST_ASSERT_EQUAL_MEMORY(full, buf, cap - 1);
         TEST_ASSERT_EQUAL_CHAR(0x5a, buf[cap]); /* nothing written past cap */
     }
     /* cap 0 writes nothing, even with a buffer */
     buf[0] = 0x5a;
-    TEST_ASSERT_EQUAL_UINT(len, espos_ble_adv_body(buf, 0, GW_MAC, GW_HOST, 7, 8, ads, 2));
+    TEST_ASSERT_EQUAL_UINT(len, espos_ble_adv_body(buf, 0, &batch));
     TEST_ASSERT_EQUAL_CHAR(0x5a, buf[0]);
     free(full);
 }
@@ -174,4 +220,41 @@ TEST_CASE("the default hostname and a 32-character one match cJSON", "[adv_body]
     espos_ble_adv_t a = adv("AA:BB:CC:DD:EE:41", -70, NULL, 2);
     assert_same_as("espos-1a2b", 5, 6, &a, 1);
     assert_same_as("abcdefghijklmnopqrstuvwxyz-01234", 5, 6, &a, 1);
+}
+
+TEST_CASE("a full batch streams in pieces and stops at the first failed write", "[adv_body]")
+{
+    espos_ble_adv_t ads[40];
+    for (size_t i = 0; i < 40; i++) {
+        ads[i] = adv("AA:BB:CC:DD:EE:FF", -80, "a\\\"b", ESPOS_BLE_ADV_DATA_MAX);
+    }
+    espos_ble_adv_batch_t batch = { .gateway_mac = GW_MAC, .hostname = GW_HOST, .ads = ads, .n = 40 };
+    char *want = build(0, 0, ads, 40);
+    stream_check_t check = { .want = want, .remaining = strlen(want) };
+    TEST_ASSERT_EQUAL_UINT(check.remaining, espos_ble_adv_body(NULL, 0, &batch));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_ble_adv_stream(&batch, compare_chunk, &check));
+    TEST_ASSERT_EQUAL_UINT(0, check.remaining);
+    TEST_ASSERT_GREATER_THAN_UINT(1, check.calls);
+    check = (stream_check_t) { .want = want, .remaining = strlen(want), .fail_on = 2 };
+    TEST_ASSERT_EQUAL(ESP_FAIL, espos_ble_adv_stream(&batch, compare_chunk, &check));
+    TEST_ASSERT_EQUAL_UINT(2, check.calls);
+    free(want);
+}
+
+TEST_CASE("a stream ending exactly on a chunk boundary emits no empty tail", "[adv_body]")
+{
+    /* The three bodies differ by one name byte on either side of 256. */
+    const char *names[] = { "ab", "abc", "abcd" };
+    for (size_t i = 0; i < 3; i++) {
+        espos_ble_adv_t a = adv("AA:BB:CC:DD:EE:FF", -80, names[i], 34);
+        espos_ble_adv_batch_t batch = { .gateway_mac = GW_MAC, .hostname = GW_HOST, .ads = &a, .n = 1 };
+        char *want = reference(GW_HOST, 0, 0, &a, 1);
+        stream_check_t check = { .want = want, .remaining = strlen(want) };
+        TEST_ASSERT_EQUAL_UINT(255 + i, check.remaining);
+        TEST_ASSERT_EQUAL_UINT(check.remaining, espos_ble_adv_body(NULL, 0, &batch));
+        TEST_ASSERT_EQUAL(ESP_OK, espos_ble_adv_stream(&batch, compare_chunk, &check));
+        TEST_ASSERT_EQUAL_UINT(0, check.remaining);
+        TEST_ASSERT_EQUAL_UINT(i == 2 ? 2 : 1, check.calls);
+        free(want);
+    }
 }

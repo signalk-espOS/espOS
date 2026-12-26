@@ -38,6 +38,7 @@
 
 #include "espos_net.h"
 #include "espos_sk_http.h"
+#include "sk_http_stream.h"
 #include "espos_sk_priv.h"
 #if CONFIG_ESPOS_SK_TLS
 #include "mbedtls/ssl.h" /* MBEDTLS_ERR_SSL_ALLOC_FAILED */
@@ -237,6 +238,20 @@ static void set_local(espos_sk_http_resp_t *r, const char *why)
     snprintf(r->local_reason, sizeof(r->local_reason), "%s", why);
 }
 
+static esp_err_t write_chunk(void *ctx, const char *data, size_t len)
+{
+    /* The blocking client handles partial writes internally. A short return
+     * is a failed request, never a reason to resend the same bytes. */
+    return esp_http_client_write(ctx, data, (int)len) == (int)len ? ESP_OK : ESP_ERR_HTTP_WRITE_DATA;
+}
+
+static esp_err_t send_stream(esp_http_client_handle_t c, const espos_sk_http_stream_t *stream)
+{
+    esp_err_t err = esp_http_client_open(c, (int)stream->length);
+    if (err != ESP_OK) return err;
+    return espos_sk_http_stream_emit(stream, write_chunk, c);
+}
+
 esp_err_t espos_sk_http_perform(const espos_sk_http_req_t *rq, espos_sk_http_resp_t *r)
 {
     memset(r, 0, sizeof(*r));
@@ -304,8 +319,8 @@ esp_err_t espos_sk_http_perform(const espos_sk_http_req_t *rq, espos_sk_http_res
     };
 #if CONFIG_ESPOS_SK_TLS
     /* One handshake at a time, device-wide, with a pre-flight memory check.
-     * Held across perform() because that is where the handshake happens; the
-     * body read after it is short and this is not a hot path. */
+     * Held across the whole request. For streaming POSTs the handshake
+     * happens in open(), otherwise in perform(). */
     if (rq->srv->tls) {
         uint32_t hs_wait = CONFIG_ESPOS_SK_TLS_HANDSHAKE_TIMEOUT_MS;
         bool expired = false;
@@ -384,19 +399,28 @@ esp_err_t espos_sk_http_perform(const espos_sk_http_req_t *rq, espos_sk_http_res
     } else {
         const char *accept = rq->accept ? rq->accept : "application/json";
         if (accept[0]) {
-            esp_http_client_set_header(c, "Accept", accept);
+            err = esp_http_client_set_header(c, "Accept", accept);
         }
-        if (rq->json_body) {
-            esp_http_client_set_header(c, "Content-Type", "application/json");
-            esp_http_client_set_post_field(c, rq->json_body, (int)strlen(rq->json_body));
+        if (err == ESP_OK && (rq->json_body || rq->stream)) {
+            err = esp_http_client_set_header(c, "Content-Type", "application/json");
+        }
+        if (err == ESP_OK && rq->json_body) {
+            err = esp_http_client_set_post_field(c, rq->json_body, (int)strlen(rq->json_body));
         }
         char auth[ESPOS_SK_TOKEN_CAP + 8];
-        if (rq->bearer && rq->bearer[0]) {
+        if (err == ESP_OK && rq->bearer && rq->bearer[0]) {
             snprintf(auth, sizeof(auth), "Bearer %s", rq->bearer);
-            esp_http_client_set_header(c, "Authorization", auth);
+            err = esp_http_client_set_header(c, "Authorization", auth);
         }
-        err = esp_http_client_perform(c);
-        status = esp_http_client_get_status_code(c);
+        if (err == ESP_OK && rq->stream) err = send_stream(c, rq->stream);
+        if (err == ESP_OK) {
+            /* IDF 6.1.1: open() leaves the client at REQ_COMPLETE_HEADER.
+             * With no post_field, perform() skips the body and handles the
+             * reply with its header cache disabled, just as on a normal POST.
+             * Keep this path on a fresh handle, including on failure. */
+            err = esp_http_client_perform(c);
+            status = esp_http_client_get_status_code(c);
+        }
         if (err != ESP_OK && status == 0) {
             /* esp_http_client says ESP_ERR_HTTP_CONNECT for every connection
              * that did not come up. The transport's last error tells a full

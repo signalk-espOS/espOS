@@ -7,6 +7,7 @@
  * and turn a 401/403 into a report to the token machine. Nothing here
  * touches esp_http_client directly -- that is the point of the file.
  */
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,8 +24,8 @@ static const char *TAG = "espos_sk";
 #define DEFAULT_TIMEOUT_MS 6000
 #define DEFAULT_MAX_BODY   16384
 
-static esp_err_t request(espos_sk_http_method_t method, const char *path, const char *json, const espos_sk_http_opts_t *o,
-                         espos_sk_http_resp_t *r)
+static esp_err_t request(espos_sk_http_method_t method, const char *path, const char *json,
+                         const espos_sk_http_stream_t *stream, const espos_sk_http_opts_t *o, espos_sk_http_resp_t *r)
 {
     if (!r) {
         return ESP_ERR_INVALID_ARG;
@@ -59,6 +60,7 @@ static esp_err_t request(espos_sk_http_method_t method, const char *path, const 
         .method = method,
         .path = path,
         .json_body = json,
+        .stream = stream,
         .bearer = token,
         .accept = opts.accept,
         .timeout_ms = opts.timeout_ms ? opts.timeout_ms : DEFAULT_TIMEOUT_MS,
@@ -88,22 +90,34 @@ static esp_err_t request(espos_sk_http_method_t method, const char *path, const 
 
 esp_err_t espos_sk_http_get(const char *path, const espos_sk_http_opts_t *o, espos_sk_http_resp_t *r)
 {
-    return request(ESPOS_SK_HTTP_GET, path, NULL, o, r);
+    return request(ESPOS_SK_HTTP_GET, path, NULL, NULL, o, r);
 }
 
 esp_err_t espos_sk_http_put(const char *path, const char *json, const espos_sk_http_opts_t *o, espos_sk_http_resp_t *r)
 {
-    return request(ESPOS_SK_HTTP_PUT, path, json, o, r);
+    return request(ESPOS_SK_HTTP_PUT, path, json, NULL, o, r);
 }
 
 esp_err_t espos_sk_http_post(const char *path, const char *json, const espos_sk_http_opts_t *o, espos_sk_http_resp_t *r)
 {
-    return request(ESPOS_SK_HTTP_POST, path, json, o, r);
+    return request(ESPOS_SK_HTTP_POST, path, json, NULL, o, r);
+}
+
+esp_err_t espos_sk_http_post_stream(const char *path, const espos_sk_http_stream_t *stream,
+                                    const espos_sk_http_opts_t *o, espos_sk_http_resp_t *r)
+{
+    if (!r) return ESP_ERR_INVALID_ARG;
+    if (!stream || !stream->emit || !stream->length || stream->length > INT_MAX) {
+        memset(r, 0, sizeof(*r));
+        r->err = !stream || !stream->emit ? ESP_ERR_INVALID_ARG : ESP_ERR_INVALID_SIZE;
+        return r->err;
+    }
+    return request(ESPOS_SK_HTTP_POST, path, NULL, stream, o, r);
 }
 
 esp_err_t espos_sk_http_delete(const char *path, const espos_sk_http_opts_t *o, espos_sk_http_resp_t *r)
 {
-    return request(ESPOS_SK_HTTP_DELETE, path, NULL, o, r);
+    return request(ESPOS_SK_HTTP_DELETE, path, NULL, NULL, o, r);
 }
 
 void espos_sk_http_resp_free(espos_sk_http_resp_t *r)

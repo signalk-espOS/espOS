@@ -726,7 +726,7 @@ espos_sk_ws_url("/signalk/v1/stream", url, sizeof(url)); /* ws(s)://… */
 
 Both crashes were reproduced on an ESP32-P4 against signalk-server, both are
 inside `esp_http_client`, and both are why the helper uses **a new client for
-every request and only `esp_http_client_perform()`**:
+every request and `esp_http_client_perform()` for every response**:
 
 1. `esp_http_client_open()`, then `fetch_headers()`, then `read()` leaves the
    client's `cache_data_in_fetch_hdr` flag set. When the body arrives in the
@@ -742,6 +742,18 @@ every request and only `esp_http_client_perform()`**:
 through the event handler, which is also where the size limit lives. The
 token machine has worked this way from the start; the metadata calls and the
 public API now share the same code.
+
+For a large JSON POST, `espos_sk_http_post_stream()` accepts the exact byte
+count and a producer that writes pieces synchronously. The same token,
+connection slots, TLS policy and response limit apply. A failed write or a
+length mismatch aborts the request. The connection is released after each POST.
+
+The streaming path uses `esp_http_client_open()` with the known length and
+`esp_http_client_write()` for the request only. With ESP-IDF 6.1.1 the client
+then sits at `HTTP_STATE_REQ_COMPLETE_HEADER`. With no post field set,
+`esp_http_client_perform()` skips sending a body and disables the header
+cache before receiving the reply. Recheck that state transition when changing
+IDF versions, including a small response arriving with the headers.
 
 ## TLS (https / wss) {#tls-https-wss}
 

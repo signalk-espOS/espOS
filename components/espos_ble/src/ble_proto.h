@@ -32,6 +32,16 @@ void espos_ble_hex_encode_lower(const uint8_t *data, size_t len, char *out);
  * a non-hex digit or odd length. */
 int espos_ble_hex_decode(const char *hex, uint8_t *out, size_t out_max);
 
+/* Snapshot the variable fields once so sizing and streaming agree even
+ * across a second boundary or a change in free heap. */
+typedef struct {
+    const char *gateway_mac;
+    const char *hostname;
+    uint32_t uptime_s, free_heap;
+    const espos_ble_adv_t *ads;
+    size_t n;
+} espos_ble_adv_batch_t;
+
 /* The body of POST /signalk/v2/api/ble/gateway/advertisements, written
  * straight into one buffer instead of through a cJSON tree:
  *
@@ -46,14 +56,16 @@ int espos_ble_hex_decode(const char *hex, uint8_t *out, size_t out_max);
  * is a payload. The bytes are those cJSON_PrintUnformatted() makes of the
  * same fields, escaping included: a name is raw advertisement bytes and may
  * hold quotes or control characters. The tree cost about 13 small
- * allocations (500 bytes) per advertisement plus a print buffer that
- * doubled its way to the size; this needs one allocation of the exact size.
+ * allocations (500 bytes) per advertisement plus a growing print buffer.
+ * The gateway uses the same encoder to count the bytes and stream them.
  *
  * Works like snprintf: returns the length of the whole document without the
  * NUL, writes at most `cap` bytes and NUL-terminates when cap > 0. Size the
  * buffer with out NULL and cap 0, then write. */
-size_t espos_ble_adv_body(char *out, size_t cap, const char *gateway_mac, const char *hostname, uint32_t uptime_s,
-                          uint32_t free_heap, const espos_ble_adv_t *ads, size_t n);
+size_t espos_ble_adv_body(char *out, size_t cap, const espos_ble_adv_batch_t *batch);
+
+/* Emit the batch in bounded pieces, stopping at the first write error. */
+esp_err_t espos_ble_adv_stream(void *arg, esp_err_t (*write)(void *, const char *, size_t), void *ctx);
 
 /* Reassembly of chained BLE 5 extended advertisements.
  *
