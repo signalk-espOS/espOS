@@ -68,7 +68,7 @@ typedef struct {
 size_t espos_ble_adv_body(char *out, size_t cap, const espos_ble_adv_batch_t *batch);
 
 /* Emit the batch in bounded pieces, stopping at the first write error. */
-esp_err_t espos_ble_adv_stream(void *arg, esp_err_t (*write)(void *, const char *, size_t), void *ctx);
+esp_err_t espos_ble_adv_stream(esp_err_t (*write)(const char *, size_t, void *), void *write_arg, void *arg);
 
 /* Reassembly of chained BLE 5 extended advertisements.
  *

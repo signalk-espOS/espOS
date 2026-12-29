@@ -8,9 +8,9 @@ typedef struct {
     size_t bytes, calls, fail_on;
 } sink_t;
 
-static esp_err_t write_bytes(void *ctx, const char *data, size_t len)
+static esp_err_t write_bytes(const char *data, size_t len, void *arg)
 {
-    sink_t *sink = ctx;
+    sink_t *sink = arg;
     TEST_ASSERT_NOT_NULL(data);
     sink->calls++;
     if (sink->calls == sink->fail_on) return ESP_FAIL;
@@ -18,13 +18,13 @@ static esp_err_t write_bytes(void *ctx, const char *data, size_t len)
     return ESP_OK;
 }
 
-static esp_err_t emit(void *arg, espos_sk_http_write_fn write, void *ctx)
+static esp_err_t emit(espos_sk_http_write_fn write, void *write_arg, void *arg)
 {
     (void)arg;
     /* Even a producer that ignores a failed write cannot send more. */
-    write(ctx, "ab", 2);
-    write(ctx, "cde", 3);
-    return write(ctx, "f", 1);
+    write("ab", 2, write_arg);
+    write("cde", 3, write_arg);
+    return write("f", 1, write_arg);
 }
 
 TEST_CASE("a streamed HTTP body must match its declared length", "[http_stream]")

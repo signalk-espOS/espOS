@@ -11,26 +11,26 @@
 typedef struct {
     size_t remaining;
     espos_sk_http_write_fn write;
-    void *ctx;
+    void *write_arg;
     esp_err_t err;
 } sk_http_stream_sink_t;
 
-static inline esp_err_t sk_http_stream_write(void *ctx, const char *data, size_t len)
+static inline esp_err_t sk_http_stream_write(const char *data, size_t len, void *arg)
 {
-    sk_http_stream_sink_t *sink = ctx;
+    sk_http_stream_sink_t *sink = arg;
     if (sink->err != ESP_OK || !len) return sink->err;
     if (!data) return sink->err = ESP_ERR_INVALID_ARG;
     if (len > sink->remaining) return sink->err = ESP_ERR_INVALID_SIZE;
-    sink->err = sink->write(sink->ctx, data, len);
+    sink->err = sink->write(data, len, sink->write_arg);
     if (sink->err == ESP_OK) sink->remaining -= len;
     return sink->err;
 }
 
 static inline esp_err_t espos_sk_http_stream_emit(const espos_sk_http_stream_t *stream,
-                                                  espos_sk_http_write_fn write, void *ctx)
+                                                  espos_sk_http_write_fn write, void *write_arg)
 {
-    sk_http_stream_sink_t sink = { .remaining = stream->length, .write = write, .ctx = ctx };
-    esp_err_t err = stream->emit(stream->arg, sk_http_stream_write, &sink);
+    sk_http_stream_sink_t sink = { .remaining = stream->length, .write = write, .write_arg = write_arg };
+    esp_err_t err = stream->emit(sk_http_stream_write, &sink, stream->arg);
     if (sink.err != ESP_OK) return sink.err;
     if (err != ESP_OK) return err;
     return sink.remaining ? ESP_ERR_INVALID_SIZE : ESP_OK;
