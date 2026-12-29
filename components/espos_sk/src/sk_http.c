@@ -238,11 +238,11 @@ static void set_local(espos_sk_http_resp_t *r, const char *why)
     snprintf(r->local_reason, sizeof(r->local_reason), "%s", why);
 }
 
-static esp_err_t write_chunk(void *ctx, const char *data, size_t len)
+static esp_err_t write_chunk(const char *data, size_t len, void *arg)
 {
     /* The blocking client handles partial writes internally. A short return
      * is a failed request, never a reason to resend the same bytes. */
-    return esp_http_client_write(ctx, data, (int)len) == (int)len ? ESP_OK : ESP_ERR_HTTP_WRITE_DATA;
+    return esp_http_client_write(arg, data, (int)len) == (int)len ? ESP_OK : ESP_ERR_HTTP_WRITE_DATA;
 }
 
 static esp_err_t send_stream(esp_http_client_handle_t c, const espos_sk_http_stream_t *stream)

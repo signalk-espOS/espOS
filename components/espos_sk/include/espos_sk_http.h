@@ -124,10 +124,10 @@ esp_err_t espos_sk_http_post(const char *path, const char *json, const espos_sk_
 esp_err_t espos_sk_http_delete(const char *path, const espos_sk_http_opts_t *o, espos_sk_http_resp_t *r);
 /** A synchronous JSON producer. Each write consumes the bytes before it
  * returns. Stop on the first error and return it to the caller. */
-typedef esp_err_t (*espos_sk_http_write_fn)(void *ctx, const char *data, size_t len);
+typedef esp_err_t (*espos_sk_http_write_fn)(const char *data, size_t len, void *arg);
 typedef struct {
     size_t length; /* exact byte count, excluding any terminating NUL */
-    esp_err_t (*emit)(void *arg, espos_sk_http_write_fn write, void *ctx);
+    esp_err_t (*emit)(espos_sk_http_write_fn write, void *write_arg, void *arg);
     void *arg;
 } espos_sk_http_stream_t;
 

@@ -77,9 +77,9 @@ typedef struct {
     size_t remaining, calls, fail_on;
 } stream_check_t;
 
-static esp_err_t compare_chunk(void *ctx, const char *data, size_t len)
+static esp_err_t compare_chunk(const char *data, size_t len, void *arg)
 {
-    stream_check_t *check = ctx;
+    stream_check_t *check = arg;
     check->calls++;
     if (check->calls == check->fail_on) return ESP_FAIL;
     TEST_ASSERT_GREATER_THAN_UINT(0, len);
@@ -106,7 +106,7 @@ static void assert_same_as(const char *host, uint32_t uptime_s, uint32_t free_he
         .n = n,
     };
     stream_check_t check = { .want = want, .remaining = strlen(want) };
-    TEST_ASSERT_EQUAL(ESP_OK, espos_ble_adv_stream(&batch, compare_chunk, &check));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_ble_adv_stream(compare_chunk, &check, &batch));
     TEST_ASSERT_EQUAL_UINT(0, check.remaining);
     free(want);
     free(got);
@@ -292,11 +292,11 @@ TEST_CASE("a full batch streams in pieces and stops at the first failed write", 
     char *want = build(0, 0, ads, 40);
     stream_check_t check = { .want = want, .remaining = strlen(want) };
     TEST_ASSERT_EQUAL_UINT(check.remaining, espos_ble_adv_body(NULL, 0, &batch));
-    TEST_ASSERT_EQUAL(ESP_OK, espos_ble_adv_stream(&batch, compare_chunk, &check));
+    TEST_ASSERT_EQUAL(ESP_OK, espos_ble_adv_stream(compare_chunk, &check, &batch));
     TEST_ASSERT_EQUAL_UINT(0, check.remaining);
     TEST_ASSERT_GREATER_THAN_UINT(1, check.calls);
     check = (stream_check_t) { .want = want, .remaining = strlen(want), .fail_on = 2 };
-    TEST_ASSERT_EQUAL(ESP_FAIL, espos_ble_adv_stream(&batch, compare_chunk, &check));
+    TEST_ASSERT_EQUAL(ESP_FAIL, espos_ble_adv_stream(compare_chunk, &check, &batch));
     TEST_ASSERT_EQUAL_UINT(2, check.calls);
     free(want);
 }
@@ -312,7 +312,7 @@ TEST_CASE("a stream ending exactly on a chunk boundary emits no empty tail", "[a
         stream_check_t check = { .want = want, .remaining = strlen(want) };
         TEST_ASSERT_EQUAL_UINT(255 + i, check.remaining);
         TEST_ASSERT_EQUAL_UINT(check.remaining, espos_ble_adv_body(NULL, 0, &batch));
-        TEST_ASSERT_EQUAL(ESP_OK, espos_ble_adv_stream(&batch, compare_chunk, &check));
+        TEST_ASSERT_EQUAL(ESP_OK, espos_ble_adv_stream(compare_chunk, &check, &batch));
         TEST_ASSERT_EQUAL_UINT(0, check.remaining);
         TEST_ASSERT_EQUAL_UINT(i == 2 ? 2 : 1, check.calls);
         free(want);

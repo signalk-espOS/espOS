@@ -49,8 +49,8 @@ void espos_ble_format_mac(const uint8_t address[6], char out[ESPOS_BLE_ADDR_LEN]
 typedef struct {
     char *out;
     size_t cap, len;
-    esp_err_t (*write)(void *, const char *, size_t);
-    void *ctx;
+    esp_err_t (*write)(const char *, size_t, void *);
+    void *write_arg;
     size_t used;
     esp_err_t err;
 } body_writer_t;
@@ -58,7 +58,7 @@ typedef struct {
 static void bw_flush(body_writer_t *w)
 {
     if (w->used && w->err == ESP_OK) {
-        w->err = w->write(w->ctx, w->out, w->used);
+        w->err = w->write(w->out, w->used, w->write_arg);
         w->used = 0;
     }
 }
@@ -206,11 +206,11 @@ size_t espos_ble_adv_body(char *out, size_t cap, const espos_ble_adv_batch_t *ba
     return w.len;
 }
 
-esp_err_t espos_ble_adv_stream(void *arg, esp_err_t (*write)(void *, const char *, size_t), void *ctx)
+esp_err_t espos_ble_adv_stream(esp_err_t (*write)(const char *, size_t, void *), void *write_arg, void *arg)
 {
     if (!arg || !write) return ESP_ERR_INVALID_ARG;
     char chunk[256];
-    body_writer_t w = { .out = chunk, .cap = sizeof(chunk), .write = write, .ctx = ctx };
+    body_writer_t w = { .out = chunk, .cap = sizeof(chunk), .write = write, .write_arg = write_arg };
     write_body(&w, arg);
     bw_flush(&w);
     return w.err;
