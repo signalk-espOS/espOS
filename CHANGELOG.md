@@ -15,6 +15,26 @@ pull request. The `[Unreleased]` block below was written by hand before the
 switch; its entries belong to the next feature release and are folded into
 that section when it is cut.
 
+## 0.46.0 (2026-12-30)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Added
+* feat(ble): send hostname in hello and POST by @dirkwa in https://github.com/signalk-espOS/espOS/pull/448
+* feat(ble): add an opt-in NimBLE backend for the classic ESP32 by @macjl in https://github.com/signalk-espOS/espOS/pull/451
+### Fixed
+* fix(n2k): retransmit CAN frames that lose arbitration or hit a bus error instead of dropping them by @humppafreak in https://github.com/signalk-espOS/espOS/pull/445
+* fix(sk): put context last in http stream callbacks by @dirkwa in https://github.com/signalk-espOS/espOS/pull/454
+### Changed
+* perf(ble): stream advertisement POSTs without a full JSON buffer by @macjl in https://github.com/signalk-espOS/espOS/pull/450
+* perf(ble): shrink buffered advertisements from 128 to 76 bytes on legacy scanners by @macjl in https://github.com/signalk-espOS/espOS/pull/449
+
+## New Contributors
+* @macjl made their first contribution in https://github.com/signalk-espOS/espOS/pull/450
+
+**Full Changelog**: https://github.com/signalk-espOS/espOS/compare/v0.45.1...v0.46.0
+
 ## 0.45.1 (2026-12-21)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
