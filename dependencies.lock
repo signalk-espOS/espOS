@@ -10,7 +10,7 @@ dependencies:
       type: service
     version: 1.7.19~2
   espressif/dl_fft:
-    component_hash: 9b7287ae3e8a23ec55b7ce325cdbf9f9c06243eacacbea77235220ca95f30ca0
+    component_hash: 3d61c4af15927cea37c6720ef4c12a6217569f6604cbd6f24bcaa6449c7a4acc
     dependencies:
     - name: idf
       require: private
@@ -18,7 +18,7 @@ dependencies:
     source:
       registry_url: https://components.espressif.com
       type: service
-    version: 0.8.1
+    version: 0.8.2
   espressif/esp-dl:
     component_hash: e83d021034c880f8f02164b62e2d43ee9118e429bca6e7e91611845d2e19149a
     dependencies:
@@ -169,7 +169,7 @@ dependencies:
     source:
       path: components/espos_audio
       type: local
-    version: 0.45.1
+    version: 0.46.0
   signalk-espos/espos_config:
     dependencies:
     - name: idf
@@ -178,11 +178,11 @@ dependencies:
       version: ==1.7.19~2
     - name: signalk-espos/espos_health
       override_path: ../espos_health
-      version: ^0.45.1
+      version: ^0.46.0
     source:
       path: components/espos_config
       type: local
-    version: 0.45.1
+    version: 0.46.0
   signalk-espos/espos_event:
     dependencies:
     - name: idf
@@ -190,18 +190,18 @@ dependencies:
     source:
       path: components/espos_event
       type: local
-    version: 0.45.1
+    version: 0.46.0
   signalk-espos/espos_flow:
     dependencies:
     - name: idf
       version: '>=6.1.0,<6.2.0'
     - name: signalk-espos/espos_formulas
       override_path: ../espos_formulas
-      version: ^0.45.1
+      version: ^0.46.0
     source:
       path: components/espos_flow
       type: local
-    version: 0.45.1
+    version: 0.46.0
   signalk-espos/espos_formulas:
     dependencies:
     - name: idf
@@ -209,7 +209,7 @@ dependencies:
     source:
       path: components/espos_formulas
       type: local
-    version: 0.45.1
+    version: 0.46.0
   signalk-espos/espos_health:
     dependencies:
     - name: idf
@@ -217,17 +217,17 @@ dependencies:
     source:
       path: components/espos_health
       type: local
-    version: 0.45.1
+    version: 0.46.0
   signalk-espos/espos_httpd:
     dependencies:
     - name: idf
       version: '>=6.1.0,<6.2.0'
     - name: signalk-espos/espos_config
       override_path: ../espos_config
-      version: ^0.45.1
+      version: ^0.46.0
     - name: signalk-espos/espos_log
       override_path: ../espos_log
-      version: ^0.45.1
+      version: ^0.46.0
     - name: espressif/cjson
       version: ==1.7.19~2
     - name: joltwallet/littlefs
@@ -236,14 +236,14 @@ dependencies:
       version: ==1.23.4
     - name: signalk-espos/espos_event
       override_path: ../espos_event
-      version: ^0.45.1
+      version: ^0.46.0
     - name: signalk-espos/espos_health
       override_path: ../espos_health
-      version: ^0.45.1
+      version: ^0.46.0
     source:
       path: components/espos_httpd
       type: local
-    version: 0.45.1
+    version: 0.46.0
   signalk-espos/espos_log:
     dependencies:
     - name: idf
@@ -251,20 +251,20 @@ dependencies:
     source:
       path: components/espos_log
       type: local
-    version: 0.45.1
+    version: 0.46.0
   signalk-espos/espos_net:
     dependencies:
     - name: idf
       version: '>=6.1.0,<6.2.0'
     - name: signalk-espos/espos_config
       override_path: ../espos_config
-      version: ^0.45.1
+      version: ^0.46.0
     - name: signalk-espos/espos_httpd
       override_path: ../espos_httpd
-      version: ^0.45.1
+      version: ^0.46.0
     - name: signalk-espos/espos_event
       override_path: ../espos_event
-      version: ^0.45.1
+      version: ^0.46.0
     - name: espressif/cjson
       version: ==1.7.19~2
     - name: espressif/mdns
@@ -274,96 +274,96 @@ dependencies:
     source:
       path: components/espos_net
       type: local
-    version: 0.45.1
+    version: 0.46.0
   signalk-espos/espos_sensors:
     dependencies:
     - name: idf
       version: '>=6.1.0,<6.2.0'
     - name: signalk-espos/espos_flow
       override_path: ../espos_flow
-      version: ^0.45.1
+      version: ^0.46.0
     source:
       path: components/espos_sensors
       type: local
-    version: 0.45.1
+    version: 0.46.0
   signalk-espos/espos_sk:
     dependencies:
     - name: idf
       version: '>=6.1.0,<6.2.0'
     - name: signalk-espos/espos_config
       override_path: ../espos_config
-      version: ^0.45.1
+      version: ^0.46.0
     - name: signalk-espos/espos_httpd
       override_path: ../espos_httpd
-      version: ^0.45.1
+      version: ^0.46.0
     - name: signalk-espos/espos_net
       override_path: ../espos_net
-      version: ^0.45.1
+      version: ^0.46.0
     - name: signalk-espos/espos_health
       override_path: ../espos_health
-      version: ^0.45.1
+      version: ^0.46.0
     - name: espressif/cjson
       version: ==1.7.19~2
     - name: signalk-espos/espos_time
       override_path: ../espos_time
-      version: ^0.45.1
+      version: ^0.46.0
     - name: signalk-espos/espos_event
       override_path: ../espos_event
-      version: ^0.45.1
+      version: ^0.46.0
     source:
       path: components/espos_sk
       type: local
-    version: 0.45.1
+    version: 0.46.0
   signalk-espos/espos_sk_flow:
     dependencies:
     - name: idf
       version: '>=6.1.0,<6.2.0'
     - name: signalk-espos/espos_flow
       override_path: ../espos_flow
-      version: ^0.45.1
+      version: ^0.46.0
     - name: signalk-espos/espos_health
       override_path: ../espos_health
-      version: ^0.45.1
+      version: ^0.46.0
     - name: signalk-espos/espos_net
       override_path: ../espos_net
-      version: ^0.45.1
+      version: ^0.46.0
     - name: signalk-espos/espos_sk
       override_path: ../espos_sk
-      version: ^0.45.1
+      version: ^0.46.0
     source:
       path: components/espos_sk_flow
       type: local
-    version: 0.45.1
+    version: 0.46.0
   signalk-espos/espos_time:
     dependencies:
     - name: idf
       version: '>=6.1.0,<6.2.0'
     - name: signalk-espos/espos_config
       override_path: ../espos_config
-      version: ^0.45.1
+      version: ^0.46.0
     - name: signalk-espos/espos_httpd
       override_path: ../espos_httpd
-      version: ^0.45.1
+      version: ^0.46.0
     - name: signalk-espos/espos_event
       override_path: ../espos_event
-      version: ^0.45.1
+      version: ^0.46.0
     source:
       path: components/espos_time
       type: local
-    version: 0.45.1
+    version: 0.46.0
   signalk-espos/espos_wifi:
     dependencies:
     - name: idf
       version: '>=6.1.0,<6.2.0'
     - name: signalk-espos/espos_config
       override_path: ../espos_config
-      version: ^0.45.1
+      version: ^0.46.0
     - name: signalk-espos/espos_httpd
       override_path: ../espos_httpd
-      version: ^0.45.1
+      version: ^0.46.0
     - name: signalk-espos/espos_net
       override_path: ../espos_net
-      version: ^0.45.1
+      version: ^0.46.0
     - name: espressif/cjson
       version: ==1.7.19~2
     - name: espressif/esp_hosted
@@ -376,14 +376,14 @@ dependencies:
       version: ==1.6.5
     - name: signalk-espos/espos_health
       override_path: ../espos_health
-      version: ^0.45.1
+      version: ^0.46.0
     - name: signalk-espos/espos_event
       override_path: ../espos_event
-      version: ^0.45.1
+      version: ^0.46.0
     source:
       path: components/espos_wifi
       type: local
-    version: 0.45.1
+    version: 0.46.0
 direct_dependencies:
 - espressif/cjson
 - espressif/esp-sr
@@ -408,6 +408,6 @@ direct_dependencies:
 - signalk-espos/espos_sk_flow
 - signalk-espos/espos_time
 - signalk-espos/espos_wifi
-manifest_hash: 00ed43834e2cdb8d7f24e824641a1b05e666a017b861351905a5ae385ae74b11
+manifest_hash: 2d4a14d7755d25d36cf5d3531326760029ae21d8c4ff8cba27f3c8077dddbbbc
 target: esp32s3
 version: 3.0.0
