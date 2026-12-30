@@ -20,7 +20,7 @@
 CONFIG_ESPOS_SK_RX_FRAME_MAX=65536
 
 # --- BLE (this project's reason for existing) --------------------------
-# Bluedroid, not NimBLE: the GATT client is Bluedroid-based. Targets with a
+# Bluedroid is the default backend for this example. Targets with a
 # native radio use their own controller; the P4 overrides this to route HCI
 # at the C6 co-processor (see sdkconfig.defaults.esp32p4).
 CONFIG_BT_ENABLED=y

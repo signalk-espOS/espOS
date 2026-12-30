@@ -23,12 +23,11 @@
 
 #include "sdkconfig.h"
 
-#if defined(CONFIG_BT_BLUEDROID_ENABLED)
+#if defined(CONFIG_BT_BLUEDROID_ENABLED) || defined(CONFIG_ESPOS_BLE_NIMBLE)
 
 #include <stdatomic.h>
 #include <string.h>
 
-#include "ble_gattc.h"
 #include "ble_proto.h"
 #include "ble_types.h"
 #include "cJSON.h"
@@ -103,7 +102,7 @@ typedef struct {
     size_t notify_count;
 } session_t;
 
-#define MAX_SESSIONS ESPOS_BLE_GATTC_MAX_CONN
+#define MAX_SESSIONS CONFIG_ESPOS_BLE_GATTC_MAX_CONN
 
 static struct {
     bool running;
@@ -743,8 +742,16 @@ static void handle_gatt_write(cJSON *doc)
         sess_unlock();
         return;
     }
-    espos_ble_gatt_write(s->conn_handle, uuid->valuestring, buf, (size_t)len,
-                         espos_ble_parse_write_mode(doc));
+    esp_err_t err = espos_ble_gatt_write(s->conn_handle, uuid->valuestring, buf, (size_t)len,
+                                         espos_ble_parse_write_mode(doc));
+    /* A write refused here gets no completion event, so the server hears it
+     * now or never. */
+    if (err != ESP_OK && err != ESP_ERR_NOT_FINISHED) {
+        char sid_copy[sizeof(s->session_id)];
+        snprintf(sid_copy, sizeof(sid_copy), "%s", s->session_id);
+        send_gatt_event("gatt_error", sid_copy, uuid->valuestring, NULL,
+                        err == ESP_ERR_INVALID_SIZE ? "write too long" : "write failed", -1);
+    }
     sess_unlock();
 }
 
@@ -1826,4 +1833,4 @@ esp_err_t espos_ble_gatt_queue_stats(uint32_t *dropped, size_t *pending)
     return ESP_OK;
 }
 
-#endif /* CONFIG_BT_BLUEDROID_ENABLED */
+#endif /* BLE backend */

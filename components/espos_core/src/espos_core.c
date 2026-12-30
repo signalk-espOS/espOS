@@ -50,10 +50,10 @@
 #if ESPOS_HAVE_OTA
 #include "espos_ota.h"
 #endif
-/* espos_ble compiles its gateway only with Bluedroid (ble_gateway.c); a
+/* espos_ble compiles its gateway only with a selected backend. A
  * project that links the component without the stack has no
  * espos_ble_start() to call, so "built" means both. */
-#if ESPOS_HAVE_BLE && defined(CONFIG_BT_BLUEDROID_ENABLED)
+#if ESPOS_HAVE_BLE && (defined(CONFIG_BT_BLUEDROID_ENABLED) || defined(CONFIG_ESPOS_BLE_NIMBLE))
 #define START_BLE 1
 #include "espos_ble.h"
 #else

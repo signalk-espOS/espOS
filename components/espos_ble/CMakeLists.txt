@@ -14,7 +14,9 @@ set(priv_reqs espressif__cjson espos_event espos_net)
 # esp_gattc_api.h. The sources are #if'd on the symbol instead, which costs a
 # few empty objects on a target built without Bluetooth.
 if(NOT target STREQUAL "linux")
-    list(APPEND srcs src/ble_backend.c src/ble_gattc.c src/ble_gateway.c src/api_ble.c)
+    list(APPEND srcs src/ble_backend.c src/ble_gattc.c
+                src/ble_nimble.c src/ble_nimble_gattc.c
+                src/ble_gateway.c src/api_ble.c)
     list(APPEND priv_reqs bt esp_http_client esp_websocket_client esp_timer esp_event nvs_flash)
 endif()
 

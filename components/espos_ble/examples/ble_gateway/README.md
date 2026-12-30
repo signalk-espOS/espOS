@@ -48,7 +48,8 @@ change.
 
 `sdkconfig.defaults` carries three decisions that cost bring-up time to find:
 
-**Bluedroid, not NimBLE**, because the GATT client is Bluedroid-based.
+**Bluedroid by default.** The classic ESP32 has an experimental
+[NimBLE option](../../../../docs/ble.md) for testing with a custom build.
 
 **A GATT client only.** `espos_ble` registers no GATT server and never
 pairs, so the GATT server and SMP, which IDF builds by default, are left

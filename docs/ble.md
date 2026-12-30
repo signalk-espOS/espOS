@@ -186,6 +186,25 @@ parameters), but it cannot share a firmware with `espos_ble` in any case: see
 
 **Native Bluedroid** (ESP32, C3, S3, C6): the chip's own radio.
 
+**Experimental NimBLE on classic ESP32.** Select NimBLE in ESP-IDF, enable
+the central and observer roles, the GATT client and connections while scanning,
+then enable `CONFIG_ESPOS_BLE_NIMBLE`. Set both `CONFIG_BT_NIMBLE_MAX_CONNECTIONS`
+and `CONFIG_BTDM_CTRL_BLE_MAX_CONN` to at least `CONFIG_ESPOS_BLE_GATTC_MAX_CONN`.
+Bluedroid remains the default. As with Bluedroid, an active scan forwards a
+scannable advertisement and its scan response as one record, and GATT sessions
+opened at the same time connect one after another. Up to four advertisements
+wait for their responses at once, each for at most 100 ms; with more
+advertisers answering in between, the oldest is forwarded without its
+response, and the response that follows as a record of its own. NimBLE cannot
+stop a scan while a connect runs, so a scan suspension (setup portal, network
+loss, firmware update) cancels a connect in progress; its session reports
+`connect cancelled` and can be opened again. A write with response longer than
+the MTU allows goes as a long write, as Bluedroid sends it; a write without
+response that long is refused. Passive scanning and HTTP
+forwarding were measured on an ESP32-WROOM in a build that also carried the
+streamed POSTs and compact records, before the backend changes that followed;
+active scanning and GATT sessions are not tested against real peripherals.
+
 **BLE 5 extended scanning where the build has BLE 5.0.** Bluedroid builds
 either the BLE 4.2 legacy scanner or the BLE 5.0 extended one, never both
 (IDF refuses `BT_BLE_42_FEATURES_SUPPORTED` and `BT_BLE_50_FEATURES_SUPPORTED`
