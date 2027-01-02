@@ -301,8 +301,11 @@ belong to the server ([Metadata is impossible to get wrong](#metadata-is-impossi
 On every connect the client task asks
 `GET /signalk/v1/api/vessels/self/<path>/meta`. If the server has none, the
 device `PUT`s its own. If the server has some, perhaps edited by the user,
-the server's wins. A `period_ms` above 0 adds `timeout` (2.5 times the
-period, in seconds), the one field only the device can know.
+the server's wins. An empty `description` counts as none: signalk-server puts
+one on a path it first hears of through a meta delta, such as the
+`supportsPut` delta a path with a PUT handler gets on every connect. A
+`period_ms` above 0 adds `timeout` (2.5 times the period, in seconds), the one
+field only the device can know.
 `ws.meta.declared` and `ws.meta.reconciled` show how far it got.
 A reply the device cannot read (too large, cut off, not JSON) counts as
 "the server has some", never as "none", so a big user-edited meta object is

@@ -61,6 +61,28 @@ TEST_CASE("meta: a reply that holds only our own supportsPut is no meta", "[sk_m
     TEST_ASSERT_EQUAL(ESPOS_SK_META_NONE, espos_sk_meta_seen("{\"supportsPut\":false}", false, NULL, false));
 }
 
+TEST_CASE("meta: the server's empty description is no meta", "[sk_meta]")
+{
+    /* What signalk-server holds for a path with a handler here after our supportsPut delta. */
+    TEST_ASSERT_EQUAL(ESPOS_SK_META_NONE,
+                      espos_sk_meta_seen("{\"description\":\"\",\"supportsPut\":true}", false, NULL, true));
+    TEST_ASSERT_EQUAL(ESPOS_SK_META_NONE, espos_sk_meta_seen("{\"description\":\"\"}", false, NULL, false));
+    TEST_ASSERT_EQUAL(ESPOS_SK_META_PRESENT,
+                      espos_sk_meta_seen("{\"description\":\"\",\"units\":\"V\"}", false, NULL, true));
+    TEST_ASSERT_EQUAL(ESPOS_SK_META_OURS, espos_sk_meta_seen("{\"description\":\"\",\"units\":\"V\"}", false,
+                                                             "{\"units\":\"V\"}", true));
+    TEST_ASSERT_EQUAL(ESPOS_SK_META_PRESENT,
+                      espos_sk_meta_seen("{\"description\":\"Bilge pump\"}", false, NULL, true));
+    /* Someone else's switch keeps its meta, empty description or not. */
+    TEST_ASSERT_EQUAL(ESPOS_SK_META_PRESENT,
+                      espos_sk_meta_seen("{\"description\":\"\",\"supportsPut\":true}", false, NULL, false));
+    /* What a withdrawal leaves on such a path. */
+    TEST_ASSERT_EQUAL(ESPOS_SK_META_NONE,
+                      espos_sk_meta_seen("{\"description\":\"\",\"supportsPut\":false}", false, NULL, false));
+    /* Only an empty string is the filler. */
+    TEST_ASSERT_EQUAL(ESPOS_SK_META_PRESENT, espos_sk_meta_seen("{\"description\":null}", false, NULL, true));
+}
+
 TEST_CASE("meta: a refused token ends the round", "[sk_meta]")
 {
     TEST_ASSERT_EQUAL(ESPOS_SK_META_UNAUTHORIZED, espos_sk_meta_after_get(401, ESPOS_SK_META_NONE));
