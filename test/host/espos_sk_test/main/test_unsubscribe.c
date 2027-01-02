@@ -224,6 +224,9 @@ TEST_CASE("a full table refuses one more and dispatches to every handle", "[inbo
     TEST_ASSERT_LESS_OR_EQUAL(ESPOS_SK_MAX_SUBS, espos_sk_max_subs());
 
     /* Other tests may hold handles of their own: fill whatever is left. */
+    espos_sk_ws_status_t st = { 0 };
+    espos_sk_inbound_stats(&st);
+    const size_t held = st.subs;
     static int h[ESPOS_SK_MAX_SUBS + 1];
     size_t n = 0;
     for (; n <= ESPOS_SK_MAX_SUBS; n++) {
@@ -233,7 +236,8 @@ TEST_CASE("a full table refuses one more and dispatches to every handle", "[inbo
         }
     }
     TEST_ASSERT_GREATER_THAN(0, n);
-    TEST_ASSERT_LESS_OR_EQUAL(espos_sk_max_subs(), n);
+    /* Full at exactly the reported size, not earlier. */
+    TEST_ASSERT_EQUAL(espos_sk_max_subs(), held + n);
     TEST_ASSERT_EQUAL(-ESP_ERR_NO_MEM, h[n]);
 
     full_calls = 0;
