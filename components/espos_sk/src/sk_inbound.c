@@ -1067,10 +1067,11 @@ static bool dispatch(const espos_sk_update_t *u, void *arg)
     (void)arg;
     /* Collect the matching handles under the lock, call them without it.
      * One slot per table entry, so no match is ever left out. Only the
-     * stream task dispatches, so one buffer serves every call. */
-    int *hit = s.hit;
+     * stream task dispatches, so one buffer serves every call; it is read
+     * under the lock because the first subscribe sets it from another task. */
     size_t n = 0;
     lock();
+    int *hit = s.hit;
     for (size_t i = 0; hit && i < s.n_subs; i++) {
         if (espos_sk_path_matches(s.subs[i].pattern, u->path)) {
             hit[n++] = s.subs[i].handle;
