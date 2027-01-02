@@ -26,7 +26,7 @@
       "default": false,
       "title": "Long range (Coded PHY)",
       "restart_required": true,
-      "description": "Also listen on the BLE 5 LE Coded PHY, which long-range sensors use. Each PHY gets half the scan window. Needs a BLE 5 build (ESP32-C5, C6, S3); ignored on the ESP32 and the ESP32-P4, which scan BLE 4.2."
+      "description": "Also listen on the BLE 5 LE Coded PHY, which long-range sensors use. Each PHY gets half the scan window. Needs a BLE 5 build (every chip but the classic ESP32, which scans BLE 4.2 and ignores it)."
     },
     {
       "name": "scan_int_ms",

@@ -133,7 +133,7 @@ save. Note NVS caps key names at 15 characters, which is why they read
 
 | key | default | notes |
 |-----|---------|-------|
-| `enabled` | `true` | master switch |
+| `enabled` | `true` | master switch; a firmware that carries the gateway as an extra can ship it off with `espos_config_set_default(ble enabled false)` ([config](config.md#a-different-default-for-one-firmware)) |
 | `active_scan` | `false` | see the P4 warning below |
 | `coded_phy` | `false` | also scan the LE Coded PHY (long range); BLE 5 builds only, each PHY gets half the window |
 | `scan_int_ms` / `scan_win_ms` | 320 / 160 | window ≤ interval; the ratio is the duty cycle |

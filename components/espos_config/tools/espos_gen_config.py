@@ -95,7 +95,39 @@ def _c_ident(s):
     return re.sub(r"[^A-Za-z0-9_]", "_", s).upper()
 
 
-def load_descriptor(path):
+def load_defaults_file(path):
+    """Default overrides from espos_config_set_default(): one `ns.key=<hex>` per
+    line, the hex being the UTF-8 of the JSON value. Returns {(ns, key): value}."""
+    out = {}
+    try:
+        with open(path, "r", encoding="ascii") as f:
+            lines = f.read().split("\n")
+    except (OSError, ValueError) as e:
+        _err(path, f"cannot read: {e}")
+    for n, line in enumerate(lines, 1):
+        line = line.strip()
+        if not line:
+            continue
+        where = f"{path}:{n}"
+        name, sep, hexval = line.partition("=")
+        ns, dot, key = name.partition(".")
+        if not sep or not dot or not ns or not key:
+            _err(where, f"expected ns.key=<hex>, got {line!r}")
+        try:
+            text = bytes.fromhex(hexval).decode("utf-8")
+        except ValueError as e:
+            _err(where, f"{ns}.{key}: value is not hex-encoded UTF-8 ({e})")
+        try:
+            value = json.loads(text)
+        except ValueError as e:
+            _err(where, f"{ns}.{key}: value {text!r} is not JSON ({e}); a string keeps its JSON quotes")
+        if (ns, key) in out:
+            _err(where, f"{ns}.{key}: default set twice")
+        out[(ns, key)] = value
+    return out
+
+
+def load_descriptor(path, overrides=None):
     try:
         with open(path, "r", encoding="utf-8") as f:
             d = json.load(f)
@@ -125,7 +157,14 @@ def load_descriptor(path):
     seen = set()
     parsed_keys = []
     for i, k in enumerate(keys):
-        parsed_keys.append(_parse_key(f"{path}:keys[{i}]", k, seen))
+        where = f"{path}:keys[{i}]"
+        name = k.get("name") if isinstance(k, dict) else None
+        if overrides and isinstance(name, str) and (ns, name) in overrides:
+            # The override replaces the default before the key is checked, so
+            # it meets the same type, range, length and enum rules.
+            k = dict(k, default=overrides.pop((ns, name)))
+            where += " (default from espos_config_set_default)"
+        parsed_keys.append(_parse_key(where, k, seen))
     return {
         "path": path,
         "namespace": ns,
@@ -605,19 +644,27 @@ def build_keys_header(namespaces, schema_etag):
     return "\n".join(L) + "\n"
 
 
-def generate(descriptor_paths, schema_out, c_out, h_out):
+def generate(descriptor_paths, schema_out, c_out, h_out, defaults=None):
     """No descriptors is a valid input: the tables come out empty and the schema
     has no properties, so a project that only consumes espos_config still
-    links. It used to be an error, which broke exactly those projects."""
+    links. It used to be an error, which broke exactly those projects.
+
+    `defaults` maps (ns, key) to a default that replaces the descriptor's."""
     namespaces = []
     seen = {}
+    pending = dict(defaults or {})
     for p in descriptor_paths:
-        d = load_descriptor(p)
+        d = load_descriptor(p, pending)
         if d["namespace"] in seen:
             raise DescriptorError(
                 f"{p}: namespace '{d['namespace']}' already registered by {seen[d['namespace']]}")
         seen[d["namespace"]] = p
         namespaces.append(d)
+    if pending:
+        # A misspelt key or a component left out of the build would otherwise
+        # ship the component's own default without a word.
+        names = ", ".join(sorted(f"{n}.{k}" for n, k in pending))
+        raise DescriptorError(f"espos_config_set_default: no such key in the build: {names}")
     namespaces.sort(key=lambda n: n["namespace"])  # deterministic output regardless of registration order
     _check_identifier_collisions(namespaces)
     schema = build_schema(namespaces)
@@ -674,13 +721,15 @@ def main(argv=None):
     ap.add_argument("--schema-out", required=True)
     ap.add_argument("--c-out", required=True)
     ap.add_argument("--h-out", required=True)
+    ap.add_argument("--defaults-file", help="default overrides, one ns.key=<hex of the JSON value> per line")
     ap.add_argument("descriptors", nargs="*", help="descriptor JSON files (a single ';'-separated arg is accepted)")
     a = ap.parse_args(argv)
     paths = []
     for d in a.descriptors:
         paths.extend(x for x in d.split(";") if x)
     try:
-        ns = generate(paths, a.schema_out, a.c_out, a.h_out)
+        defaults = load_defaults_file(a.defaults_file) if a.defaults_file else None
+        ns = generate(paths, a.schema_out, a.c_out, a.h_out, defaults)
     except DescriptorError as e:
         print(f"espos_gen_config: error: {e}", file=sys.stderr)
         return 1

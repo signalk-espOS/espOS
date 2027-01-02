@@ -38,14 +38,20 @@ idf_component_register(
 # espos_config_add_descriptor(). The list is read at generate time.
 idf_build_get_property(python PYTHON)
 idf_build_get_property(descriptors ESPOS_CONFIG_DESCRIPTORS GENERATOR_EXPRESSION)
+# Default overrides (espos_config_set_default) go through a file, one per line,
+# rather than the command line, which has a length limit on some hosts.
+idf_build_get_property(default_overrides ESPOS_CONFIG_DEFAULTS GENERATOR_EXPRESSION)
+set(ESPOS_CONFIG_GEN_DEFAULTS "${ESPOS_CONFIG_GEN_DIR}/default_overrides.txt")
+file(GENERATE OUTPUT "${ESPOS_CONFIG_GEN_DEFAULTS}" CONTENT "$<JOIN:${default_overrides},\n>\n")
 add_custom_command(
     OUTPUT "${ESPOS_CONFIG_GEN_C}" "${ESPOS_CONFIG_GEN_H}" "${ESPOS_CONFIG_GEN_SCHEMA}"
     COMMAND ${python} "${ESPOS_CONFIG_GEN_SCRIPT}"
             --schema-out "${ESPOS_CONFIG_GEN_SCHEMA}"
             --c-out "${ESPOS_CONFIG_GEN_C}"
             --h-out "${ESPOS_CONFIG_GEN_H}"
+            --defaults-file "${ESPOS_CONFIG_GEN_DEFAULTS}"
             "${descriptors}"
-    DEPENDS "${ESPOS_CONFIG_GEN_SCRIPT}" "${descriptors}"
+    DEPENDS "${ESPOS_CONFIG_GEN_SCRIPT}" "${descriptors}" "${ESPOS_CONFIG_GEN_DEFAULTS}"
     COMMENT "espos_config: generating schema and descriptor tables"
     COMMAND_EXPAND_LISTS
     VERBATIM)

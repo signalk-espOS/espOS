@@ -23,6 +23,25 @@ Registration order does not matter; the generator runs after every
 component's CMake has been processed. Duplicate namespaces, reserved names
 and NVS length limits (15 chars for namespace and key) fail the build.
 
+### A different default for one firmware
+
+A firmware can ship a component's key with a default of its own, without
+touching the component's descriptor:
+
+```cmake
+# main/CMakeLists.txt of a panel that carries the BLE gateway, off until the
+# user switches it on
+idf_component_register(...)
+espos_config_set_default(ble enabled false)
+```
+
+The value is JSON (`false`, `42`, `1.5`, `"\"text\""`). It replaces the
+descriptor's default before the key is checked, so it has to meet the same
+type, range, length and enum rules, and the schema and the web UI show it as
+the default. A key that is not in the build fails it, as does a second
+default for the same key. A value someone has saved is unaffected: the
+override only changes what an unset key reads.
+
 ### Descriptor format
 
 ```json
