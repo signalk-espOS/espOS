@@ -247,3 +247,14 @@ TEST_CASE("retries do not keep a device from its first request", "[switch_banks]
     TEST_ASSERT_EQUAL_UINT8(40, req.Destination);
     TEST_ASSERT_FALSE(banks.take_claim_request(SwitchBanks::kClaimRetryMs, &req));
 }
+
+TEST_CASE("a device gone for good stays gone when the clock wraps", "[switch_banks]")
+{
+    static SwitchBanks banks;
+    banks.observe(bank_status(35, 3), 0);
+    // Any traffic after a minute drops it ...
+    banks.observe(bank_status(40, 4), SwitchBanks::kStaleMs + 1);
+    // ... so 49.7 days on, when the millisecond clock reads 0 again, it is
+    // not back.
+    TEST_ASSERT_FALSE(banks.find(3, 0, nullptr));
+}

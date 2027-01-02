@@ -34,8 +34,9 @@ class SwitchBanks {
  public:
   /// Devices remembered per bank, counted over all banks: a bank reported
   /// by two devices (a relay module and a keypad showing its state) takes
-  /// two. A full table replaces the entry heard from longest ago.
-  static constexpr size_t kMaxEntries = 16;
+  /// two. An entry gone stale is dropped at the next observe(); a table
+  /// full of live ones replaces the one heard from longest ago.
+  static constexpr size_t kMaxEntries = 32;
   /// A device whose 127501 has not been heard for this long is forgotten
   /// for switching: it left the bus, or moved to another address that a
   /// different device may have taken. Switch banks send 127501 every few
@@ -88,12 +89,16 @@ class SwitchBanks {
     bool asked;
   };
 
-  // Signed, so a report another task recorded after the caller read its
-  // clock (heard_ms a little ahead of now_ms) counts as fresh, not as 49
-  // days old.
+  // Time since `then`, taking a `then` up to a minute ahead of `now` as
+  // just now: another task may have recorded a report after the caller
+  // read its clock.
+  void retire(uint32_t now_ms);
+
+  static uint32_t since(uint32_t now_ms, uint32_t then_ms) {
+    return then_ms - now_ms < kStaleMs ? 0 : now_ms - then_ms;
+  }
   static bool fresh(const Entry& e, uint32_t now_ms) {
-    return e.used && static_cast<int32_t>(now_ms - e.heard_ms) <
-                         static_cast<int32_t>(kStaleMs);
+    return e.used && since(now_ms, e.heard_ms) < kStaleMs;
   }
 
   mutable std::mutex lock_;

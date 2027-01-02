@@ -45,8 +45,20 @@ void command_127501(tN2kMsg& msg, uint8_t destination, uint8_t bank,
 
 }  // namespace
 
+void SwitchBanks::retire(uint32_t now_ms) {
+  // Dropped rather than only skipped: a millisecond clock wraps after 49
+  // days, and an entry left in place would come back to life then.
+  for (Entry& e : entries_) {
+    if (e.used && !fresh(e, now_ms)) e.used = false;
+  }
+}
+
 void SwitchBanks::observe(const tN2kMsg& msg, uint32_t now_ms) {
   if (msg.Source >= kNullAddress) return;
+  {
+    std::lock_guard<std::mutex> g(lock_);
+    retire(now_ms);
+  }
   if (msg.PGN == kAddressClaim) {
     if (msg.DataLen < 8) return;
     const uint16_t maker = manufacturer_of_claim(msg);
@@ -72,7 +84,7 @@ void SwitchBanks::observe(const tN2kMsg& msg, uint32_t now_ms) {
     if (!e.used) {
       if (!slot) slot = &e;
     } else if (!oldest ||
-               static_cast<int32_t>(e.heard_ms - oldest->heard_ms) < 0) {
+               since(now_ms, e.heard_ms) > since(now_ms, oldest->heard_ms)) {
       oldest = &e;
     }
   }
@@ -141,10 +153,8 @@ bool SwitchBanks::take_claim_request(uint32_t now_ms, tN2kMsg* out) {
       pick = &e;
       break;
     }
-    if (static_cast<int32_t>(now_ms - e.asked_ms) <
-        static_cast<int32_t>(kClaimRetryMs))
-      continue;
-    if (!pick || static_cast<int32_t>(e.asked_ms - pick->asked_ms) < 0)
+    if (since(now_ms, e.asked_ms) < kClaimRetryMs) continue;
+    if (!pick || since(now_ms, e.asked_ms) > since(now_ms, pick->asked_ms))
       pick = &e;
   }
   if (!pick) return false;
