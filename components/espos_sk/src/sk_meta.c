@@ -78,6 +78,15 @@ espos_sk_meta_seen_t espos_sk_meta_seen(const char *server_json, bool truncated,
         if (own_put || cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(j, "supportsPut"))) {
             cJSON_DeleteItemFromObjectCaseSensitive(j, "supportsPut");
         }
+        /* An empty description is signalk-server's filler: a path it first
+         * hears of through a meta delta starts as description "" plus that
+         * delta's fields. After our own supportsPut delta that is all a path
+         * with a handler here holds, and counted as the server's it would keep
+         * the declared meta (an event updateContract, say) off it for good. */
+        const cJSON *desc = cJSON_GetObjectItemCaseSensitive(j, "description");
+        if (cJSON_IsString(desc) && desc->valuestring[0] == '\0') {
+            cJSON_DeleteItemFromObjectCaseSensitive(j, "description");
+        }
         if (j->child) {
             seen = ours_json && espos_sk_meta_holds(server_json, ours_json) ? ESPOS_SK_META_OURS
                                                                             : ESPOS_SK_META_PRESENT;
