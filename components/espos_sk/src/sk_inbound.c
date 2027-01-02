@@ -123,6 +123,9 @@ typedef struct {
 static struct {
     SemaphoreHandle_t lock;
     sub_t *subs;
+    /* dispatch()'s matches, ESPOS_SK_SUBS_CAP entries allocated with subs:
+     * on the stream task's stack they would grow it with the Kconfig value. */
+    int *hit;
     /* The subscription callback running now, if any. dispatch() calls
      * callbacks without the lock, so espos_sk_unsubscribe() reads these to
      * wait for a callback already under way instead of returning while it
@@ -225,7 +228,10 @@ int espos_sk_subscribe(const char *pattern, uint32_t period_ms, espos_sk_sub_cb_
     if (!s.subs) {
         s.subs = calloc(ESPOS_SK_SUBS_CAP, sizeof(sub_t));
     }
-    if (!s.subs || s.n_subs >= ESPOS_SK_SUBS_CAP) {
+    if (!s.hit) {
+        s.hit = calloc(ESPOS_SK_SUBS_CAP, sizeof(int));
+    }
+    if (!s.subs || !s.hit || s.n_subs >= ESPOS_SK_SUBS_CAP) {
         unlock();
         return -ESP_ERR_NO_MEM;
     }
@@ -240,6 +246,11 @@ int espos_sk_subscribe(const char *pattern, uint32_t period_ms, espos_sk_sub_cb_
     int h = e->handle;
     unlock();
     return h;
+}
+
+size_t espos_sk_max_subs(void)
+{
+    return ESPOS_SK_SUBS_CAP;
 }
 
 esp_err_t espos_sk_unsubscribe(int handle)
@@ -1055,11 +1066,12 @@ static bool dispatch(const espos_sk_update_t *u, void *arg)
 {
     (void)arg;
     /* Collect the matching handles under the lock, call them without it.
-     * One slot per table entry, so no match is ever left out. */
-    int hit[ESPOS_SK_SUBS_CAP];
+     * One slot per table entry, so no match is ever left out. Only the
+     * stream task dispatches, so one buffer serves every call. */
+    int *hit = s.hit;
     size_t n = 0;
     lock();
-    for (size_t i = 0; i < s.n_subs; i++) {
+    for (size_t i = 0; hit && i < s.n_subs; i++) {
         if (espos_sk_path_matches(s.subs[i].pattern, u->path)) {
             hit[n++] = s.subs[i].handle;
         }

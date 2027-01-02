@@ -252,11 +252,15 @@ esp_err_t espos_sk_declare_meta(const char *path, const char *meta_json, uint32_
  * wait on a task that may unsubscribe, or the two deadlock.
  */
 typedef void (*espos_sk_sub_cb_t)(const espos_sk_update_t *u, void *arg);
-/* The compile-time cap. CONFIG_ESPOS_SK_MAX_SUBS tunes the table the
- * implementation actually allocates; the cap stays a literal for the ABI. */
-#define ESPOS_SK_MAX_SUBS 48
+/* The compile-time ceiling. CONFIG_ESPOS_SK_MAX_SUBS (48 by default) sets
+ * the table the device actually allocates, at most this; the ceiling stays a
+ * literal for the ABI. */
+#define ESPOS_SK_MAX_SUBS 128
 int espos_sk_subscribe(const char *pattern, uint32_t period_ms, espos_sk_sub_cb_t cb, void *arg);
 esp_err_t espos_sk_unsubscribe(int handle);
+/* How many handles this build holds (CONFIG_ESPOS_SK_MAX_SUBS), so an app can
+ * tell its users the budget instead of assuming ESPOS_SK_MAX_SUBS. */
+size_t espos_sk_max_subs(void);
 
 /**
  * PUT a value (JSON text) to a vessels.self path over the stream. cb (may
