@@ -3,13 +3,75 @@
 #include "espos_n2k/signalk_values.h"
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
-
-#include "N2kMessages.h"
 
 namespace espos_n2k {
 namespace {
+
+// The fields are read by offset rather than with the library's parsers: its
+// getters do not move on past a field a short message lacks, so the next
+// field would be read from the wrong bytes, and they treat only the exact
+// "not available" code as missing, where NMEA 2000 also reserves the two
+// codes below it for "error" and "out of range".
+class Fields {
+ public:
+  explicit Fields(const tN2kMsg& msg) : msg_(msg) {}
+
+  bool has(int offset, int size) const {
+    return offset >= 0 && offset + size <= msg_.DataLen;
+  }
+
+  bool u8(int offset, unsigned* out) const {
+    if (!has(offset, 1)) return false;
+    const unsigned v = msg_.Data[offset];
+    if (v >= 0xFD) return false;
+    *out = v;
+    return true;
+  }
+
+  bool s8(int offset, int* out) const {
+    if (!has(offset, 1)) return false;
+    const int v = static_cast<int8_t>(msg_.Data[offset]);
+    if (v >= 0x7D) return false;
+    *out = v;
+    return true;
+  }
+
+  bool u16(int offset, double scale, double* out) const {
+    if (!has(offset, 2)) return false;
+    const unsigned v = raw16(offset);
+    if (v >= 0xFFFD) return false;
+    *out = v * scale;
+    return true;
+  }
+
+  bool s16(int offset, double scale, double* out) const {
+    if (!has(offset, 2)) return false;
+    const int v = static_cast<int16_t>(raw16(offset));
+    if (v >= 0x7FFD) return false;
+    *out = v * scale;
+    return true;
+  }
+
+  bool u32(int offset, double scale, double* out) const {
+    if (!has(offset, 4)) return false;
+    const uint32_t v = static_cast<uint32_t>(raw16(offset)) |
+                       static_cast<uint32_t>(raw16(offset + 2)) << 16;
+    if (v >= 0xFFFFFFFDu) return false;
+    *out = v * scale;
+    return true;
+  }
+
+  uint8_t byte(int offset) const { return msg_.Data[offset]; }
+
+ private:
+  unsigned raw16(int offset) const {
+    return static_cast<unsigned>(msg_.Data[offset]) |
+           static_cast<unsigned>(msg_.Data[offset + 1]) << 8;
+  }
+
+  const tN2kMsg& msg_;
+};
 
 class Emitter {
  public:
@@ -17,7 +79,6 @@ class Emitter {
 
   template <typename... Args>
   void number(double value, const char* fmt, Args... args) {
-    if (N2kIsNA(value)) return;
     char path[kSkPathMax];
     const int n = snprintf(path, sizeof path, fmt, args...);
     if (n <= 0 || static_cast<size_t>(n) >= sizeof path) return;
@@ -34,50 +95,45 @@ class Emitter {
 
 // n2k-signalk names engines 0 and 1 by side (canboat's ENGINE_INSTANCE
 // lookup) and numbers the rest, so a second pair of engines reads "2", "3".
-void engine_id(uint8_t instance, char (&out)[12]) {
+void engine_id(unsigned instance, char (&out)[12]) {
   if (instance == 0) {
     snprintf(out, sizeof out, "port");
   } else if (instance == 1) {
     snprintf(out, sizeof out, "starboard");
   } else {
-    snprintf(out, sizeof out, "%u", static_cast<unsigned>(instance));
+    snprintf(out, sizeof out, "%u", instance);
   }
 }
 
 // n2k-signalk's tankMappings; the types it leaves out give no path at all.
-const char* tank_name(tN2kFluidType type) {
+const char* tank_name(unsigned type) {
   switch (type) {
-    case N2kft_Fuel:
+    case 0:
       return "fuel";
-    case N2kft_Water:
+    case 1:
       return "freshWater";
-    case N2kft_GrayWater:
+    case 2:
       return "wasteWater";
-    case N2kft_LiveWell:
+    case 3:
       return "liveWell";
-    case N2kft_Oil:
+    case 4:
       return "lubrication";
-    case N2kft_BlackWater:
+    case 5:
       return "blackWater";
     default:
       return nullptr;
   }
 }
 
-double percent_ratio(int8_t v) { return N2kIsNA(v) ? N2kDoubleNA : v / 100.0; }
-double percent_ratio(uint8_t v) { return N2kIsNA(v) ? N2kDoubleNA : v / 100.0; }
-
-// Read by hand rather than with ParseN2kPGN127501: a short frame from a
-// small bank must give the channels it has, not 28 guessed from padding.
-void switch_bank(const tN2kMsg& msg, Emitter& out) {
-  if (msg.DataLen < 2) return;
-  const unsigned bank = msg.Data[0];
-  if (bank > 252) return;
+void switch_bank(const Fields& f, Emitter& out) {
+  unsigned bank = 0;
+  if (!f.has(1, 1) || !f.u8(0, &bank) || bank > 252) return;
+  // A short frame from a small bank gives the channels it has, no more.
   for (int ch = 1; ch <= 28; ++ch) {
     const int bit = (ch - 1) * 2;
-    const int byte = 1 + bit / 8;
-    if (byte >= msg.DataLen) break;
-    const unsigned status = (msg.Data[byte] >> (bit % 8)) & 0x3;
+    const int offset = 1 + bit / 8;
+    if (!f.has(offset, 1)) break;
+    const unsigned status = (f.byte(offset) >> (bit % 8)) & 0x3;
     // 2 is error and 3 unavailable: n2k-signalk reports error as off, but a
     // panel that greys a switch it cannot read is the safer reading.
     if (status > 1) continue;
@@ -85,115 +141,79 @@ void switch_bank(const tN2kMsg& msg, Emitter& out) {
   }
 }
 
-void fluid_level(const tN2kMsg& msg, Emitter& out) {
-  unsigned char instance;
-  tN2kFluidType type;
-  double level;
-  double capacity;
-  if (msg.DataLen < 3 ||
-      !ParseN2kPGN127505(msg, instance, type, level, capacity))
-    return;
-  const char* name = tank_name(type);
+void fluid_level(const Fields& f, Emitter& out) {
+  if (!f.has(0, 1)) return;
+  const unsigned instance = f.byte(0) & 0x0F;
+  const char* name = tank_name(f.byte(0) >> 4);
   if (!name) return;
-  out.number(N2kIsNA(level) ? N2kDoubleNA : level / 100.0,
-             "tanks.%s.%u.currentLevel", name, static_cast<unsigned>(instance));
-  out.number(N2kIsNA(capacity) ? N2kDoubleNA : capacity / 1000.0,
-             "tanks.%s.%u.capacity", name, static_cast<unsigned>(instance));
+  double v = 0;
+  if (f.s16(1, 0.004 / 100.0, &v))
+    out.number(v, "tanks.%s.%u.currentLevel", name, instance);
+  if (f.u32(3, 0.1 / 1000.0, &v))
+    out.number(v, "tanks.%s.%u.capacity", name, instance);
 }
 
-void engine_rapid(const tN2kMsg& msg, Emitter& out) {
-  unsigned char instance;
-  double speed;
-  double boost;
-  int8_t trim;
-  if (msg.DataLen < 3 || !ParseN2kPGN127488(msg, instance, speed, boost, trim))
-    return;
+void engine_rapid(const Fields& f, Emitter& out) {
+  unsigned instance = 0;
+  if (!f.u8(0, &instance)) return;
   char id[12];
   engine_id(instance, id);
-  out.number(N2kIsNA(speed) ? N2kDoubleNA : speed / 60.0,
-             "propulsion.%s.revolutions", id);
-  out.number(boost, "propulsion.%s.boostPressure", id);
-  // GetByte pads a short message with 0xff, which as int8 is -1, not the
-  // not-available 0x7f: only a byte that was sent is a trim.
-  if (msg.DataLen >= 6)
-    out.number(percent_ratio(trim), "propulsion.%s.drive.trimState", id);
+  double v = 0;
+  int trim = 0;
+  if (f.u16(1, 0.25 / 60.0, &v)) out.number(v, "propulsion.%s.revolutions", id);
+  if (f.u16(3, 100, &v)) out.number(v, "propulsion.%s.boostPressure", id);
+  if (f.s8(5, &trim))
+    out.number(trim / 100.0, "propulsion.%s.drive.trimState", id);
 }
 
-void engine_dynamic(const tN2kMsg& msg, Emitter& out) {
-  unsigned char instance;
-  double oil_press;
-  double oil_temp;
-  double coolant_temp;
-  double alternator;
-  double fuel_rate;
-  double hours;
-  double coolant_press;
-  double fuel_press;
-  int8_t load;
-  int8_t torque;
-  tN2kEngineDiscreteStatus1 status1;
-  tN2kEngineDiscreteStatus2 status2;
-  // Older engines end the message before load and torque (added later to
-  // the PGN); the library gives the fields it cannot read as not available.
-  if (msg.DataLen < 3 ||
-      !ParseN2kPGN127489(msg, instance, oil_press, oil_temp, coolant_temp,
-                         alternator, fuel_rate, hours, coolant_press,
-                         fuel_press, load, torque, status1, status2)) {
-    return;
-  }
+void engine_dynamic(const Fields& f, Emitter& out) {
+  unsigned instance = 0;
+  if (!f.u8(0, &instance)) return;
   char id[12];
   engine_id(instance, id);
-  out.number(coolant_temp, "propulsion.%s.temperature", id);
-  out.number(oil_temp, "propulsion.%s.oilTemperature", id);
-  out.number(oil_press, "propulsion.%s.oilPressure", id);
-  out.number(coolant_press, "propulsion.%s.coolantPressure", id);
-  out.number(fuel_press, "propulsion.%s.fuel.pressure", id);
-  out.number(N2kIsNA(fuel_rate) ? N2kDoubleNA : fuel_rate / 3600000.0,
-             "propulsion.%s.fuel.rate", id);
-  out.number(alternator, "propulsion.%s.alternatorVoltage", id);
-  out.number(hours, "propulsion.%s.runTime", id);
-  // As with the trim: a missing byte reads 0xff, which as int8 is a value.
-  if (msg.DataLen >= 25)
-    out.number(percent_ratio(load), "propulsion.%s.engineLoad", id);
-  if (msg.DataLen >= 26)
-    out.number(percent_ratio(torque), "propulsion.%s.engineTorque", id);
+  double v = 0;
+  int percent = 0;
+  if (f.u16(1, 100, &v)) out.number(v, "propulsion.%s.oilPressure", id);
+  if (f.u16(3, 0.1, &v)) out.number(v, "propulsion.%s.oilTemperature", id);
+  if (f.u16(5, 0.01, &v)) out.number(v, "propulsion.%s.temperature", id);
+  if (f.s16(7, 0.01, &v)) out.number(v, "propulsion.%s.alternatorVoltage", id);
+  if (f.s16(9, 0.1 / 3600000.0, &v))
+    out.number(v, "propulsion.%s.fuel.rate", id);
+  if (f.u32(11, 1, &v)) out.number(v, "propulsion.%s.runTime", id);
+  if (f.u16(15, 100, &v)) out.number(v, "propulsion.%s.coolantPressure", id);
+  if (f.u16(17, 1000, &v)) out.number(v, "propulsion.%s.fuel.pressure", id);
+  // Older engines end the message before load and torque, added later.
+  if (f.s8(24, &percent))
+    out.number(percent / 100.0, "propulsion.%s.engineLoad", id);
+  if (f.s8(25, &percent))
+    out.number(percent / 100.0, "propulsion.%s.engineTorque", id);
 }
 
-void dc_detailed(const tN2kMsg& msg, Emitter& out) {
-  unsigned char sid;
-  unsigned char instance;
-  tN2kDCType type;
-  uint8_t soc;
-  uint8_t soh;
-  double remaining;
-  double ripple;
-  double capacity;
-  if (msg.DataLen < 2 || !ParseN2kPGN127506(msg, sid, instance, type, soc, soh,
-                                            remaining, ripple, capacity)) {
-    return;
-  }
-  const unsigned i = instance;
-  out.number(percent_ratio(soc),
-             "electrical.batteries.%u.capacity.stateOfCharge", i);
-  out.number(percent_ratio(soh),
-             "electrical.batteries.%u.capacity.stateOfHealth", i);
-  out.number(remaining, "electrical.batteries.%u.capacity.timeRemaining", i);
+void dc_detailed(const Fields& f, Emitter& out) {
+  unsigned instance = 0;
+  if (!f.u8(1, &instance)) return;
+  unsigned percent = 0;
+  double v = 0;
+  if (f.u8(3, &percent))
+    out.number(percent / 100.0,
+               "electrical.batteries.%u.capacity.stateOfCharge", instance);
+  if (f.u8(4, &percent))
+    out.number(percent / 100.0,
+               "electrical.batteries.%u.capacity.stateOfHealth", instance);
+  if (f.u16(5, 60, &v))
+    out.number(v, "electrical.batteries.%u.capacity.timeRemaining", instance);
 }
 
-void battery(const tN2kMsg& msg, Emitter& out) {
-  unsigned char instance;
-  double voltage;
-  double current;
-  double temperature;
-  unsigned char sid;
-  if (msg.DataLen < 3 ||
-      !ParseN2kPGN127508(msg, instance, voltage, current, temperature, sid)) {
-    return;
-  }
-  const unsigned i = instance;
-  out.number(voltage, "electrical.batteries.%u.voltage", i);
-  out.number(current, "electrical.batteries.%u.current", i);
-  out.number(temperature, "electrical.batteries.%u.temperature", i);
+void battery(const Fields& f, Emitter& out) {
+  unsigned instance = 0;
+  if (!f.u8(0, &instance)) return;
+  double v = 0;
+  if (f.s16(1, 0.01, &v))
+    out.number(v, "electrical.batteries.%u.voltage", instance);
+  if (f.s16(3, 0.1, &v))
+    out.number(v, "electrical.batteries.%u.current", instance);
+  if (f.u16(5, 0.01, &v))
+    out.number(v, "electrical.batteries.%u.temperature", instance);
 }
 
 bool read_uint(const char*& p, unsigned max, unsigned* out) {
@@ -214,25 +234,26 @@ bool read_uint(const char*& p, unsigned max, unsigned* out) {
 
 size_t to_signalk(const tN2kMsg& msg, const SkValueFn& emit) {
   if (!emit) return 0;
+  const Fields f(msg);
   Emitter out(emit);
   switch (msg.PGN) {
     case 127501:
-      switch_bank(msg, out);
+      switch_bank(f, out);
       break;
     case 127505:
-      fluid_level(msg, out);
+      fluid_level(f, out);
       break;
     case 127488:
-      engine_rapid(msg, out);
+      engine_rapid(f, out);
       break;
     case 127489:
-      engine_dynamic(msg, out);
+      engine_dynamic(f, out);
       break;
     case 127506:
-      dc_detailed(msg, out);
+      dc_detailed(f, out);
       break;
     case 127508:
-      battery(msg, out);
+      battery(f, out);
       break;
     default:
       break;

@@ -15,7 +15,6 @@ constexpr uint8_t kNullAddress = 254;
 
 // NAME bits 21..31: the manufacturer code, above the 21-bit unique number.
 uint16_t manufacturer_of_claim(const tN2kMsg& msg) {
-  if (msg.DataLen < 4) return SwitchBanks::kUnknownManufacturer;
   const uint32_t low = static_cast<uint32_t>(msg.Data[0]) |
                        static_cast<uint32_t>(msg.Data[1]) << 8 |
                        static_cast<uint32_t>(msg.Data[2]) << 16 |
@@ -30,6 +29,7 @@ uint16_t manufacturer_of_claim(const tN2kMsg& msg) {
 // 2-bit indicator is one byte; priority 8 means "leave it as it is".
 void command_127501(tN2kMsg& msg, uint8_t destination, uint8_t bank,
                     uint8_t channel, bool on) {
+  msg.Clear();
   msg.SetPGN(kGroupFunction);
   msg.Priority = 3;
   msg.Destination = destination;
@@ -45,96 +45,96 @@ void command_127501(tN2kMsg& msg, uint8_t destination, uint8_t bank,
 
 }  // namespace
 
-SwitchBanks::Slot* SwitchBanks::slot_for(uint8_t instance) {
-  for (Slot& s : slots_) {
-    if (s.used && s.bank.instance == instance) return &s;
-  }
-  return nullptr;
-}
-
-const SwitchBanks::Slot* SwitchBanks::slot_for(uint8_t instance) const {
-  for (const Slot& s : slots_) {
-    if (s.used && s.bank.instance == instance) return &s;
-  }
-  return nullptr;
-}
-
-void SwitchBanks::observe(const tN2kMsg& msg) {
+void SwitchBanks::observe(const tN2kMsg& msg, uint32_t now_ms) {
+  if (msg.Source >= kNullAddress) return;
   if (msg.PGN == kAddressClaim) {
-    if (msg.Source >= kNullAddress) return;
+    if (msg.DataLen < 8) return;
     const uint16_t maker = manufacturer_of_claim(msg);
     std::lock_guard<std::mutex> g(lock_);
-    for (Slot& s : slots_) {
-      if (s.used && s.bank.source == msg.Source) {
-        s.bank.manufacturer = maker;
-        s.asked = false;
-      }
+    // Whoever claims an address is the device behind it from now on, also
+    // for entries heard from a device that held it before.
+    for (Entry& e : entries_) {
+      if (e.used && e.bank.source == msg.Source) e.bank.manufacturer = maker;
     }
     return;
   }
-  if (msg.PGN != kBankStatus || msg.DataLen < 1 || msg.Source >= kNullAddress)
-    return;
+  if (msg.PGN != kBankStatus || msg.DataLen < 1) return;
   const uint8_t instance = msg.Data[0];
   if (instance > 252) return;
   std::lock_guard<std::mutex> g(lock_);
-  Slot* s = slot_for(instance);
-  if (!s) {
-    for (Slot& free : slots_) {
-      if (!free.used) {
-        s = &free;
-        break;
-      }
+  Entry* slot = nullptr;
+  Entry* oldest = nullptr;
+  for (Entry& e : entries_) {
+    if (e.used && e.bank.instance == instance && e.bank.source == msg.Source) {
+      e.heard_ms = now_ms;
+      return;
     }
-    if (!s) return;
-    s->used = true;
-    s->bank.instance = instance;
-    s->bank.source = msg.Source;
-    s->bank.manufacturer = kUnknownManufacturer;
-    s->asked = false;
-    return;
+    if (!e.used) {
+      if (!slot) slot = &e;
+    } else if (!oldest || now_ms - e.heard_ms > now_ms - oldest->heard_ms) {
+      oldest = &e;
+    }
   }
-  if (s->bank.source != msg.Source) {
-    // Another device now reports the bank, or the same one at a new
-    // address: either way, who it is has to be asked again.
-    s->bank.source = msg.Source;
-    s->bank.manufacturer = kUnknownManufacturer;
-    s->asked = false;
+  if (!slot) slot = oldest;
+  // What is known about the device at that address from another bank.
+  uint16_t maker = kUnknownManufacturer;
+  for (const Entry& e : entries_) {
+    if (e.used && &e != slot && e.bank.source == msg.Source) {
+      maker = e.bank.manufacturer;
+      break;
+    }
   }
+  *slot = Entry{{instance, msg.Source, maker}, now_ms, 0, true, false};
 }
 
-bool SwitchBanks::find(uint8_t instance, Bank* out) const {
+bool SwitchBanks::find(uint8_t instance, uint32_t now_ms, Bank* out) const {
   std::lock_guard<std::mutex> g(lock_);
-  const Slot* s = slot_for(instance);
-  if (!s) return false;
-  if (out) *out = s->bank;
+  const Entry* found = nullptr;
+  for (const Entry& e : entries_) {
+    if (!fresh(e, now_ms) || e.bank.instance != instance) continue;
+    if (!found || e.bank.manufacturer == kMaretronManufacturer) found = &e;
+    if (found->bank.manufacturer == kMaretronManufacturer) break;
+  }
+  if (!found) return false;
+  if (out) *out = found->bank;
   return true;
 }
 
 size_t SwitchBanks::commands(uint8_t bank, uint8_t channel, bool on,
-                             tN2kMsg (&out)[2]) const {
+                             uint32_t now_ms,
+                             tN2kMsg (&out)[kMaxCommands]) const {
   if (channel < 1 || channel > 28 || bank > 252) return 0;
   tN2kBinaryStatus status;
   N2kResetBinaryStatus(status);
   N2kSetStatusBinaryOnStatus(status, on ? N2kOnOff_On : N2kOnOff_Off, channel);
   out[0].Clear();
   SetN2kPGN127502(out[0], bank, status);
+  size_t n = 1;
 
-  Bank b;
-  if (!find(bank, &b) || b.manufacturer != kMaretronManufacturer) return 1;
-  out[1].Clear();
-  command_127501(out[1], b.source, bank, channel, on);
-  return 2;
+  std::lock_guard<std::mutex> g(lock_);
+  for (const Entry& e : entries_) {
+    if (n == kMaxCommands) break;
+    if (!fresh(e, now_ms) || e.bank.instance != bank ||
+        e.bank.manufacturer != kMaretronManufacturer)
+      continue;
+    command_127501(out[n++], e.bank.source, bank, channel, on);
+  }
+  return n;
 }
 
-bool SwitchBanks::take_claim_request(tN2kMsg* out) {
+bool SwitchBanks::take_claim_request(uint32_t now_ms, tN2kMsg* out) {
   std::lock_guard<std::mutex> g(lock_);
-  for (Slot& s : slots_) {
-    if (!s.used || s.asked || s.bank.manufacturer != kUnknownManufacturer)
+  for (Entry& e : entries_) {
+    if (!fresh(e, now_ms) || e.bank.manufacturer != kUnknownManufacturer)
       continue;
-    const uint8_t source = s.bank.source;
+    if (e.asked && now_ms - e.asked_ms < kClaimRetryMs) continue;
+    const uint8_t source = e.bank.source;
     // One request answers every bank of that device.
-    for (Slot& other : slots_) {
-      if (other.used && other.bank.source == source) other.asked = true;
+    for (Entry& other : entries_) {
+      if (other.used && other.bank.source == source) {
+        other.asked = true;
+        other.asked_ms = now_ms;
+      }
     }
     if (out) {
       out->Clear();

@@ -44,7 +44,8 @@ void expect(const std::vector<Got> &got, const char *path, double value)
     for (const Got &g : got) {
         if (g.path == path) {
             const double tolerance = std::fabs(value) * 1e-6 + 1e-9;
-            if (std::fabs(g.value - value) > tolerance) {
+            // Written so that a NaN fails too.
+            if (!(std::fabs(g.value - value) <= tolerance)) {
                 TEST_FAIL_MESSAGE(("wrong value for " + g.path).c_str());
             }
             return;
@@ -117,6 +118,13 @@ TEST_CASE("engine dynamic gives the gauges in SI units", "[signalk_values]")
     expect(got, "propulsion.starboard.coolantPressure", 120000);
     expect(got, "propulsion.starboard.fuel.pressure", 300000);
 
+    // A message cut short after the engine hours' first bytes: nothing past
+    // the last whole field, and nothing read from the wrong bytes.
+    got = decode(127489, std::vector<uint8_t>(frame.begin(), frame.begin() + 13));
+    TEST_ASSERT_EQUAL_UINT(5, got.size());
+    absent(got, "propulsion.starboard.runTime");
+    absent(got, "propulsion.starboard.coolantPressure");
+
     // An engine that ends the message before load and torque.
     got = decode(127489, std::vector<uint8_t>(frame.begin(), frame.begin() + 24));
     TEST_ASSERT_EQUAL_UINT(8, got.size());
@@ -160,6 +168,22 @@ TEST_CASE("a switch bank gives the channels it reports", "[signalk_values]")
 
     // A short frame: the channels it carries, no more.
     TEST_ASSERT_EQUAL_UINT(4, decode(127501, { 0x01, 0x00 }).size());
+}
+
+TEST_CASE("error and out-of-range codes are no reading", "[signalk_values]")
+{
+    // Level 0x7ffe (error), capacity 0xfffffffd (out of range).
+    TEST_ASSERT_EQUAL_UINT(0, decode(127505, { 0x02, 0xfe, 0x7f, 0xfd, 0xff, 0xff, 0xff, 0xff }).size());
+    // State of charge 0xfe, health 0xfd, time remaining 0xfffe.
+    TEST_ASSERT_EQUAL_UINT(0, decode(127506, { 0x01, 0x00, 0x00, 0xfe, 0xfd, 0xfe, 0xff, 0xff }).size());
+    // Temperature 0xfffe; voltage and current good.
+    auto got = decode(127508, { 0x00, 0x29, 0x05, 0xd3, 0xff, 0xfe, 0xff, 0x01 });
+    TEST_ASSERT_EQUAL_UINT(2, got.size());
+    absent(got, "electrical.batteries.0.temperature");
+    // Trim 0x7e is error.
+    got = decode(127488, { 0x00, 0xe8, 0x1c, 0x78, 0x00, 0x7e, 0xff, 0xff });
+    absent(got, "propulsion.port.drive.trimState");
+    TEST_ASSERT_EQUAL_UINT(2, got.size());
 }
 
 TEST_CASE("a PGN not in the list, or a broken one, gives nothing", "[signalk_values]")

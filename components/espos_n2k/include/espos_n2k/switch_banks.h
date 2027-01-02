@@ -17,12 +17,12 @@
 /// DCR100 ignores it and wants an NMEA Command (PGN 126208, addressed to the
 /// device) that writes the channel's indicator in 127501 Binary Switch Bank
 /// Status. signalk-n2k-switching sends both, and so does this: 127502 always,
-/// and the 126208 command when the device that reports the bank claimed its
+/// and the 126208 command to each device reporting the bank that claimed its
 /// address with Maretron's manufacturer code.
 ///
 /// Build with CONFIG_ESPOS_N2K_NODE. Feed every message a Node receives to
-/// observe(), from the node's listener; commands() and the request are safe
-/// from any task.
+/// observe(), from the node's listener. All of it is safe from any task;
+/// `now_ms` is any monotonic millisecond clock, the same one throughout.
 namespace espos_n2k {
 
 /// Manufacturer code Maretron claims addresses with (canboat's
@@ -31,51 +31,67 @@ inline constexpr uint16_t kMaretronManufacturer = 137;
 
 class SwitchBanks {
  public:
-  /// Banks remembered; a bank past this is not switchable until one goes
-  /// (banks are never forgotten today, as a bus does not grow while sailing).
-  static constexpr size_t kMaxBanks = 16;
+  /// Devices remembered per bank, counted over all banks: a bank reported
+  /// by two devices (a relay module and a keypad showing its state) takes
+  /// two. A full table replaces the entry heard from longest ago.
+  static constexpr size_t kMaxEntries = 16;
+  /// A device whose 127501 has not been heard for this long is forgotten
+  /// for switching: it left the bus, or moved to another address that a
+  /// different device may have taken. Switch banks send 127501 every few
+  /// seconds (15 s at most on the ones known here).
+  static constexpr uint32_t kStaleMs = 60000;
+  /// How long to wait for the answer to a claim request before asking again.
+  static constexpr uint32_t kClaimRetryMs = 10000;
+  /// 127502 and one 126208 per Maretron device of the bank.
+  static constexpr size_t kMaxCommands = 4;
   static constexpr uint16_t kUnknownManufacturer = 0xFFFF;
 
   struct Bank {
     uint8_t instance;
-    uint8_t source;         ///< address of the device that reports it
+    uint8_t source;         ///< address of a device that reports it
     uint16_t manufacturer;  ///< kUnknownManufacturer until its claim is seen
   };
 
-  /// Learns which device reports which bank (127501) and who each device is
-  /// (60928 ISO Address Claim). A device that moves to another address is
-  /// followed at its next 127501.
-  void observe(const tN2kMsg& msg);
+  /// Learns which devices report which bank (127501) and who each device is
+  /// (60928 ISO Address Claim).
+  void observe(const tN2kMsg& msg, uint32_t now_ms);
 
-  /// The bank as last reported; false for a bank no device has reported.
-  bool find(uint8_t instance, Bank* out) const;
+  /// A device heard reporting the bank within kStaleMs, the Maretron one
+  /// first if there is one; false when none was.
+  bool find(uint8_t instance, uint32_t now_ms, Bank* out) const;
 
   /// Fills `out` with the messages that switch `channel` (1..28) of `bank`
-  /// on or off and returns how many (0 for a bad channel; 1 while the
-  /// reporting device is unknown or not Maretron; 2 for a Maretron device).
-  /// Send them with Node::send(), in order. The switch state itself comes
-  /// back in the device's next 127501; nothing here assumes it changed.
-  size_t commands(uint8_t bank, uint8_t channel, bool on,
-                  tN2kMsg (&out)[2]) const;
+  /// on or off and returns how many: 0 for a bad bank or channel, else
+  /// 127502 and a 126208 command for each Maretron device heard reporting
+  /// the bank. Send them with Node::send(), in order. The switch state
+  /// itself comes back in the device's next 127501; nothing here assumes it
+  /// changed.
+  size_t commands(uint8_t bank, uint8_t channel, bool on, uint32_t now_ms,
+                  tN2kMsg (&out)[kMaxCommands]) const;
 
-  /// An ISO Request for the address claim of a bank's device whose claim
-  /// this has not seen, so commands() can tell a Maretron device after a
-  /// reboot without waiting for the device to claim again. One request per
-  /// device until a claim answers it; false when there is nothing to ask.
-  bool take_claim_request(tN2kMsg* out);
+  /// An ISO Request for the address claim of a device reporting a bank
+  /// whose claim this has not seen, so commands() can tell a Maretron device
+  /// after a reboot without waiting for the device to claim again. Call it
+  /// now and then (every second is plenty): a device is asked again after
+  /// kClaimRetryMs without an answer, so a request that was not sent or got
+  /// no answer is not the last. False when there is nothing to ask.
+  bool take_claim_request(uint32_t now_ms, tN2kMsg* out);
 
  private:
-  struct Slot {
+  struct Entry {
     Bank bank;
+    uint32_t heard_ms;
+    uint32_t asked_ms;
     bool used;
     bool asked;
   };
 
-  Slot* slot_for(uint8_t instance);
-  const Slot* slot_for(uint8_t instance) const;
+  static bool fresh(const Entry& e, uint32_t now_ms) {
+    return e.used && now_ms - e.heard_ms < kStaleMs;
+  }
 
   mutable std::mutex lock_;
-  Slot slots_[kMaxBanks] = {};
+  Entry entries_[kMaxEntries] = {};
 };
 
 }  // namespace espos_n2k

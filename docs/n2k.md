@@ -429,8 +429,8 @@ the bus stays the server's job.
 above that; `<type>` is `fuel`, `freshWater`, `wasteWater`, `liveWell`,
 `lubrication` or `blackWater`. Where they differ from n2k-signalk 4.7:
 
-- a field the sender marks not available gives no value, where n2k-signalk
-  sometimes sends `null` or 0;
+- a field the sender marks not available, in error or out of range gives no
+  value, where n2k-signalk sometimes sends `null`, 0 or the raw code;
 - a switch channel in error gives no state (n2k-signalk reports it as off);
 - coolant and fuel pressure are in Pa; n2k-signalk multiplies both by 1000
   a second time;
@@ -450,14 +450,14 @@ reports which bank and builds the commands:
 #include "espos_n2k/switch_banks.h"
 
 static espos_n2k::SwitchBanks banks;
-node.add_listener([](const tN2kMsg& msg) { banks.observe(msg); });
+node.add_listener([](const tN2kMsg& msg) { banks.observe(msg, now_ms()); });
 
-tN2kMsg out[2];
-const size_t n = banks.commands(/*bank=*/3, /*channel=*/4, /*on=*/true, out);
+tN2kMsg out[espos_n2k::SwitchBanks::kMaxCommands];
+const size_t n = banks.commands(/*bank=*/3, /*channel=*/4, /*on=*/true, now_ms(), out);
 for (size_t i = 0; i < n; ++i) node.send(out[i]);
 
-tN2kMsg req;   // now and then, so a Maretron bank is known after a reboot
-if (banks.take_claim_request(&req)) node.send(req);
+tN2kMsg req;   // every second or so, so a Maretron bank is known after a reboot
+if (banks.take_claim_request(now_ms(), &req)) node.send(req);
 ```
 
 Vendors disagree on the command. The standard one is PGN 127502 Switch Bank
@@ -465,11 +465,14 @@ Control, broadcast, and Yacht Devices' YDCC-04 takes it. Maretron's DCR100
 ignores 127502: it wants an NMEA Command (PGN 126208, addressed to the
 device) that writes the channel's indicator field in 127501
 ([Maretron](https://www.maretron.com/wp-content/phpkbv96/print.php?id=587)).
-`commands()` gives 127502 always and adds the 126208 command when the
-device that reports the bank claimed its address with Maretron's
+`commands()` gives 127502 always and adds the 126208 command for each
+device reporting the bank that claimed its address with Maretron's
 manufacturer code (137), as signalk-n2k-switching does with its Maretron
 option. Until that claim is seen the bank gets 127502 alone, and
-`take_claim_request()` asks the device for it.
+`take_claim_request()` asks the device for it, again after 10 s without an
+answer. A bank two devices report (a relay module and a keypad showing its
+state) keeps both, and a device not heard for a minute is not commanded: it
+has left the bus or moved to an address another device may now hold.
 
 Nothing here changes a switch's state: the device's next 127501 does. A
 Maretron device acknowledges the command with a 126208 Acknowledge, and some

@@ -29,8 +29,9 @@ inline constexpr size_t kSkPathMax = 64;
 using SkValueFn = std::function<void(const char* path, double value)>;
 
 /// Calls `emit` for every value `msg` carries, and returns how many. A PGN
-/// not in the list, a message too short for its PGN, and a field the sender
-/// marks not available give none: no value is better than a made-up one.
+/// not in the list gives none, and so does a field the message is too short
+/// for or the sender marks not available, in error or out of range: no value
+/// is better than a made-up one.
 ///
 /// 127501 Binary Switch Bank Status: electrical.switches.bank.<i>.<n>.state
 /// 127505 Fluid Level: tanks.<type>.<i>.currentLevel (ratio), .capacity (m3)
