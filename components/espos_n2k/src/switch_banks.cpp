@@ -71,7 +71,8 @@ void SwitchBanks::observe(const tN2kMsg& msg, uint32_t now_ms) {
     }
     if (!e.used) {
       if (!slot) slot = &e;
-    } else if (!oldest || now_ms - e.heard_ms > now_ms - oldest->heard_ms) {
+    } else if (!oldest ||
+               static_cast<int32_t>(e.heard_ms - oldest->heard_ms) < 0) {
       oldest = &e;
     }
   }
@@ -101,48 +102,65 @@ bool SwitchBanks::find(uint8_t instance, uint32_t now_ms, Bank* out) const {
 }
 
 size_t SwitchBanks::commands(uint8_t bank, uint8_t channel, bool on,
-                             uint32_t now_ms,
-                             tN2kMsg (&out)[kMaxCommands]) const {
-  if (channel < 1 || channel > 28 || bank > 252) return 0;
+                             uint32_t now_ms, const SendFn& send) const {
+  if (channel < 1 || channel > 28 || bank > 252 || !send) return 0;
+  uint8_t maretron[kMaxEntries];
+  size_t count = 0;
+  {
+    std::lock_guard<std::mutex> g(lock_);
+    for (const Entry& e : entries_) {
+      if (fresh(e, now_ms) && e.bank.instance == bank &&
+          e.bank.manufacturer == kMaretronManufacturer) {
+        maretron[count++] = e.bank.source;
+      }
+    }
+  }
+  // One message at a time on this stack: a tN2kMsg is some 240 bytes.
+  tN2kMsg msg;
   tN2kBinaryStatus status;
   N2kResetBinaryStatus(status);
   N2kSetStatusBinaryOnStatus(status, on ? N2kOnOff_On : N2kOnOff_Off, channel);
-  out[0].Clear();
-  SetN2kPGN127502(out[0], bank, status);
-  size_t n = 1;
-
-  std::lock_guard<std::mutex> g(lock_);
-  for (const Entry& e : entries_) {
-    if (n == kMaxCommands) break;
-    if (!fresh(e, now_ms) || e.bank.instance != bank ||
-        e.bank.manufacturer != kMaretronManufacturer)
-      continue;
-    command_127501(out[n++], e.bank.source, bank, channel, on);
+  SetN2kPGN127502(msg, bank, status);
+  send(msg);
+  for (size_t i = 0; i < count; ++i) {
+    command_127501(msg, maretron[i], bank, channel, on);
+    send(msg);
   }
-  return n;
+  return count + 1;
 }
 
 bool SwitchBanks::take_claim_request(uint32_t now_ms, tN2kMsg* out) {
   std::lock_guard<std::mutex> g(lock_);
+  // A device never asked goes before one asked again, and of those the one
+  // asked longest ago: retries must not keep a later device from its turn.
+  Entry* pick = nullptr;
   for (Entry& e : entries_) {
     if (!fresh(e, now_ms) || e.bank.manufacturer != kUnknownManufacturer)
       continue;
-    if (e.asked && now_ms - e.asked_ms < kClaimRetryMs) continue;
-    const uint8_t source = e.bank.source;
-    // One request answers every bank of that device.
-    for (Entry& other : entries_) {
-      if (other.used && other.bank.source == source) {
-        other.asked = true;
-        other.asked_ms = now_ms;
-      }
+    if (!e.asked) {
+      pick = &e;
+      break;
     }
-    if (out) {
-      out->Clear();
-      SetN2kPGN59904(*out, source, kAddressClaim);
-    }
-    return true;
+    if (static_cast<int32_t>(now_ms - e.asked_ms) <
+        static_cast<int32_t>(kClaimRetryMs))
+      continue;
+    if (!pick || static_cast<int32_t>(e.asked_ms - pick->asked_ms) < 0)
+      pick = &e;
   }
-  return false;
+  if (!pick) return false;
+  const uint8_t source = pick->bank.source;
+  // One request answers every bank of that device.
+  for (Entry& other : entries_) {
+    if (other.used && other.bank.source == source) {
+      other.asked = true;
+      other.asked_ms = now_ms;
+    }
+  }
+  if (out) {
+    out->Clear();
+    SetN2kPGN59904(*out, source, kAddressClaim);
+  }
+  return true;
 }
 
 }  // namespace espos_n2k

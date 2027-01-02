@@ -452,9 +452,8 @@ reports which bank and builds the commands:
 static espos_n2k::SwitchBanks banks;
 node.add_listener([](const tN2kMsg& msg) { banks.observe(msg, now_ms()); });
 
-tN2kMsg out[espos_n2k::SwitchBanks::kMaxCommands];
-const size_t n = banks.commands(/*bank=*/3, /*channel=*/4, /*on=*/true, now_ms(), out);
-for (size_t i = 0; i < n; ++i) node.send(out[i]);
+banks.commands(/*bank=*/3, /*channel=*/4, /*on=*/true, now_ms(),
+               [](const tN2kMsg& msg) { node.send(msg); });
 
 tN2kMsg req;   // every second or so, so a Maretron bank is known after a reboot
 if (banks.take_claim_request(now_ms(), &req)) node.send(req);

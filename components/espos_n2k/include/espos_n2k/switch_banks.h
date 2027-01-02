@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 
 #include "N2kMsg.h"
@@ -42,8 +43,6 @@ class SwitchBanks {
   static constexpr uint32_t kStaleMs = 60000;
   /// How long to wait for the answer to a claim request before asking again.
   static constexpr uint32_t kClaimRetryMs = 10000;
-  /// 127502 and one 126208 per Maretron device of the bank.
-  static constexpr size_t kMaxCommands = 4;
   static constexpr uint16_t kUnknownManufacturer = 0xFFFF;
 
   struct Bank {
@@ -60,14 +59,17 @@ class SwitchBanks {
   /// first if there is one; false when none was.
   bool find(uint8_t instance, uint32_t now_ms, Bank* out) const;
 
-  /// Fills `out` with the messages that switch `channel` (1..28) of `bank`
-  /// on or off and returns how many: 0 for a bad bank or channel, else
-  /// 127502 and a 126208 command for each Maretron device heard reporting
-  /// the bank. Send them with Node::send(), in order. The switch state
-  /// itself comes back in the device's next 127501; nothing here assumes it
-  /// changed.
+  using SendFn = std::function<void(const tN2kMsg&)>;
+
+  /// Hands `send` the messages that switch `channel` (1..28) of `bank` on or
+  /// off, in the order to send them, and returns how many: 0 for a bad bank
+  /// or channel, else 127502 and a 126208 command for each Maretron device
+  /// heard reporting the bank. `send` runs on the caller's task, one message
+  /// at a time, with nothing locked: Node::send() is what it is for. The
+  /// switch state itself comes back in the device's next 127501; nothing
+  /// here assumes it changed.
   size_t commands(uint8_t bank, uint8_t channel, bool on, uint32_t now_ms,
-                  tN2kMsg (&out)[kMaxCommands]) const;
+                  const SendFn& send) const;
 
   /// An ISO Request for the address claim of a device reporting a bank
   /// whose claim this has not seen, so commands() can tell a Maretron device
@@ -86,8 +88,12 @@ class SwitchBanks {
     bool asked;
   };
 
+  // Signed, so a report another task recorded after the caller read its
+  // clock (heard_ms a little ahead of now_ms) counts as fresh, not as 49
+  // days old.
   static bool fresh(const Entry& e, uint32_t now_ms) {
-    return e.used && now_ms - e.heard_ms < kStaleMs;
+    return e.used && static_cast<int32_t>(now_ms - e.heard_ms) <
+                         static_cast<int32_t>(kStaleMs);
   }
 
   mutable std::mutex lock_;
