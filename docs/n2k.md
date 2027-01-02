@@ -392,3 +392,91 @@ sends. So both directions are looped back to the receiver's other listeners
 The node sees the frames candump clients send — their address claims above
 all — and candump clients see the node's PGNs, so signalk-server reading this
 device sees the node like any other device on the bus.
+
+## Signal K values without a server
+
+A panel that reads its values from a Signal K server shows nothing when the
+server is gone, even while the values are still on the bus. With the node
+built, `espos_n2k::to_signalk()` (`espos_n2k/signalk_values.h`) turns the
+messages the node receives into Signal K values, so the panel can carry on
+until the server is back:
+
+```cpp
+#include "espos_n2k/signalk_values.h"
+
+node.add_listener([](const tN2kMsg& msg) {   // on the node task
+  espos_n2k::to_signalk(msg, [](const char* path, double value) {
+    // copy what you need and hand it to your own task
+  });
+});
+```
+
+The paths are the ones signalk-server's n2k-signalk gives the same messages,
+so a layout bound to the server's paths needs no second set. The list is
+short on purpose, the values a helm needs when the server is down; decoding
+the bus stays the server's job.
+
+| PGN | Paths | Units |
+|---|---|---|
+| 127501 Binary Switch Bank Status | `electrical.switches.bank.<i>.<n>.state` | 1 on, 0 off |
+| 127505 Fluid Level | `tanks.<type>.<i>.currentLevel`, `.capacity` | ratio, m³ |
+| 127488 Engine Parameters, Rapid | `propulsion.<id>.revolutions`, `.boostPressure`, `.drive.trimState` | Hz, Pa, ratio |
+| 127489 Engine Parameters, Dynamic | `propulsion.<id>.temperature`, `.oilTemperature`, `.oilPressure`, `.coolantPressure`, `.fuel.pressure`, `.fuel.rate`, `.alternatorVoltage`, `.runTime`, `.engineLoad`, `.engineTorque` | K, Pa, m³/s, V, s, ratio |
+| 127506 DC Detailed Status | `electrical.batteries.<i>.capacity.stateOfCharge`, `.stateOfHealth`, `.timeRemaining` | ratio, s |
+| 127508 Battery Status | `electrical.batteries.<i>.voltage`, `.current`, `.temperature` | V, A, K |
+
+`<id>` is `port` for engine instance 0, `starboard` for 1 and the number
+above that; `<type>` is `fuel`, `freshWater`, `wasteWater`, `liveWell`,
+`lubrication` or `blackWater`. Where they differ from n2k-signalk 4.7:
+
+- a field the sender marks not available, in error or out of range gives no
+  value, where n2k-signalk sometimes sends `null`, 0 or the raw code;
+- a switch channel in error gives no state (n2k-signalk reports it as off);
+- coolant and fuel pressure are in Pa; n2k-signalk multiplies both by 1000
+  a second time;
+- a tank type n2k-signalk has no name for gives no value, where it builds
+  `tanks.undefined.…`.
+
+The host tests (`test_signalk_values.cpp`) hold canboatjs's encoding of each
+message and what n2k-signalk makes of it.
+
+## Switching without a server
+
+Sending a switch command needs an address on the bus, which is the node's.
+`espos_n2k::SwitchBanks` (`espos_n2k/switch_banks.h`) learns which device
+reports which bank and builds the commands:
+
+```cpp
+#include "espos_n2k/switch_banks.h"
+
+static espos_n2k::SwitchBanks banks;
+node.add_listener([](const tN2kMsg& msg) { banks.observe(msg, now_ms()); });
+
+banks.commands(/*bank=*/3, /*channel=*/4, /*on=*/true, now_ms(),
+               [](const tN2kMsg& msg) { node.send(msg); });
+
+tN2kMsg req;   // every second or so, so a Maretron bank is known after a reboot
+if (banks.take_claim_request(now_ms(), &req)) node.send(req);
+```
+
+Vendors disagree on the command. The standard one is PGN 127502 Switch Bank
+Control, broadcast, and Yacht Devices' YDCC-04 takes it. Maretron's DCR100
+ignores 127502: it wants an NMEA Command (PGN 126208, addressed to the
+device) that writes the channel's indicator field in 127501
+([Maretron](https://www.maretron.com/wp-content/phpkbv96/print.php?id=587)).
+`commands()` gives 127502 always and adds the 126208 command for each
+device reporting the bank that claimed its address with Maretron's
+manufacturer code (137), as signalk-n2k-switching does with its Maretron
+option. Until that claim is seen the bank gets 127502 alone, and
+`take_claim_request()` asks the device for it, again after 10 s without an
+answer. A bank two devices report (a relay module and a keypad showing its
+state) keeps both, and a device not heard for a minute is not commanded: it
+has left the bus or moved to an address another device may now hold.
+
+Nothing here changes a switch's state: the device's next 127501 does. A
+Maretron device acknowledges the command with a 126208 Acknowledge, and some
+send the new 127501 only at their next period, so allow a few seconds before
+calling a command lost.
+
+The node lists what it sends and receives (`NodeConfig::transmit_pgns`,
+`receive_pgns`): 127502 and 126208 out, 127501 and the PGNs above in.
