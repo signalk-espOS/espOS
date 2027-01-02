@@ -343,8 +343,9 @@ espos_sk_send_raw("{\"context\":\"vessels.self\",\"updates\":[…]}");
 ```
 
 * **Subscriptions** are exact paths or families (`prefix.*`, `prefix*`, `*`),
-  up to 48 (`ESPOS_SK_MAX_SUBS`, fewer with `CONFIG_ESPOS_SK_MAX_SUBS`, see
-  [Table sizes](#table-sizes)). The stream opens with
+  48 by default, up to 128 (`ESPOS_SK_MAX_SUBS`) with
+  `CONFIG_ESPOS_SK_MAX_SUBS`, see [Table sizes](#table-sizes);
+  `espos_sk_max_subs()` says what a build holds. The stream opens with
   `subscribe=none&sendMeta=all`. After every connect, each pattern goes out
   in a frame of its own, named by a `subscriptionId` that is the pattern:
   `{"context":"vessels.self","subscriptionId":"<pattern>","subscribe":[{"path","period","format":"delta","policy":"instant","minPeriod"}]}`.
@@ -968,10 +969,19 @@ Three tables are sized for a general device. A small app can shrink them; the
 public caps in `espos_sk.h` and `espos_sk_token_sm.h` stay what they are, so
 code written against them still compiles, and the defaults change nothing.
 
-* **`CONFIG_ESPOS_SK_MAX_SUBS`** (48 by default, 1 to 48): how many
-  `espos_sk_subscribe()` handles the device holds. Each takes about 112 bytes
-  of heap, all allocated at start. A subscribe call beyond it returns
-  `-ESP_ERR_NO_MEM`, as one beyond 48 always did.
+* **`CONFIG_ESPOS_SK_MAX_SUBS`** (48 by default, 1 to 128): how many
+  `espos_sk_subscribe()` handles the device holds. Each takes about 120 bytes
+  of heap (the entry and its dispatch slot), allocated on the first
+  subscribe, and about 96 more for a pending-unsubscribe path, allocated on
+  the first unsubscribe on a server that ends subscriptions by id: at most
+  about 10 KB at 48, 27 KB at 128. The
+  image and the task stacks stay the same size whatever the value, so a
+  4 MB gateway keeps the default and loses nothing. A display that follows a
+  screen of paths raises it: the espos-p4-cockpit panel uses 128 on the
+  ESP32-P4 and 96 on an ESP32-S3 with PSRAM. Each handle is its own entry,
+  also for a path another handle already follows. A subscribe call beyond
+  the value returns `-ESP_ERR_NO_MEM`; `espos_sk_max_subs()` returns it, so
+  an app can report its budget.
 * **`CONFIG_ESPOS_SK_MAX_SERVERS`** (12 by default, 1 to 12): how many
   discovered servers stay on the list, about 320 bytes of static RAM each.
   Extra servers are left off it, but not the server the token belongs to:

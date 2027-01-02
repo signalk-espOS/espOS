@@ -209,12 +209,21 @@ menu "espOS SignalK"
     config ESPOS_SK_MAX_SUBS
         int "Inbound subscription handles"
         default 48
-        range 1 48
+        range 1 128
         help
             How many espos_sk_subscribe() handles the device can hold. Each
-            slot is ~112 bytes of heap, allocated at start. ESPOS_SK_MAX_SUBS
-            in espos_sk.h stays the cap callers are told about; lowering this
-            reserves less RAM and makes subscribe calls beyond it fail.
+            slot costs ~120 bytes of heap (the entry and its dispatch slot),
+            allocated on the first subscribe, and ~96 more for a
+            pending-unsubscribe path, allocated on the first unsubscribe on
+            a server that ends subscriptions by id: 48 slots are ~10 KB at
+            most, 128 ~27 KB. Nothing else grows with it, neither the image
+            nor a task stack. espos_sk_max_subs() reports the value.
+
+            48 fits a sensor or gateway on a 4 MB part with room to spare. A
+            display that follows a whole screen of paths needs more: one with
+            PSRAM or a large internal RAM (ESP32-P4) can afford 96 to 128.
+            Every subscription is one more entry the server matches each
+            delta against, so a high value is for devices that use it.
 
     config ESPOS_SK_MAX_SERVERS
         int "Discovered servers kept"

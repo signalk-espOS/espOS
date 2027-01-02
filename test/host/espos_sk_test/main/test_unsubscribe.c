@@ -205,3 +205,50 @@ TEST_CASE("a handle unsubscribed by an earlier callback gets no call", "[inbound
     TEST_ASSERT_EQUAL(ESP_OK, s_second_err);
     TEST_ASSERT_EQUAL(ESP_OK, espos_sk_unsubscribe(first));
 }
+
+/* ------------------------------------------------- a full subscription table */
+
+static int full_calls;
+
+static void count_cb(const espos_sk_update_t *u, void *arg)
+{
+    (void)u;
+    (void)arg;
+    full_calls++;
+}
+
+TEST_CASE("a full table refuses one more and dispatches to every handle", "[inbound]")
+{
+    /* No Kconfig here, so the build holds the Kconfig default. */
+    TEST_ASSERT_EQUAL(48, espos_sk_max_subs());
+    TEST_ASSERT_LESS_OR_EQUAL(ESPOS_SK_MAX_SUBS, espos_sk_max_subs());
+
+    /* Other tests may hold handles of their own: fill whatever is left. */
+    espos_sk_ws_status_t st = { 0 };
+    espos_sk_inbound_stats(&st);
+    const size_t held = st.subs;
+    static int h[ESPOS_SK_MAX_SUBS + 1];
+    size_t n = 0;
+    for (; n <= ESPOS_SK_MAX_SUBS; n++) {
+        h[n] = espos_sk_subscribe("cap.*", 0, count_cb, NULL);
+        if (h[n] <= 0) {
+            break;
+        }
+    }
+    TEST_ASSERT_GREATER_THAN(0, n);
+    /* Full at exactly the reported size, not earlier. */
+    TEST_ASSERT_EQUAL(espos_sk_max_subs(), held + n);
+    TEST_ASSERT_EQUAL(-ESP_ERR_NO_MEM, h[n]);
+
+    full_calls = 0;
+    feed("cap.x");
+    TEST_ASSERT_EQUAL(n, full_calls);
+
+    /* A freed slot takes the next subscribe. */
+    TEST_ESP_OK(espos_sk_unsubscribe(h[0]));
+    h[0] = espos_sk_subscribe("cap.*", 0, count_cb, NULL);
+    TEST_ASSERT_GREATER_THAN(0, h[0]);
+    for (size_t i = 0; i < n; i++) {
+        TEST_ESP_OK(espos_sk_unsubscribe(h[i]));
+    }
+}

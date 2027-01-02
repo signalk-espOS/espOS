@@ -117,8 +117,12 @@ const char *espos_board(void);
  * A binding generated from the headers records the value it was built
  * against and compares it with espos_abi_version() at run time.
  */
-#define ESPOS_ABI_VERSION 16
+#define ESPOS_ABI_VERSION 17
 /* History, so that a binding pinned to an older value can tell what moved:
+ *   17 ESPOS_SK_MAX_SUBS went from 48 to 128, the ceiling of
+ *      CONFIG_ESPOS_SK_MAX_SUBS (still 48 by default), so that a display can
+ *      follow a whole screen; espos_sk_max_subs() is new and says what the
+ *      build holds.
  *   16 espos_wifi_sm_status_t gained portal_hold + refused_mask,
  *      espos_wifi_sm_t gained round_not_auth, portal_idle_since_ms,
  *      portal_hold_since_ms, verifying and hold_released, and espos_wifi_status_t gained refused_ssid,

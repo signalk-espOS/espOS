@@ -217,8 +217,11 @@ esp_err_t espos_sk_tls_reset_now(void);
 #ifdef CONFIG_ESPOS_SK_MAX_SUBS
 #define ESPOS_SK_SUBS_CAP CONFIG_ESPOS_SK_MAX_SUBS
 #else
-#define ESPOS_SK_SUBS_CAP ESPOS_SK_MAX_SUBS
+/* The Kconfig default, not the ceiling: ESPOS_SK_MAX_SUBS allows more than a
+ * build without a Kconfig should reserve. */
+#define ESPOS_SK_SUBS_CAP 48
 #endif
+_Static_assert(ESPOS_SK_SUBS_CAP >= 1 && ESPOS_SK_SUBS_CAP <= ESPOS_SK_MAX_SUBS, "CONFIG_ESPOS_SK_MAX_SUBS out of range");
 #ifdef CONFIG_ESPOS_SK_MAX_SERVERS
 #define ESPOS_SK_SERVERS_CAP CONFIG_ESPOS_SK_MAX_SERVERS
 #else
