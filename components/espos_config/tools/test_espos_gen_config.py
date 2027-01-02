@@ -44,6 +44,15 @@ class GenTests(unittest.TestCase):
             h = f.read()
         return ns, schema, c, h
 
+    def run_gen_defaults(self, defaults, *descs):
+        outs = [os.path.join(self.tmp, n) for n in ("schema.json", "gen.c", "keys.h")]
+        ns = g.generate(list(descs), *outs, defaults=defaults)
+        with open(outs[0]) as f:
+            schema = json.load(f)
+        with open(outs[1]) as f:
+            c = f.read()
+        return ns, schema, c, None
+
     def test_minimal_roundtrip(self):
         ns, schema, c, h = self.run_gen(write(self.tmp, "a.json", BASE))
         self.assertEqual([n["namespace"] for n in ns], ["t"])
@@ -304,6 +313,68 @@ class GenTests(unittest.TestCase):
                      "--h-out", os.path.join(self.tmp, "k.h"), os.path.join(self.tmp, "missing.json")])
         self.assertEqual(rc, 1)
 
+
+    def test_default_override(self):
+        d = dict(BASE, keys=[{"name": "k", "type": "int", "default": 1, "min": 0, "max": 9},
+                             {"name": "on", "type": "bool", "default": True}])
+        path = write(self.tmp, "a.json", d)
+        _, schema, c, _ = self.run_gen_defaults({("t", "on"): False, ("t", "k"): 7}, path)
+        props = schema["properties"]["t"]["properties"]
+        self.assertIs(props["on"]["default"], False)
+        self.assertEqual(props["k"]["default"], 7)
+        self.assertIn(".def.b = false", c)
+        self.assertIn(".def.i = INT32_C(7)", c)
+        with open(path) as f:
+            self.assertEqual(json.load(f), d, "the descriptor file itself is not changed")
+
+    def test_default_override_rejects(self):
+        path = write(self.tmp, "a.json", BASE)
+        for defaults, frag in [
+            ({("t", "k"): 10}, "out of [min,max]"),
+            ({("t", "k"): "1"}, "must be an integer"),
+            ({("t", "nope"): 1}, "no such key in the build: t.nope"),
+            ({("u", "k"): 1}, "no such key in the build: u.k"),
+        ]:
+            with self.assertRaises(g.DescriptorError, msg=repr(defaults)) as cm:
+                self.run_gen_defaults(defaults, path)
+            self.assertIn(frag, str(cm.exception), repr(defaults))
+        # a malformed key name is reported as the descriptor's error, not a crash
+        bad = write(self.tmp, "b.json", dict(BASE, keys=[{"name": ["k"], "type": "int", "default": 1}]))
+        with self.assertRaises(g.DescriptorError):
+            self.run_gen_defaults({("t", "k"): 1}, bad)
+
+    def test_defaults_file(self):
+        def rec(name, text):
+            return f"{name}={text.encode('utf-8').hex()}\n"
+        p = os.path.join(self.tmp, "d.txt")
+        # ';', '[', '=' and a Unicode line separator inside a string value
+        tricky = "a=b;[c\u2028d"
+        with open(p, "w") as f:
+            f.write(rec("ble.enabled", "false") + "\n" + rec("wifi.hostname", json.dumps(tricky, ensure_ascii=False)))
+        self.assertEqual(g.load_defaults_file(p), {("ble", "enabled"): False, ("wifi", "hostname"): tricky})
+        for text, frag in [("ble.enabled\n", "expected ns.key="), ("enabled=66\n", "expected ns.key="),
+                           ("ble.enabled=zz\n", "not hex"), (rec("ble.enabled", "off"), "not JSON"),
+                           (rec("a.b", "1") + rec("a.b", "2"), "set twice")]:
+            with open(p, "w") as f:
+                f.write(text)
+            with self.assertRaises(g.DescriptorError, msg=text) as cm:
+                g.load_defaults_file(p)
+            self.assertIn(frag, str(cm.exception), text)
+
+    def test_cli_defaults_file(self):
+        a = write(self.tmp, "a.json", BASE)
+        p = os.path.join(self.tmp, "d.txt")
+        with open(p, "w") as f:
+            f.write("t.k=" + "3".encode().hex() + "\n")
+        out = [os.path.join(self.tmp, n) for n in ("s.json", "g.c", "k.h")]
+        rc = g.main(["--schema-out", out[0], "--c-out", out[1], "--h-out", out[2], "--defaults-file", p, a])
+        self.assertEqual(rc, 0)
+        with open(out[1]) as f:
+            self.assertIn(".def.i = INT32_C(3)", f.read())
+        with open(p, "w") as f:
+            f.write("t.x=" + "3".encode().hex() + "\n")
+        rc = g.main(["--schema-out", out[0], "--c-out", out[1], "--h-out", out[2], "--defaults-file", p, a])
+        self.assertEqual(rc, 1)
 
 if __name__ == "__main__":
     unittest.main()
